@@ -1,0 +1,142 @@
+# Metewright
+
+**Measure, predict, and allocate agent capacity.**
+
+Metewright is a small, standalone, open-source capacity intelligence service
+for AI agent fleets. It answers one question well:
+
+> **Which provider / account / seat is usable right now, when does constrained
+> capacity reset, and how confident are we?**
+
+It is orchestrator-neutral by design. It integrates with
+[Underwright](https://github.com/underwright/underwright) and Omnigent as
+reference consumers, but it is useful on its own — for humans, scripts, other
+orchestrators, and agents — through a small CLI, a JSON API, and a simple web
+dashboard.
+
+## Why it exists
+
+Agent systems increasingly run on **subscription seats** (Claude, ChatGPT /
+Codex, Copilot, Grok, …) rather than metered API keys. Those seats have rolling
+windows, weekly budgets, monthly credits, and reset times that are partially
+hidden from the orchestrator. The result:
+
+- Orchestrators pick providers by fixed order and discover exhaustion only
+  when a run fails mid-task.
+- Quota that resets unused is wasted; quota that runs out mid-task costs
+  retries, context loss, and failed work.
+- Existing LLM tooling (LiteLLM, API gateways, observability platforms) solves
+  *metered spend* — not subscription seats, rolling windows, and multi-machine
+  agent fleets.
+
+Metewright is the missing layer: **distributed quota inventory + pre-flight
+allocation + reset/exhaustion prediction**, exposed as a service any
+orchestrator can consult.
+
+## What it is (and is not)
+
+| It is | It is not |
+|---|---|
+| A capacity intelligence service | A credential store |
+| A pre-flight advisor for orchestrators | An LLM proxy or gateway |
+| A passive observer + active prober | A billing or spend-tracking system |
+| Honest about facts vs inference | A claim of certainty providers don't offer |
+| A small standalone daemon + UI | A multi-tenant SaaS or analytics platform |
+
+**Never a credential store.** Credentials stay on the machine that owns them.
+Harness-local probes report only sanitized quota metadata to the service.
+
+## Core model
+
+Every provider/account/seat is normalized into a snapshot:
+
+```jsonc
+{
+  "provider": "claude",
+  "seat": "work",
+  "state": "available | constrained | exhausted | expired | unknown",
+  "reset_at": "2026-12-01T00:00:00Z",
+  "usage": { "used": 73, "limit": 100, "window": "5h" },
+  "prediction": {
+    "exhausted_at": "2026-11-30T18:40:00Z",
+    "confidence": "high | medium | low",
+    "basis": "official-api | probe | observed-failure | manual | inferred"
+  },
+  "observed_at": "2026-11-30T05:58:00Z",
+  "stale_after": "2026-11-30T06:58:00Z"
+}
+```
+
+The central discipline: **facts, inference, and unknowns are always
+distinguished.** Every value carries provenance and freshness.
+
+## Data sources
+
+1. **Official APIs** where providers expose them.
+2. **Cheap probes** — harness-local, non-generative where possible.
+3. **Passive observations** — classified failures (`429`, "usage limit
+   reached", "resets at …") reported by orchestrators and agents.
+4. **Manual attestation** — an operator marks a seat state explicitly.
+
+## API sketch
+
+```http
+GET  /v1/availability?provider=claude&seat=work
+POST /v1/observations
+GET  /v1/forecast?horizon=24h
+POST /v1/pick            # pre-flight: which seat for this work?
+```
+
+MCP tools (`quota_status`, `quota_forecast`, `report_quota_observation`) are
+planned as a later surface.
+
+## Prediction
+
+Deterministic first, no ML:
+
+```text
+remaining             = limit - used
+burn_rate             = moving_average(last 6h)
+predicted_exhaustion  = now + remaining / burn_rate
+```
+
+plus learned reset-window behavior and confidence levels. Predictions are
+advisory and always labeled as inference.
+
+## Beyond quota: AI capacity management
+
+Quota tracking is the entry point, not the ceiling. The broader problem
+Metewright grows toward is **AI capacity management**: treating all the
+scarce resources an agent fleet depends on as one inventory to measure,
+predict, and allocate. That includes:
+
+- **Subscription quota** — rolling windows, weekly/monthly budgets, credits
+  and their expiration dates.
+- **Provider rate limits** — per-minute/tokens-per-minute ceilings distinct
+  from subscription windows.
+- **Cost budgets** — metered API keys with dollar caps as a capacity class.
+- **Concurrency** — how many parallel sessions a seat or key can sustain.
+- **Local compute** — GPU/CPU headroom for local models as first-class capacity.
+- **Capability fit** — which seats can do *this kind* of work (model tier,
+  context size, tool access), so allocation optimizes fit, not just
+  availability.
+
+In that frame, Metewright's job generalizes from "is Claude's 5-hour window
+usable?" to:
+
+> Given this work, these seats, these constraints, and these predictions —
+> what capacity should be allocated, when, and with what confidence?
+
+The MVP deliberately scopes to subscription quota. The data model (facts +
+inference + provenance + freshness) is designed so the other capacity classes
+slot in as additional signal types later.
+
+## Status
+
+Early design / pre-alpha. See the
+[issue tracker](https://github.com/underwright/metewright/issues) for the
+initial work breakdown.
+
+## License
+
+Apache-2.0 (planned — see issue tracker).
