@@ -128,10 +128,12 @@ def redaction_observation():
         return value
 
     observation = substitute(fixture)
-    observation["signal"]["facts"]["nested"]["private_key"] = (
+    observation["signal"]["facts"]["nested"]["rsaPrivateKey"] = (
         "-----BEGIN TEST PRIVATE KEY-----\nnot-a-real-private-key\n-----END TEST PRIVATE KEY-----"
     )
-    canary_values = list(canaries.values()) + [observation["signal"]["facts"]["nested"]["private_key"]]
+    aws_secret = "AwsSecret" + "F6g" * 8
+    observation["signal"]["facts"]["nested"]["aws_secret_access_key"] = aws_secret
+    canary_values = list(canaries.values()) + [observation["signal"]["facts"]["nested"]["rsaPrivateKey"], aws_secret]
     return observation, canary_values
 
 

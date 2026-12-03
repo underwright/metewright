@@ -23,7 +23,7 @@ EXACT_SECRET_KEYS = {
     "set_cookie",
     "token",
 }
-SECRET_KEY_SUFFIXES = ("_api_key", "_authorization", "_cookie", "_password", "_secret", "_token")
+SECRET_KEY_SUFFIXES = ("_api_key", "_authorization", "_cookie", "_password", "_private_key", "_secret", "_token")
 
 SECRET_PATTERNS = [
     (re.compile(r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----"), REDACTED),
@@ -45,12 +45,13 @@ URL_CREDENTIAL_PATTERN = re.compile(r"\b([a-z][a-z0-9+.-]*://[^\s:/?#]+:)([^\s@/
 
 
 def _normalized_key(key) -> str:
-    return str(key).lower().replace("-", "_")
+    snake_case = re.sub(r"(?<!^)(?=[A-Z])", "_", str(key))
+    return snake_case.lower().replace("-", "_")
 
 
 def is_secret_key(key) -> bool:
     normalized = _normalized_key(key)
-    return normalized in EXACT_SECRET_KEYS or normalized.endswith(SECRET_KEY_SUFFIXES)
+    return "secret" in normalized or normalized in EXACT_SECRET_KEYS or normalized.endswith(SECRET_KEY_SUFFIXES)
 
 
 def redact_text(value: str) -> str:
