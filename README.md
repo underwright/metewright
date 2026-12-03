@@ -206,6 +206,18 @@ the replayable validation command is:
 python scripts/validate_mvp_e2e.py
 ```
 
+## Allocation leases
+
+`POST /v1/pick` can optionally issue a short-lived lease with a stable `allocation_id`, preventing parallel
+workers from overcommitting the same remaining quota. Leases expire automatically, can be released explicitly,
+and accept actual consumption reports — including zero — so value can be joined externally as
+outcome/consumption without Metewright owning orchestrator quality data. See
+[`docs/allocation-leases.md`](docs/allocation-leases.md) and validate allocation behavior with:
+
+```bash
+python scripts/validate_allocation.py
+```
+
 ## MCP tools
 
 Agents can use the local MCP stdio surface directly:
@@ -312,6 +324,7 @@ python scripts/validate_capabilities.py
 python scripts/validate_metrics.py
 python scripts/validate_reset_times.py
 python scripts/validate_mcp.py
+python scripts/validate_allocation.py
 python scripts/validate_mvp_e2e.py
 python scripts/validate_packaging.py
 python scripts/validate_repo_hygiene.py

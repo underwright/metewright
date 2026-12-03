@@ -118,7 +118,7 @@ def main():
     failures = 0
     contract_errors = openapi_contract_errors()
     failures += not report(
-        "positive: versioned machine-readable OpenAPI contract covers all four endpoints",
+        "positive: versioned machine-readable OpenAPI contract covers the v1 endpoints",
         not contract_errors,
         "; ".join(contract_errors),
     )

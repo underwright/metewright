@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -11,6 +12,10 @@ def utc_now() -> str:
 
 
 class IdempotencyConflictError(ValueError):
+    pass
+
+
+class LeaseUnavailableError(ValueError):
     pass
 
 
@@ -54,6 +59,30 @@ class ObservationStore:
             BEGIN
                 SELECT RAISE(ABORT, 'observation journal is append-only');
             END;
+            CREATE TABLE IF NOT EXISTS allocations (
+                allocation_id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                account TEXT,
+                seat TEXT NOT NULL,
+                harness TEXT,
+                estimated_unit TEXT,
+                estimated_amount REAL,
+                issued_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                released_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS allocations_seat_idx
+            ON allocations(provider, account, seat, expires_at);
+            CREATE TABLE IF NOT EXISTS allocation_consumption_reports (
+                report_id TEXT PRIMARY KEY,
+                allocation_id TEXT NOT NULL REFERENCES allocations(allocation_id),
+                reported_at TEXT NOT NULL,
+                unit TEXT NOT NULL,
+                amount REAL NOT NULL CHECK(amount >= 0),
+                payload TEXT NOT NULL CHECK (json_valid(payload))
+            );
+            CREATE INDEX IF NOT EXISTS allocation_consumption_allocation_idx
+            ON allocation_consumption_reports(allocation_id, reported_at);
             """
         )
         self.connection.commit()
@@ -141,6 +170,197 @@ class ObservationStore:
             }
             for row in rows
         }
+
+    @staticmethod
+    def _format_time(value) -> str:
+        return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    def _lease_row(self, row) -> dict:
+        return {
+            "allocation_id": row["allocation_id"],
+            "identity": {"provider": row["provider"], "account": row["account"], "seat": row["seat"]},
+            "harness": row["harness"],
+            "estimated_cost": (
+                {"unit": row["estimated_unit"], "amount": row["estimated_amount"]}
+                if row["estimated_unit"] is not None and row["estimated_amount"] is not None
+                else None
+            ),
+            "issued_at": row["issued_at"],
+            "expires_at": row["expires_at"],
+            "released_at": row["released_at"],
+        }
+
+    @staticmethod
+    def lease_status(lease: dict, now) -> str:
+        if lease["released_at"]:
+            return "released"
+        return "active" if lease["expires_at"] > ObservationStore._format_time(now) else "expired"
+
+    def active_leases(self, now) -> list[dict]:
+        now_iso = self._format_time(now)
+        rows = self.connection.execute(
+            """
+            SELECT * FROM allocations
+            WHERE released_at IS NULL AND expires_at > ?
+            ORDER BY issued_at, allocation_id
+            """,
+            (now_iso,),
+        ).fetchall()
+        return [self._lease_row(row) for row in rows]
+
+    def active_lease_reservations(self, provider: str, account: str | None, seat: str, now) -> list[dict]:
+        return [
+            lease
+            for lease in self.active_leases(now)
+            if lease["identity"]["provider"] == provider
+            and lease["identity"]["account"] == account
+            and lease["identity"]["seat"] == seat
+        ]
+
+    def issue_lease(
+        self,
+        provider: str,
+        account: str | None,
+        seat: str,
+        harness: str | None,
+        estimated_cost: dict | None,
+        ttl_seconds: int,
+        now,
+        remaining_capacity: float | None,
+    ) -> dict:
+        from datetime import timedelta
+
+        allocation_id = "alloc-" + uuid.uuid4().hex[:24]
+        issued_at = self._format_time(now)
+        expires_at = self._format_time(now + timedelta(seconds=ttl_seconds))
+        estimated_unit = estimated_cost.get("unit") if estimated_cost else None
+        estimated_amount = estimated_cost.get("amount") if estimated_cost else None
+        try:
+            self.connection.execute("BEGIN IMMEDIATE")
+            rows = self.connection.execute(
+                """
+                SELECT * FROM allocations
+                WHERE provider = ? AND seat = ?
+                  AND ((account IS NULL AND ? IS NULL) OR account = ?)
+                  AND released_at IS NULL AND expires_at > ?
+                """,
+                (provider, seat, account, account, issued_at),
+            ).fetchall()
+            active = [self._lease_row(row) for row in rows]
+            unquantified = [
+                lease
+                for lease in active
+                if lease["estimated_cost"] is None
+                or estimated_cost is None
+                or lease["estimated_cost"]["unit"] != estimated_unit
+            ]
+            if unquantified:
+                raise LeaseUnavailableError("seat already has an active unquantified or unit-incompatible lease")
+            if estimated_cost is not None:
+                reserved = sum(lease["estimated_cost"]["amount"] for lease in active)
+                if remaining_capacity is None:
+                    raise LeaseUnavailableError("remaining capacity is unknown; cannot issue a quantified lease safely")
+                if reserved + estimated_amount > remaining_capacity:
+                    raise LeaseUnavailableError("active leases already reserve the remaining capacity")
+            self.connection.execute(
+                """
+                INSERT INTO allocations (
+                    allocation_id, provider, account, seat, harness,
+                    estimated_unit, estimated_amount, issued_at, expires_at, released_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                """,
+                (
+                    allocation_id,
+                    provider,
+                    account,
+                    seat,
+                    harness,
+                    estimated_unit,
+                    estimated_amount,
+                    issued_at,
+                    expires_at,
+                ),
+            )
+            self.connection.commit()
+        except Exception:
+            self.connection.rollback()
+            raise
+        return {
+            "allocation_id": allocation_id,
+            "identity": {"provider": provider, "account": account, "seat": seat},
+            "harness": harness,
+            "estimated_cost": estimated_cost,
+            "status": "active",
+            "issued_at": issued_at,
+            "expires_at": expires_at,
+            "advisory": True,
+        }
+
+    def get_allocation(self, allocation_id: str, now) -> dict | None:
+        row = self.connection.execute("SELECT * FROM allocations WHERE allocation_id = ?", (allocation_id,)).fetchone()
+        if row is None:
+            return None
+        lease = self._lease_row(row)
+        lease["status"] = self.lease_status(lease, now)
+        report_rows = self.connection.execute(
+            """
+            SELECT * FROM allocation_consumption_reports
+            WHERE allocation_id = ? ORDER BY reported_at, report_id
+            """,
+            (allocation_id,),
+        ).fetchall()
+        reports = [json.loads(row["payload"]) for row in report_rows]
+        totals = {}
+        for report in reports:
+            key = report["unit"]
+            totals[key] = totals.get(key, 0) + report["amount"]
+        return {
+            "schema_version": "metewright.allocation.v1",
+            "lease": lease,
+            "consumption": {
+                "reports": reports,
+                "totals": [{"unit": unit, "amount": amount} for unit, amount in sorted(totals.items())],
+            },
+        }
+
+    def release_lease(self, allocation_id: str, now) -> dict | None:
+        current = self.get_allocation(allocation_id, now)
+        if current is None:
+            return None
+        lease = current["lease"]
+        if lease["status"] == "released":
+            return {"status": "released", "duplicate": True, "lease": lease}
+        if lease["status"] == "expired":
+            return {"status": "expired", "duplicate": False, "lease": lease}
+        released_at = self._format_time(now)
+        self.connection.execute(
+            "UPDATE allocations SET released_at = ? WHERE allocation_id = ?",
+            (released_at, allocation_id),
+        )
+        self.connection.commit()
+        updated = self.get_allocation(allocation_id, now)["lease"]
+        return {"status": "released", "duplicate": False, "lease": updated}
+
+    def record_consumption(self, allocation_id: str, report: dict) -> dict | None:
+        if (
+            self.connection.execute("SELECT 1 FROM allocations WHERE allocation_id = ?", (allocation_id,)).fetchone()
+            is None
+        ):
+            return None
+        report_id = "report-" + uuid.uuid4().hex[:24]
+        stored = dict(report)
+        stored["report_id"] = report_id
+        stored["allocation_id"] = allocation_id
+        payload = json.dumps(stored, sort_keys=True, separators=(",", ":"))
+        self.connection.execute(
+            """
+            INSERT INTO allocation_consumption_reports (report_id, allocation_id, reported_at, unit, amount, payload)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (report_id, allocation_id, report["reported_at"], report["unit"], report["amount"], payload),
+        )
+        self.connection.commit()
+        return {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
 
     def close(self):
         self.connection.close()

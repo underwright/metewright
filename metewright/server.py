@@ -1,6 +1,6 @@
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from metewright.api import (
     availability_response,
@@ -8,9 +8,10 @@ from metewright.api import (
     parse_horizon,
     pick_document,
     resolve_identity_key,
+    validate_consumption_report,
     validate_pick_request,
 )
-from metewright.derive import parse_time, utc_now
+from metewright.derive import format_time, parse_time, utc_now
 from metewright.security import read_authorized, sanitize_observation, write_authorization
 from metewright.service import status_document
 from metewright.store import IdempotencyConflictError
@@ -56,7 +57,8 @@ def make_handler(store, config):
         def do_GET(self):
             parsed = urlsplit(self.path)
             query = parse_qs(parsed.query)
-            if parsed.path not in {"/v1/status", "/v1/availability", "/v1/forecast"}:
+            allocation_lookup = parsed.path.startswith("/v1/allocations/") and len(parsed.path.split("/")) == 4
+            if parsed.path not in {"/v1/status", "/v1/availability", "/v1/forecast"} and not allocation_lookup:
                 self._send_json(404, {"error": "not_found"})
                 return
             if not self._read_allowed():
@@ -65,6 +67,14 @@ def make_handler(store, config):
             now = utc_now()
             if parsed.path == "/v1/status":
                 self._send_json(200, status_document(store, config))
+                return
+            if allocation_lookup:
+                allocation_id = unquote(parsed.path.rsplit("/", 1)[1])
+                document = store.get_allocation(allocation_id, now)
+                if document is None:
+                    self._send_json(404, {"error": "allocation_not_found"})
+                    return
+                self._send_json(200, document, "private, no-cache")
                 return
             if parsed.path == "/v1/availability":
                 provider = query.get("provider", [None])[0]
@@ -96,21 +106,69 @@ def make_handler(store, config):
 
         def do_POST(self):
             parsed = urlsplit(self.path)
-            if parsed.path not in {"/v1/observations", "/v1/pick"}:
+            allocation_parts = parsed.path.strip("/").split("/")
+            allocation_action = (
+                allocation_parts[3]
+                if len(allocation_parts) == 4 and allocation_parts[:2] == ["v1", "allocations"]
+                else None
+            )
+            allocation_post = allocation_action in {"release", "consumption"}
+            if parsed.path not in {"/v1/observations", "/v1/pick"} and not allocation_post:
                 self._send_json(404, {"error": "not_found"})
                 return
             if parsed.path == "/v1/pick":
-                if not self._read_allowed():
-                    self._send_json(401, {"error": "unauthorized"})
-                    return
                 document = self._read_json_body()
                 if document is None:
+                    return
+                if isinstance(document, dict) and document.get("lease") is not None:
+                    write_auth = write_authorization(config, self.headers.get("Authorization"))
+                    if write_auth == "unauthenticated":
+                        self._send_json(401, {"error": "unauthorized"})
+                        return
+                    if write_auth == "forbidden":
+                        self._send_json(403, {"error": "write_forbidden"})
+                        return
+                elif not self._read_allowed():
+                    self._send_json(401, {"error": "unauthorized"})
                     return
                 errors = validate_pick_request(document)
                 if errors:
                     self._send_json(422, {"error": "invalid_pick_request", "details": errors})
                     return
                 self._send_json(200, pick_document(store, config, document, utc_now()), "no-store")
+                return
+
+            if allocation_action in {"release", "consumption"}:
+                write_auth = write_authorization(config, self.headers.get("Authorization"))
+                if write_auth == "unauthenticated":
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                if write_auth == "forbidden":
+                    self._send_json(403, {"error": "write_forbidden"})
+                    return
+                allocation_id = unquote(allocation_parts[2])
+                now = utc_now()
+                if allocation_action == "release":
+                    result = store.release_lease(allocation_id, now)
+                    if result is None:
+                        self._send_json(404, {"error": "allocation_not_found"})
+                        return
+                    self._send_json(200, result, "no-store")
+                    return
+                document = self._read_json_body()
+                if document is None:
+                    return
+                errors = validate_consumption_report(document)
+                if errors:
+                    self._send_json(422, {"error": "invalid_consumption_report", "details": errors})
+                    return
+                report = dict(document)
+                report.setdefault("reported_at", format_time(now))
+                result = store.record_consumption(allocation_id, report)
+                if result is None:
+                    self._send_json(404, {"error": "allocation_not_found"})
+                    return
+                self._send_json(201, result, "no-store")
                 return
 
             write_auth = write_authorization(config, self.headers.get("Authorization"))
