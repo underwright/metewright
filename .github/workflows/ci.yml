@@ -55,6 +55,9 @@ jobs:
       - name: Run validation-metrics harness
         run: python scripts/validate_metrics.py
 
+      - name: Run reset-time validation harness
+        run: python scripts/validate_reset_times.py
+
       - name: Run MVP end-to-end validation harness
         run: python scripts/validate_mvp_e2e.py
 

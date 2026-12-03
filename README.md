@@ -222,6 +222,19 @@ predicted_exhaustion  = now + remaining / burn_rate
 plus learned reset-window behavior and confidence levels. Predictions are
 advisory and always labeled as inference.
 
+## Reset-time extraction
+
+Provider errors and CLI output often carry reset evidence only as text. Metewright's shared
+`reset-text-extractor/v1` library parses machine timestamps, retry-after values, relative windows,
+and zoned clock-time reset messages without guessing. Parsed values are labeled as inferred,
+parsed-from-error evidence rather than official API facts; unparseable input returns `None`.
+See [`docs/reset-time-extraction.md`](docs/reset-time-extraction.md) and validate the sanitized
+real-world corpus with:
+
+```bash
+python scripts/validate_reset_times.py
+```
+
 ## Validation metrics
 
 The product measurement harness computes forecast accuracy by confidence tier, decision freshness,
@@ -283,6 +296,7 @@ python scripts/validate_api.py
 python scripts/validate_prediction.py
 python scripts/validate_capabilities.py
 python scripts/validate_metrics.py
+python scripts/validate_reset_times.py
 python scripts/validate_mvp_e2e.py
 python scripts/validate_packaging.py
 python scripts/validate_repo_hygiene.py
