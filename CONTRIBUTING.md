@@ -49,10 +49,13 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 python -m compileall -q scripts
+python -m compileall -q metewright
 python scripts/validate_snapshot.py
+python scripts/validate_observation.py
+python scripts/validate_service_scaffold.py
 python scripts/validate_repo_hygiene.py
-ruff check scripts
-ruff format --check scripts
+ruff check metewright scripts
+ruff format --check metewright scripts
 ```
 
 The same checks run in CI for pushes to `main` and pull requests.

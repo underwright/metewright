@@ -21,16 +21,24 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
 
       - name: Compile Python sources
-        run: python -m compileall -q scripts
+        run: |
+          python -m compileall -q scripts
+          python -m compileall -q metewright
 
       - name: Run snapshot validation harness
         run: python scripts/validate_snapshot.py
+
+      - name: Run observation validation harness
+        run: python scripts/validate_observation.py
+
+      - name: Run service scaffold validation harness
+        run: python scripts/validate_service_scaffold.py
 
       - name: Run repository hygiene validation
         run: python scripts/validate_repo_hygiene.py
 
       - name: Lint Python sources
-        run: ruff check scripts
+        run: ruff check metewright scripts
 
       - name: Check Python formatting
-        run: ruff format --check scripts
+        run: ruff format --check metewright scripts

@@ -1,3 +1,25 @@
+[build-system]
+requires = ["setuptools==75.8.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metewright"
+version = "0.1.0"
+description = "Capacity intelligence service for AI agent fleets"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = ["jsonschema==4.25.1"]
+
+[project.scripts]
+metewright = "metewright.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["metewright*"]
+
+[tool.setuptools.package-data]
+metewright = ["schemas/*.json"]
+
 [tool.ruff]
 target-version = "py310"
 line-length = 120

@@ -105,6 +105,36 @@ python scripts/validate_observation.py
    reached", "resets at …") reported by orchestrators and agents.
 4. **Manual attestation** — an operator marks a seat state explicitly.
 
+
+## Service scaffold
+
+The implementation language is **Python**. The schema/validation tooling is
+already Python, the standard library provides SQLite and the initial local HTTP
+service without framework complexity, and Python is broadly available in agent
+harness environments. Underwright and other TypeScript consumers integrate
+through the versioned JSON/HTTP contract rather than sharing implementation
+language.
+
+Install the development checkout, then run the CLI:
+
+```bash
+python -m pip install -r requirements-dev.txt
+metewright status --db /tmp/metewright.db
+metewright ingest --db /tmp/metewright.db examples/observations/valid-quota-usage.json
+metewright journal --db /tmp/metewright.db
+metewright serve --db /tmp/metewright.db --host 127.0.0.1 --port 8780
+```
+
+The SQLite observation journal is append-only at the database layer, enforces
+idempotency keys, validates observations against `metewright.observation.v1`,
+and never stores credentials. Optional seat configuration uses
+`metewright.config.v1`; see [`examples/config/basic.json`](examples/config/basic.json).
+Validate the scaffold with:
+
+```bash
+python scripts/validate_service_scaffold.py
+```
+
 ## API sketch
 
 ```http
@@ -167,10 +197,13 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 python -m compileall -q scripts
+python -m compileall -q metewright
 python scripts/validate_snapshot.py
+python scripts/validate_observation.py
+python scripts/validate_service_scaffold.py
 python scripts/validate_repo_hygiene.py
-ruff check scripts
-ruff format --check scripts
+ruff check metewright scripts
+ruff format --check metewright scripts
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the validation-script convention and
