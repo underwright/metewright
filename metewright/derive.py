@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
+from metewright.predict import analyze_burn_rate
+
 FAILURE_STATES = {
     "quota_exhausted": "exhausted",
     "rate_limited": "constrained",
@@ -197,7 +199,7 @@ def snapshot_document(identity, observations, now: datetime):
             "stale_after": state_stale_after,
         },
         "signals": signals,
-        "prediction": None,
+        "prediction": analyze_burn_rate(observations, now)["prediction"],
         "observed_at": format_time(max(observed_times)) if observed_times else format_time(now),
         "stale_after": format_time(min(signal_stale_times)) if signal_stale_times else format_time(now),
     }

@@ -361,7 +361,7 @@
                   ],
                   "properties": {
                     "model": {
-                      "const": "burn-rate-v1"
+                      "const": "deterministic-burn-rate/v1"
                     },
                     "projected_exhausted_at": {
                       "type": [
@@ -837,7 +837,7 @@
                             ],
                             "properties": {
                               "model": {
-                                "const": "burn-rate-v1"
+                                "const": "deterministic-burn-rate/v1"
                               },
                               "projected_exhausted_at": {
                                 "type": [
