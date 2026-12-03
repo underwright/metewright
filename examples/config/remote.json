@@ -1,0 +1,17 @@
+{
+  "schema_version": "metewright.config.v1",
+  "service": {
+    "host": "0.0.0.0",
+    "port": 8780,
+    "allow_remote": true,
+    "tls_terminating_proxy": true,
+    "auth": {
+      "read_env": "METEWRIGHT_READ_TOKEN",
+      "write_env": "METEWRIGHT_WRITE_TOKEN"
+    }
+  },
+  "retention": {
+    "max_observation_age_days": 90
+  },
+  "seats": []
+}

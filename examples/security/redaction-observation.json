@@ -1,0 +1,36 @@
+{
+  "schema_version": "metewright.observation.v1",
+  "observation_id": "obs-security-redaction-fixture",
+  "idempotency_key": "security/redaction-fixture",
+  "identity": {
+    "provider": "example-provider",
+    "account": "operator-label",
+    "seat": "seat-a",
+    "observer": {
+      "node": "node-label",
+      "harness": "fixture-harness"
+    }
+  },
+  "provenance": {
+    "kind": "probe",
+    "source": "security-fixture",
+    "detail": "Authorization: Bearer @@BEARER@@; api_key=@@API_KEY@@; cookie: sessionid=@@COOKIE@@; jwt=@@JWT@@"
+  },
+  "observed_at": "2026-11-30T05:00:00Z",
+  "stale_after": "2026-11-30T05:15:00Z",
+  "signal": {
+    "type": "failure_observation",
+    "unit": null,
+    "window": null,
+    "facts": {
+      "class": "provider_error",
+      "reset_at": null,
+      "redacted_excerpt": "provider said token=@@GITHUB_TOKEN@@ and password=@@PASSWORD@@; nested key follows",
+      "access_token": "@@SLACK_TOKEN@@",
+      "nested": {
+        "authorization": "@@AWS_KEY@@",
+        "message": "url credential https://operator:@@URL_PASSWORD@@@example.invalid/path and google @@GOOGLE_KEY@@"
+      }
+    }
+  }
+}

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from metewright.config import load_config
 from metewright.probes import PROBES, ProbeResult, base_observation, failure_observation, health_observation
+from metewright.security import redact_text, sanitize_observation, service_config, service_security_error
 from metewright.server import serve
 from metewright.service import status_document
 from metewright.store import IdempotencyConflictError, ObservationStore
@@ -29,8 +30,8 @@ def build_parser():
 
     serve_parser = subparsers.add_parser("serve", help="start the local HTTP service")
     add_common_arguments(serve_parser)
-    serve_parser.add_argument("--host", default="127.0.0.1")
-    serve_parser.add_argument("--port", type=int, default=8780)
+    serve_parser.add_argument("--host")
+    serve_parser.add_argument("--port", type=int)
 
     status_parser = subparsers.add_parser("status", help="print fleet status")
     add_common_arguments(status_parser)
@@ -106,6 +107,7 @@ def probe_options(args) -> dict:
 
 
 def ingest_validated(store, observation) -> dict:
+    observation = sanitize_observation(observation)
     errors = validate_observation(observation)
     if errors:
         return {"accepted": False, "errors": errors}
@@ -143,13 +145,16 @@ def run_collection(store, args) -> dict:
     outcomes = []
     for observation in [*result.observations, health_observation(options, probe, result)]:
         outcomes.append(ingest_validated(store, observation))
+    safe_discovery = dict(discovery)
+    if safe_discovery.get("detail"):
+        safe_discovery["detail"] = redact_text(str(safe_discovery["detail"]))
     return {
         "probe": probe.name,
         "probe_version": probe.version,
-        "discovery": discovery,
+        "discovery": safe_discovery,
         "status": result.status,
         "error_class": result.error_class,
-        "detail": result.detail,
+        "detail": redact_text(result.detail) if result.detail else result.detail,
         "observations_seen": len(result.observations),
         "ingest_outcomes": outcomes,
     }
@@ -161,7 +166,14 @@ def run(argv=None) -> int:
     store = ObservationStore(args.db)
     try:
         if args.command == "serve":
-            serve(store, config, args.host, args.port)
+            service = service_config(config)
+            host = args.host or service.get("host", "127.0.0.1")
+            port = args.port or service.get("port", 8780)
+            security_error = service_security_error(config, host)
+            if security_error:
+                print(f"FAIL serve: {security_error}", file=sys.stderr)
+                return 2
+            serve(store, config, host, port)
             return 0
         if args.command == "status":
             print_json(status_document(store, config))
@@ -224,6 +236,7 @@ def run(argv=None) -> int:
             except (OSError, json.JSONDecodeError) as exc:
                 print(f"FAIL ingest: cannot load observation JSON: {exc}", file=sys.stderr)
                 return 2
+            observation = sanitize_observation(observation)
             errors = validate_observation(observation)
             if errors:
                 for error in errors:

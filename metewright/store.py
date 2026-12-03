@@ -3,6 +3,8 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from metewright.security import sanitize_observation
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -53,7 +55,7 @@ class ObservationStore:
         self.connection.commit()
 
     def ingest(self, observation: dict) -> dict:
-        ingested = dict(observation)
+        ingested = sanitize_observation(observation)
         ingested_at = utc_now()
         ingested["ingested_at"] = ingested_at
         identity = observation["identity"]

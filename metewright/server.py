@@ -1,6 +1,7 @@
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from metewright.security import read_authorized, sanitize_observation, write_authorization
 from metewright.service import status_document
 from metewright.store import IdempotencyConflictError
 from metewright.validation import validate_observation
@@ -25,6 +26,9 @@ def make_handler(store, config):
 
         def do_GET(self):
             if self.path == "/v1/status":
+                if not read_authorized(config, self.headers.get("Authorization")):
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
                 self._send_json(200, status_document(store, config))
             else:
                 self._send_json(404, {"error": "not_found"})
@@ -32,6 +36,13 @@ def make_handler(store, config):
         def do_POST(self):
             if self.path != "/v1/observations":
                 self._send_json(404, {"error": "not_found"})
+                return
+            write_auth = write_authorization(config, self.headers.get("Authorization"))
+            if write_auth == "unauthenticated":
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            if write_auth == "forbidden":
+                self._send_json(403, {"error": "write_forbidden"})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -45,6 +56,7 @@ def make_handler(store, config):
             except (UnicodeDecodeError, json.JSONDecodeError):
                 self._send_json(400, {"error": "invalid_json"})
                 return
+            document = sanitize_observation(document)
             errors = validate_observation(document)
             if errors:
                 self._send_json(422, {"error": "invalid_observation", "details": errors})

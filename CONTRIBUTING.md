@@ -55,6 +55,7 @@ python scripts/validate_observation.py
 python scripts/validate_service_scaffold.py
 python scripts/validate_collection_research.py
 python scripts/validate_collector.py
+python scripts/validate_security.py
 python scripts/validate_repo_hygiene.py
 ruff check metewright scripts
 ruff format --check metewright scripts
@@ -67,4 +68,6 @@ The same checks run in CI for pushes to `main` and pull requests.
 Metewright is never a credential store. Probe and collector contributions must
 emit sanitized metadata only. Raw provider output, error text, hostnames,
 account labels, and logs should be treated as potentially sensitive until
-explicitly redacted.
+explicitly redacted. The enforced baseline lives in
+[docs/security-privacy-baseline.md](docs/security-privacy-baseline.md) and is
+checked by `python scripts/validate_security.py`.
