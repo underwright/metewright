@@ -102,6 +102,21 @@ def _validate_retention(config):
         raise ValueError("config retention.max_observation_age_days must be a positive integer or null")
 
 
+def _validate_capabilities(capabilities, path):
+    if not isinstance(capabilities, dict):
+        raise ValueError(f"{path} must be an object")
+    if "context_tokens" in capabilities:
+        value = capabilities["context_tokens"]
+        if not isinstance(value, int) or value < 1:
+            raise ValueError(f"{path}.context_tokens must be a positive integer")
+    if "model_tier" in capabilities and capabilities["model_tier"] not in {"light", "medium", "heavy"}:
+        raise ValueError(f"{path}.model_tier must be light, medium, or heavy")
+    if "features" in capabilities:
+        features = capabilities["features"]
+        if not isinstance(features, list) or not all(isinstance(item, str) and item for item in features):
+            raise ValueError(f"{path}.features must be a list of non-empty strings")
+
+
 def load_config(path: str | None) -> dict:
     if path is None:
         return {"schema_version": "metewright.config.v1", "seats": []}
@@ -129,20 +144,24 @@ def load_config(path: str | None) -> dict:
         if "account" in seat and seat["account"] is not None:
             if not isinstance(seat["account"], str) or not seat["account"]:
                 raise ValueError(f"config seats[{index}].account must be a non-empty string or null")
+        if "model_family" in seat and (not isinstance(seat["model_family"], str) or not seat["model_family"]):
+            raise ValueError(f"config seats[{index}].model_family must be a non-empty string")
+    matrix = config.get("capability_matrix", {})
+    if not isinstance(matrix, dict):
+        raise ValueError("config capability_matrix must be an object")
+    for provider, families in matrix.items():
+        if not isinstance(provider, str) or not provider or not isinstance(families, dict):
+            raise ValueError("config capability_matrix keys must be providers mapping to family objects")
+        for family, capabilities in families.items():
+            if not isinstance(family, str) or not family:
+                raise ValueError(f"config capability_matrix.{provider} family names must be non-empty strings")
+            _validate_capabilities(capabilities, f"config capability_matrix.{provider}.{family}")
+    for index, seat in enumerate(seats):
         if "capabilities" in seat:
-            capabilities = seat["capabilities"]
-            if not isinstance(capabilities, dict):
-                raise ValueError(f"config seats[{index}].capabilities must be an object")
-            if "context_tokens" in capabilities:
-                context_tokens = capabilities["context_tokens"]
-                if not isinstance(context_tokens, int) or context_tokens < 1:
-                    raise ValueError(f"config seats[{index}].capabilities.context_tokens must be a positive integer")
-            if "model_tier" in capabilities and capabilities["model_tier"] not in {"light", "medium", "heavy"}:
-                raise ValueError(f"config seats[{index}].capabilities.model_tier must be light, medium, or heavy")
-            if "features" in capabilities:
-                features = capabilities["features"]
-                if not isinstance(features, list) or not all(isinstance(item, str) and item for item in features):
-                    raise ValueError(f"config seats[{index}].capabilities.features must be a list of non-empty strings")
+            _validate_capabilities(seat["capabilities"], f"config seats[{index}].capabilities")
+        inherited = matrix.get(seat["provider"], {}).get(seat.get("model_family"), {})
+        if inherited:
+            seat["capabilities"] = {**inherited, **seat.get("capabilities", {})}
     _validate_service(config)
     _validate_retention(config)
     secret_error = _contains_secretish_key(config)

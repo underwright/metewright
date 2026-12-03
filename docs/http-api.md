@@ -26,7 +26,8 @@ callers must not treat stale snapshots as fresh merely because the HTTP request 
 
 ## Capability metadata for pick
 
-Seat config may declare non-secret capability metadata:
+Seat config may declare non-secret capability metadata directly or inherit it from a data-driven
+`capability_matrix` keyed by provider and `model_family`:
 
 ```json
 {
@@ -41,7 +42,7 @@ Seat config may declare non-secret capability metadata:
 }
 ```
 
-`model_tier` is ordered `light < medium < heavy`. A pick requirement excludes seats below the
+The example matrix covers Claude `sonnet`/`opus` and Codex `gpt` families. `model_tier` is ordered `light < medium < heavy`. A pick requirement excludes seats below the
 required context size or tier and seats missing required features. Cost fit is evaluated only
 when fresh quota evidence uses the same unit as `estimated_cost`; otherwise it is explicit unknown.
 
