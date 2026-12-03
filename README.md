@@ -178,6 +178,15 @@ and security semantics. Validate all four endpoints against fixture data with:
 python scripts/validate_api.py
 ```
 
+The MVP acceptance loop is reproducible end-to-end with the Claude Code probe:
+collection → journal → derived snapshot → CLI and HTTP availability. The
+operator runbook is [`docs/mvp-validation-runbook.md`](docs/mvp-validation-runbook.md);
+the replayable validation command is:
+
+```bash
+python scripts/validate_mvp_e2e.py
+```
+
 MCP tools (`quota_status`, `quota_forecast`, `report_quota_observation`) are
 planned as a later surface.
 
@@ -239,6 +248,7 @@ python scripts/validate_collection_research.py
 python scripts/validate_collector.py
 python scripts/validate_security.py
 python scripts/validate_api.py
+python scripts/validate_mvp_e2e.py
 python scripts/validate_repo_hygiene.py
 ruff check metewright scripts
 ruff format --check metewright scripts
