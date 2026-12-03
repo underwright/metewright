@@ -49,6 +49,9 @@ jobs:
       - name: Run prediction validation harness
         run: python scripts/validate_prediction.py
 
+      - name: Run capability validation harness
+        run: python scripts/validate_capabilities.py
+
       - name: Run MVP end-to-end validation harness
         run: python scripts/validate_mvp_e2e.py
 

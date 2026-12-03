@@ -40,6 +40,7 @@ def check_repo(root: Path) -> list[str]:
             "python scripts/validate_security.py",
             "python scripts/validate_api.py",
             "python scripts/validate_prediction.py",
+            "python scripts/validate_capabilities.py",
             "python scripts/validate_mvp_e2e.py",
             "python scripts/validate_packaging.py",
             "python scripts/validate_repo_hygiene.py",

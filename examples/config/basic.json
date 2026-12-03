@@ -1,10 +1,40 @@
 {
   "schema_version": "metewright.config.v1",
+  "capability_matrix": {
+    "claude": {
+      "sonnet": {
+        "context_tokens": 200000,
+        "model_tier": "heavy",
+        "features": [
+          "tools",
+          "vision"
+        ]
+      },
+      "opus": {
+        "context_tokens": 200000,
+        "model_tier": "heavy",
+        "features": [
+          "tools",
+          "vision"
+        ]
+      }
+    },
+    "codex": {
+      "gpt": {
+        "context_tokens": 400000,
+        "model_tier": "medium",
+        "features": [
+          "tools"
+        ]
+      }
+    }
+  },
   "seats": [
     {
       "provider": "claude",
       "account": "work",
       "seat": "primary",
+      "model_family": "sonnet",
       "probes": [
         {
           "name": "claude-code-usage-probe",
