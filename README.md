@@ -146,6 +146,17 @@ and security rules are described in
 python scripts/validate_collector.py
 ```
 
+The service security baseline is enforced in
+[`docs/security-privacy-baseline.md`](docs/security-privacy-baseline.md): local
+loopback binding by default, explicit TLS/auth declarations for remote mode,
+write credentials that are more restricted than read credentials, recursive
+secret redaction before persistence, and operator-controlled journal rotation.
+Validate it with:
+
+```bash
+python scripts/validate_security.py
+```
+
 ## API sketch
 
 ```http
@@ -214,6 +225,7 @@ python scripts/validate_observation.py
 python scripts/validate_service_scaffold.py
 python scripts/validate_collection_research.py
 python scripts/validate_collector.py
+python scripts/validate_security.py
 python scripts/validate_repo_hygiene.py
 ruff check metewright scripts
 ruff format --check metewright scripts

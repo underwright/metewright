@@ -40,6 +40,9 @@ jobs:
       - name: Run collector validation harness
         run: python scripts/validate_collector.py
 
+      - name: Run security validation harness
+        run: python scripts/validate_security.py
+
       - name: Run repository hygiene validation
         run: python scripts/validate_repo_hygiene.py
 
