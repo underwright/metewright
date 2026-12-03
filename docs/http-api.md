@@ -8,7 +8,7 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `metewright.snapshot.v1` document with explicit freshness metadata.
 - `POST /v1/observations` — validate, sanitize, and append one idempotency-keyed
   `metewright.observation.v1` document.
-- `GET /v1/forecast?horizon=24h` — facts and `burn-rate-v1` inference separated for every
+- `GET /v1/forecast?horizon=24h` — facts and `deterministic-burn-rate/v1` inference separated for every
   configured/observed seat, including reset and projected-exhaustion timeline events.
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured
   capability metadata, current state, freshness, and estimated cost fit. The response is not
@@ -44,6 +44,15 @@ Seat config may declare non-secret capability metadata:
 `model_tier` is ordered `light < medium < heavy`. A pick requirement excludes seats below the
 required context size or tier and seats missing required features. Cost fit is evaluated only
 when fresh quota evidence uses the same unit as `estimated_cost`; otherwise it is explicit unknown.
+
+## Prediction semantics
+
+`deterministic-burn-rate/v1` uses only positive usage deltas inside a six-hour moving window. It requires at
+least three observations and two positive burn segments, weights segment rates by elapsed time, and derives
+confidence from observation density plus burn-rate variance. Sparse, stale, reset-boundary, or otherwise
+insufficient history produces no exhaustion prediction rather than a fabricated one. Reset cadence is learned
+only when repeated reset timestamps converge consistently. Validate these rules with
+`python scripts/validate_prediction.py`.
 
 ## Security and caching
 

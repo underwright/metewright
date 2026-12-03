@@ -9,6 +9,7 @@ from metewright.derive import (
     parse_time,
     snapshot_document,
 )
+from metewright.predict import analyze_burn_rate
 
 MODEL_TIERS = {"light": 1, "medium": 2, "heavy": 3}
 DURATION_PATTERN = re.compile(
@@ -88,32 +89,6 @@ def latest_fresh_quota(observations, now):
     return sorted(candidates, key=lambda observation: parse_time(observation["observed_at"], "observed_at"))[-1]
 
 
-def burn_rate(observations, now, unit=None, window=None):
-    usable = []
-    for observation in quota_observations(observations):
-        signal = observation["signal"]
-        if unit is not None and signal.get("unit") != unit:
-            continue
-        if window is not None and signal.get("window") != window:
-            continue
-        facts = signal["facts"]
-        if facts.get("used") is None:
-            continue
-        observed_at = parse_time(observation["observed_at"], "observed_at")
-        if now - observed_at <= timedelta(hours=6):
-            usable.append((observed_at, facts["used"]))
-    usable.sort()
-    if len(usable) < 2:
-        return None
-    first_time, first_used = usable[0]
-    last_time, last_used = usable[-1]
-    elapsed = (last_time - first_time).total_seconds()
-    consumed = last_used - first_used
-    if elapsed <= 0 or consumed <= 0:
-        return None
-    return consumed / elapsed
-
-
 def forecast_document(store, config, horizon_seconds, now):
     observations = journal_observations(store)
     grouped = group_observations(observations)
@@ -153,27 +128,16 @@ def forecast_document(store, config, horizon_seconds, now):
                 reset_time = parse_time(reset_at, "facts.reset_at")
                 if now <= reset_time <= horizon_end:
                     timeline.append({"at": reset_at, "event": "quota_window_reset", "type": "fact"})
-            rate = burn_rate(
-                seat_observations, now, latest_quota["signal"].get("unit"), latest_quota["signal"].get("window")
-            )
-            if rate and remaining is not None and remaining > 0:
-                projected_time = parse_time(latest_quota["observed_at"], "observed_at") + timedelta(
-                    seconds=remaining / rate
-                )
-                reset_time = parse_time(reset_at, "facts.reset_at") if reset_at is not None else None
-                if reset_time is not None and projected_time > reset_time:
-                    assumptions.append("current burn rate reaches the window reset before exhaustion")
-                elif projected_time <= horizon_end:
-                    projected_exhausted_at = format_time(projected_time)
+            analysis = analyze_burn_rate(seat_observations, now)
+            assumptions.extend(analysis["assumptions"])
+            confidence = analysis["confidence"]
+            prediction = analysis["prediction"]
+            if prediction is not None:
+                projected_exhausted_at = prediction["exhausted_at"]
+                if parse_time(projected_exhausted_at, "projected_exhausted_at") <= horizon_end:
                     timeline.append(
                         {"at": projected_exhausted_at, "event": "projected_quota_exhaustion", "type": "inference"}
                     )
-                confidence = "high" if latest_quota["provenance"]["kind"] in {"official-api", "probe"} else "medium"
-            elif reset_at is not None:
-                confidence = "medium"
-                assumptions.append("insufficient burn-rate observations for exhaustion projection")
-            else:
-                assumptions.append("reset time or burn-rate evidence is incomplete")
         else:
             assumptions.append("no fresh quota usage evidence")
         timeline.sort(key=lambda item: parse_time(item["at"], "timeline.at"))
@@ -182,7 +146,7 @@ def forecast_document(store, config, horizon_seconds, now):
                 "identity": {"provider": provider, "account": account, "seat": seat},
                 "facts": facts,
                 "inference": {
-                    "model": "burn-rate-v1",
+                    "model": "deterministic-burn-rate/v1",
                     "projected_exhausted_at": projected_exhausted_at,
                     "confidence": confidence,
                     "assumptions": assumptions,

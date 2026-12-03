@@ -104,6 +104,8 @@ def openapi_contract_errors():
             errors.append(f"{path_name} missing {method.upper()}")
     if "bearerAuth" not in document.get("components", {}).get("securitySchemes", {}):
         errors.append("bearerAuth security scheme missing")
+    if '"const": "deterministic-burn-rate/v1"' not in json.dumps(document):
+        errors.append("forecast inference model contract missing deterministic-burn-rate/v1")
     pick = document.get("components", {}).get("schemas", {}).get("PickRequest", {})
     requirement_properties = pick.get("properties", {}).get("requirements", {}).get("properties", {})
     for field in ["min_context_tokens", "model_tier", "features"]:
@@ -125,7 +127,9 @@ def main():
     reset_at = now + timedelta(hours=10)
     observations = [
         quota_observation("claude", "work", "primary", now - timedelta(hours=2), 10, 100, reset_at, "primary-1", 130),
-        quota_observation("claude", "work", "primary", now, 30, 100, reset_at, "primary-2", 60),
+        quota_observation("claude", "work", "primary", now - timedelta(hours=1), 20, 100, reset_at, "primary-2", 120),
+        quota_observation("claude", "work", "primary", now - timedelta(minutes=30), 25, 100, reset_at, "primary-3", 90),
+        quota_observation("claude", "work", "primary", now, 30, 100, reset_at, "primary-4", 60),
         quota_observation(
             "claude",
             "work",
