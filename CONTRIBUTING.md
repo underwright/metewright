@@ -1,0 +1,65 @@
+# Contributing
+
+Metewright is an open-source capacity-intelligence service. Contributions should
+preserve the project's central discipline: facts, inference, and unknowns are
+always distinguished, and credentials never enter the service.
+
+## Workflow
+
+1. Pick or file a GitHub issue before substantial work.
+2. Branch from `main` using a descriptive branch such as
+   `feat/gh-12-repo-hygiene`.
+3. Keep changes scoped to the issue and open a pull request when ready.
+4. Run local validation before pushing. Do not commit credentials, tokens,
+   `.partyline/` configuration, or harness-local secret material.
+
+## Validation-script convention
+
+Every behavioral change should ship with a runnable validation script or update
+an existing one. Validation cost is the bottleneck; scripts make review and
+post-merge verification cheap.
+
+A validation script must, where possible:
+
+- include at least one positive case showing the new or fixed behavior works;
+- include at least one negative case showing bad input, the old failure, or a
+  denied path is still rejected;
+- print an unambiguous `PASS` or `FAIL` for each case;
+- exit non-zero if any case fails;
+- prefer fixture-based execution over live credentials or shared-state side
+  effects;
+- clearly document any live-credential or environment-dependent portions if
+  they cannot be fixture-based.
+
+Existing example:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python scripts/validate_snapshot.py
+```
+
+## Development checks
+
+Before opening a PR, run:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m compileall -q scripts
+python scripts/validate_snapshot.py
+python scripts/validate_repo_hygiene.py
+ruff check scripts
+ruff format --check scripts
+```
+
+The same checks run in CI for pushes to `main` and pull requests.
+
+## Security and privacy
+
+Metewright is never a credential store. Probe and collector contributions must
+emit sanitized metadata only. Raw provider output, error text, hostnames,
+account labels, and logs should be treated as potentially sensitive until
+explicitly redacted.

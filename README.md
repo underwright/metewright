@@ -1,5 +1,8 @@
 # Metewright
 
+[![CI](https://github.com/underwright/metewright/actions/workflows/ci.yml/badge.svg)](https://github.com/underwright/metewright/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+
 **Measure, predict, and allocate agent capacity.**
 
 Metewright is a small, standalone, open-source capacity intelligence service
@@ -82,7 +85,6 @@ unknowns are explicit nulls or structured unknown states, never sentinel
 strings or fabricated certainty. Validate the schema fixtures with:
 
 ```bash
-python -m pip install -r requirements-dev.txt
 python scripts/validate_snapshot.py
 ```
 
@@ -156,6 +158,24 @@ The MVP deliberately scopes to subscription quota. The data model (facts +
 inference + provenance + freshness) is designed so the other capacity classes
 slot in as additional signal types later.
 
+## Development
+
+Install the development dependencies and run the same validation/lint checks as CI:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m compileall -q scripts
+python scripts/validate_snapshot.py
+python scripts/validate_repo_hygiene.py
+ruff check scripts
+ruff format --check scripts
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the validation-script convention and
+security expectations.
+
 ## Status
 
 Early design / pre-alpha. See the
@@ -164,4 +184,4 @@ initial work breakdown.
 
 ## License
 
-Apache-2.0 (planned — see issue tracker).
+Apache-2.0 — see [LICENSE](LICENSE).
