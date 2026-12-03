@@ -11,8 +11,9 @@ from metewright.api import (
     validate_consumption_report,
     validate_pick_request,
 )
+from metewright.dashboard import render_dashboard
 from metewright.derive import format_time, parse_time, utc_now
-from metewright.security import read_authorized, sanitize_observation, write_authorization
+from metewright.security import configured_token, read_authorized, sanitize_observation, write_authorization
 from metewright.service import status_document
 from metewright.store import IdempotencyConflictError
 from metewright.validation import validate_observation
@@ -33,6 +34,20 @@ def make_handler(store, config):
                 self.send_header("Cache-Control", cache_control)
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_html(self, status_code: int, body: str):
+            payload = body.encode("utf-8")
+            self.send_response(status_code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                "connect-src 'self'; base-uri 'none'; form-action 'none'",
+            )
+            self.end_headers()
+            self.wfile.write(payload)
 
         def log_message(self, format, *args):
             return
@@ -57,6 +72,10 @@ def make_handler(store, config):
         def do_GET(self):
             parsed = urlsplit(self.path)
             query = parse_qs(parsed.query)
+            if parsed.path in {"/", "/dashboard"}:
+                auth_enabled = bool(configured_token(config, "write") or configured_token(config, "read"))
+                self._send_html(200, render_dashboard(store, config, utc_now(), include_data=not auth_enabled))
+                return
             allocation_lookup = parsed.path.startswith("/v1/allocations/") and len(parsed.path.split("/")) == 4
             if parsed.path not in {"/v1/status", "/v1/availability", "/v1/forecast"} and not allocation_lookup:
                 self._send_json(404, {"error": "not_found"})

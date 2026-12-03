@@ -223,7 +223,7 @@
                 "required": ["state", "reset_at"],
                 "properties": {
                   "state": {
-                    "enum": ["available", "constrained", "exhausted", "expired", "unknown"]
+                    "enum": ["available", "constrained", "exhausted", "expired", "disabled", "unknown"]
                   },
                   "reset_at": {
                     "type": ["string", "null"],

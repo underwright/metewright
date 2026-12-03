@@ -108,6 +108,7 @@ def forecast_document(store, config, horizon_seconds, now):
         }
         timeline = []
         projected_exhausted_at = None
+        burn_rate_per_hour = None
         assumptions = []
         confidence = "low"
         if latest_quota is not None:
@@ -133,6 +134,8 @@ def forecast_document(store, config, horizon_seconds, now):
             analysis = analyze_burn_rate(seat_observations, now)
             assumptions.extend(analysis["assumptions"])
             confidence = analysis["confidence"]
+            if analysis["burn_rate_per_second"] is not None:
+                burn_rate_per_hour = round(analysis["burn_rate_per_second"] * 3600, 6)
             prediction = analysis["prediction"]
             if prediction is not None:
                 projected_exhausted_at = prediction["exhausted_at"]
@@ -150,6 +153,7 @@ def forecast_document(store, config, horizon_seconds, now):
                 "inference": {
                     "model": "deterministic-burn-rate/v1",
                     "projected_exhausted_at": projected_exhausted_at,
+                    "burn_rate_per_hour": burn_rate_per_hour,
                     "confidence": confidence,
                     "assumptions": assumptions,
                 },
@@ -340,14 +344,14 @@ def pick_document(store, config, request, now):
                         reasons.append("estimated_cost_exceeds_remaining_capacity")
         if cost is None and lease_request and reservations:
             reasons.append("active_lease_reservation")
-        if derived["state"] in {"exhausted", "expired"}:
+        if derived["state"] in {"exhausted", "expired", "disabled"}:
             reasons.append("state_" + derived["state"])
         if constraints.get("exclude_unknown") and derived["state"] == "unknown":
             reasons.append("state_unknown_excluded_by_constraint")
         if reasons:
             excluded.append({"identity": identity, "reasons": reasons})
             continue
-        state_score = {"available": 0.7, "constrained": 0.4, "unknown": 0.2}[derived["state"]]
+        state_score = {"available": 0.7, "constrained": 0.4, "unknown": 0.2, "disabled": 0.0}[derived["state"]]
         remaining_score = 0.0
         if latest_quota is not None:
             facts = latest_quota["signal"]["facts"]

@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metewright fleet capacity</title>
+<style>
+:root{color-scheme:light dark;--ok:#157f3d;--warn:#9a6700;--bad:#b42318;--unknown:#57606a;--disabled:#6e7781;--line:#8884}
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:Canvas;color:CanvasText}
+main{max-width:1420px;margin:0 auto;padding:1.25rem}
+header{display:flex;justify-content:space-between;gap:1rem;align-items:start;flex-wrap:wrap}
+h1{font-size:1.45rem;margin:.1rem 0}.muted{color:#667085;font-size:.82rem}.inference{font-style:italic}
+.toolbar{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;margin:.8rem 0;padding:.7rem;border:1px solid var(--line);border-radius:.55rem}
+input,button{font:inherit;border:1px solid var(--line);border-radius:.35rem;padding:.34rem .48rem;background:Canvas;color:CanvasText}
+button{cursor:pointer}button:hover{border-color:#0969da}button.danger{color:var(--bad)}
+table{width:100%;border-collapse:collapse;margin-top:.8rem;font-size:.92rem}th,td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);padding:.58rem .45rem}th{font-size:.78rem;color:#667085;text-transform:uppercase;letter-spacing:.04em}
+.pill{display:inline-block;border-radius:999px;color:white;font-weight:650;padding:.18rem .52rem;text-transform:uppercase;font-size:.75rem}.state-available{background:var(--ok)}.state-constrained{background:var(--warn)}.state-exhausted,.state-expired{background:var(--bad)}.state-disabled{background:var(--disabled)}.state-unknown{background:var(--unknown)}
+tr.is-stale{opacity:.62;background:color-mix(in srgb,CanvasText 4%,Canvas)}.freshness{margin-left:.4rem;font-size:.76rem;color:#667085}.badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:.12rem .45rem;font-size:.76rem}.controls{min-width:19rem}.controls input{display:block;width:15rem;margin-bottom:.35rem}.controls button{margin:.1rem}.notice{border:1px solid var(--line);border-radius:.45rem;padding:.55rem;margin:.6rem 0}.error{color:var(--bad)}.success{color:var(--ok)}
+@media(max-width:900px){table,thead,tbody,tr,td,th{display:block}thead{display:none}tr{border:1px solid var(--line);border-radius:.5rem;margin:.55rem 0}.controls{min-width:0}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><h1>Metewright fleet capacity</h1><div class="muted">Operational capacity panel. Predictions and burn rates are labeled inference, not facts. Generated __GENERATED__.</div></div>
+  <button id="refresh" type="button">Refresh</button>
+</header>
+<section class="toolbar" aria-label="authentication and refresh controls">
+  <label>Bearer token <input id="token" type="password" autocomplete="off" placeholder="read or write token"></label>
+  <button id="save-token" type="button">Use token</button>
+  <button id="clear-token" type="button">Clear</button>
+  <span class="muted">Token is kept only in session storage. Manual attestations require write authorization when auth is configured.</span>
+</section>
+__AUTH_NOTICE__
+<div id="message" class="notice" hidden></div>
+<table aria-label="fleet capacity">
+<thead><tr><th>Provider / account / seat</th><th>State</th><th>Reset countdown</th><th>Last evidence provenance</th><th>Burn / predicted exhaustion</th><th>Last observation</th><th>Manual attestation</th></tr></thead>
+<tbody id="fleet-rows">__ROWS__</tbody>
+</table>
+<p class="muted">Manual attestations are expiring evidence, not permanent overrides. Disable means the seat is operationally disabled until fresher evidence supersedes the attestation or it goes stale.</p>
+</main>
+<script>
+const rowsBody=document.getElementById('fleet-rows');
+const message=document.getElementById('message');
+const tokenInput=document.getElementById('token');
+tokenInput.value=sessionStorage.getItem('metewrightBearerToken')||'';
+document.getElementById('save-token').addEventListener('click',()=>{sessionStorage.setItem('metewrightBearerToken',tokenInput.value);refresh();});
+document.getElementById('clear-token').addEventListener('click',()=>{sessionStorage.removeItem('metewrightBearerToken');tokenInput.value='';refresh();});
+document.getElementById('refresh').addEventListener('click',refresh);
+function show(text,isError=false){message.hidden=false;message.textContent=text;message.className='notice '+(isError?'error':'success');}
+function headers(){const token=sessionStorage.getItem('metewrightBearerToken');return token?{'Authorization':'Bearer '+token}:{};}
+function keyOf(identity){return [identity.provider,identity.account||'',identity.seat].join('\u0000');}
+function labelOf(identity){return identity.provider+' / '+(identity.account||'no-account')+' / '+identity.seat;}
+function collectRows(status,forecast){
+ const forecasts=new Map((forecast.seats||[]).map(item=>[keyOf(item.identity),item]));
+ return (status.seats||[]).map(seat=>{
+  const item=forecasts.get(keyOf(seat.identity))||{};
+  const inference=item.inference||{};
+  return {identity:seat.identity,state:seat.state,reset_at:seat.reset_at,provenance:seat.latest_provenance||seat.provenance||{},freshness:seat.freshness||{},latest_observed_at:seat.latest_observed_at,observation_count:seat.observation_count,burn_rate_per_hour:inference.burn_rate_per_hour??null,projected_exhausted_at:inference.projected_exhausted_at??null,confidence:inference.confidence||'low',usage:(item.facts||{}).usage||{}};
+ });
+}
+function el(tag,className,text){const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;}
+function formatCountdown(iso){
+ if(!iso)return 'unknown';
+ const seconds=Math.floor((new Date(iso).getTime()-Date.now())/1000);
+ if(!Number.isFinite(seconds))return 'unknown';
+ if(seconds<=0)return 'passed';
+ const hours=Math.floor(seconds/3600),minutes=Math.floor((seconds%3600)/60),secs=seconds%60;
+ if(hours)return hours+'h '+minutes+'m';
+ if(minutes)return minutes+'m '+secs+'s';
+ return secs+'s';
+}
+function updateCountdowns(){document.querySelectorAll('[data-countdown]').forEach(node=>{node.textContent=formatCountdown(node.dataset.countdown);});}
+function renderRow(row){
+ const tr=el('tr','seat-row state-'+row.state+' '+(row.freshness.stale?'is-stale':'is-fresh'));
+ const id=el('td');id.append(el('strong','',row.identity.provider),document.createTextNode(' / '+(row.identity.account||'no-account')+' / '+row.identity.seat));
+ const stateCell=el('td');stateCell.append(el('span','pill state-'+row.state,row.state),el('span','freshness',row.freshness.stale?'stale':'fresh'));
+ const resetCell=el('td');const countdown=el('span','',formatCountdown(row.reset_at));countdown.dataset.countdown=row.reset_at||'';resetCell.append(countdown,el('div','muted',row.reset_at||'—'));
+ const provCell=el('td');provCell.append(el('span','badge',row.provenance.kind||'unknown'),el('div','muted',row.provenance.source||'unknown'));
+ const burn=row.burn_rate_per_hour==null?'unknown':row.burn_rate_per_hour+'/h';
+ const burnCell=el('td');burnCell.append(el('span','',burn),el('div','muted inference','inference ('+(row.confidence||'low')+' confidence): '+(row.projected_exhausted_at||'no projection')));
+ const lastCell=el('td');lastCell.append(document.createTextNode(row.latest_observed_at||'never'),el('div','muted',(row.freshness.evidence_count||0)+' signal(s), '+(row.usage.unit||'no quota unit')));
+ const controls=el('td','controls');controls.dataset.provider=row.identity.provider;controls.dataset.account=row.identity.account||'';controls.dataset.seat=row.identity.seat;
+ const input=document.createElement('input');input.type='datetime-local';input.className='reset-input';input.setAttribute('aria-label','reset time for '+labelOf(row.identity));controls.append(input);
+ for(const [state,text,danger] of [['available','Available',false],['exhausted','Exhausted',false],['disabled','Disable',true]]){const button=el('button','attest'+(danger?' danger':''),text);button.type='button';button.dataset.state=state;controls.append(button);}
+ tr.append(id,stateCell,resetCell,provCell,burnCell,lastCell,controls);
+ return tr;
+}
+async function fetchJson(url,options={}){const response=await fetch(url,{...options,headers:{...headers(),...(options.headers||{})}});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error((body.error||response.status)+(body.detail?': '+body.detail:''));return body;}
+async function refresh(){
+ try{
+  const [status,forecast]=await Promise.all([fetchJson('/v1/status'),fetchJson('/v1/forecast?horizon=24h')]);
+  rowsBody.replaceChildren(...collectRows(status,forecast).map(renderRow));
+  updateCountdowns();
+ }catch(error){show('Refresh failed: '+error.message,true);}
+}
+function isoNowPlus(seconds){return new Date(Date.now()+seconds*1000).toISOString();}
+rowsBody.addEventListener('click',async event=>{
+ const button=event.target.closest('button.attest');if(!button)return;
+ const controls=button.closest('.controls');
+ const resetValue=controls.querySelector('.reset-input').value;
+ const resetAt=resetValue?new Date(resetValue).toISOString():null;
+ const now=new Date().toISOString();
+ const state=button.dataset.state;
+ const provider=controls.dataset.provider,account=controls.dataset.account||null,seat=controls.dataset.seat;
+ const id=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+'-'+Math.random());
+ const observation={schema_version:'metewright.observation.v1',observation_id:'obs-dashboard-'+id,idempotency_key:'dashboard-manual/'+provider+'/'+account+'/'+seat+'/'+id,identity:{provider:provider,account:account,seat:seat,observer:{node:null,harness:null}},provenance:{kind:'manual',source:'operator-dashboard'},observed_at:now,stale_after:isoNowPlus(3600),signal:{type:'seat_state',unit:null,window:null,facts:{state:state,reset_at:resetAt,reason:'manual dashboard attestation'}}};
+ button.disabled=true;
+ try{await fetchJson('/v1/observations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(observation)});show('Manual '+state+' attestation accepted for '+provider+' / '+seat+'.');await refresh();}
+ catch(error){show('Attestation failed: '+error.message,true);}
+ finally{button.disabled=false;}
+});
+setInterval(updateCountdowns,1000);
+setInterval(refresh,30000);
+updateCountdowns();
+</script>
+</body>
+</html>

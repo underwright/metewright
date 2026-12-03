@@ -406,6 +406,13 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "burn_rate_per_hour": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Positive-weighted deterministic burn rate in quota units per hour; null when evidence is insufficient. Inference, not a fact."
                     }
                   }
                 },
@@ -1017,6 +1024,13 @@
                                 "items": {
                                   "type": "string"
                                 }
+                              },
+                              "burn_rate_per_hour": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "description": "Positive-weighted deterministic burn rate in quota units per hour; null when evidence is insufficient. Inference, not a fact."
                               }
                             }
                           },

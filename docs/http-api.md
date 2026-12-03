@@ -9,7 +9,7 @@ The v1 surface is intentionally small and orchestrator-neutral:
 - `POST /v1/observations` — validate, sanitize, and append one idempotency-keyed
   `metewright.observation.v1` document.
 - `GET /v1/forecast?horizon=24h` — facts and `deterministic-burn-rate/v1` inference separated for every
-  configured/observed seat, including reset and projected-exhaustion timeline events.
+  configured/observed seat, including reset/projected-exhaustion timeline events and burn-rate-per-hour inference.
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured
   capability metadata, current state, freshness, active lease reservations, and estimated cost fit.
   Without `lease`, the response is advisory only. With `lease`, the request is a write operation

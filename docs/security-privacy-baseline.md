@@ -79,6 +79,8 @@ rejected even on loopback; this lets local operators test the same enforcement p
 
 HTTP API authorization:
 
+- the dashboard shell at `/`/`/dashboard` is a static, data-free document when auth is configured; it is the
+  one unauthenticated UI exception and must never embed fleet data in that mode;
 - read endpoints, allocation lookup, and non-mutating advisory picks require
   `Authorization: Bearer <read-or-write-credential>` when auth is configured;
 - `POST /v1/observations`, lease-requested picks, allocation release, and consumption reports require
@@ -103,7 +105,7 @@ Recommended proxy requirements:
 - private or tightly scoped network ingress;
 - no request/response logging of `Authorization` headers;
 - bounded body sizes and request timeouts;
-- forwarding only the required `/v1` API paths.
+- forwarding only the required `/` or `/dashboard` shell and `/v1` API paths.
 
 ## Redaction and minimization
 

@@ -68,6 +68,9 @@ curl 'http://127.0.0.1:8780/v1/status'
 curl 'http://127.0.0.1:8780/v1/availability?provider=claude&seat=primary'
 ```
 
+Open `http://127.0.0.1:8780/` for the dependency-free fleet dashboard. It shows state, reset
+countdowns, freshness/provenance, burn-rate inference, and manual attestation controls.
+
 Initially the fleet is empty of evidence, so availability is explicitly `unknown` rather than fabricated
 availability.
 

@@ -119,6 +119,7 @@ def analyze_burn_rate(observations, now):
         return result
     rate = weighted_average(rates)
     variance = coefficient_of_variance(rates)
+    result["burn_rate_per_second"] = rate
     facts = latest["signal"]["facts"]
     remaining = facts["limit"] - facts["used"]
     if not rate or remaining <= 0:
@@ -138,7 +139,6 @@ def analyze_burn_rate(observations, now):
     else:
         confidence = "low"
     result["confidence"] = confidence
-    result["burn_rate_per_second"] = rate
     result["assumptions"].append("current 6h moving-average burn rate remains constant")
     if result["reset_cadence"]:
         result["assumptions"].append(f"learned reset cadence is {round(result['reset_cadence']['seconds'])} seconds")

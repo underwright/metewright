@@ -80,7 +80,7 @@ At a glance:
 {
   "identity": { "provider": "claude", "account": "work", "seat": "primary" },
   "state": {
-    "value": "available | constrained | exhausted | expired | unknown",
+    "value": "available | constrained | exhausted | expired | disabled | unknown",
     "provenance": { "kind": "probe", "source": "claude-code-usage-probe" },
     "observed_at": "2026-11-30T05:58:00Z",
     "stale_after": "2026-11-30T06:58:00Z"
@@ -191,7 +191,7 @@ Responses distinguish facts from inference, represent unknowns explicitly, and
 label stale evidence as stale. The machine-readable contract is
 [`schemas/http-api.openapi.json`](schemas/http-api.openapi.json); see
 [`docs/http-api.md`](docs/http-api.md) for derivation, pick capability, caching,
-and security semantics. Validate all four endpoints against fixture data with:
+and security semantics. Validate the v1 endpoints against fixture data with:
 
 ```bash
 python scripts/validate_api.py
@@ -204,6 +204,18 @@ the replayable validation command is:
 
 ```bash
 python scripts/validate_mvp_e2e.py
+```
+
+## Standalone dashboard
+
+`metewright serve` also serves a dependency-free operational dashboard at `http://127.0.0.1:8780/`
+(or `/dashboard`). It shows state, reset countdowns, provenance, freshness, burn-rate/predicted-exhaustion
+inference, and manual available/exhausted/disable attestations. The HTML/CSS/JavaScript is self-contained;
+there is no framework, build step, CDN, or added dependency. See [`docs/dashboard.md`](docs/dashboard.md)
+and validate it with:
+
+```bash
+python scripts/validate_dashboard.py
 ```
 
 ## Allocation leases
@@ -325,6 +337,7 @@ python scripts/validate_metrics.py
 python scripts/validate_reset_times.py
 python scripts/validate_mcp.py
 python scripts/validate_allocation.py
+python scripts/validate_dashboard.py
 python scripts/validate_mvp_e2e.py
 python scripts/validate_packaging.py
 python scripts/validate_repo_hygiene.py
