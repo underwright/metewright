@@ -1,0 +1,77 @@
+# Collector framework
+
+Issue: #16  
+Status: initial implementation
+
+Metewright collectors run beside the harness that owns the credential. They
+emit sanitized `metewright.observation.v1` documents; credentials, raw provider
+responses, shell environment, cookies, and secret-bearing CLI output are never
+sent to the service.
+
+## Probe lifecycle
+
+The probe interface in `metewright/probes.py` has four lifecycle pieces:
+
+1. **Registry** — `PROBES` maps stable probe names to implementation classes.
+2. **Discovery** — `probe.discover(options)` reports whether required local
+   inputs are present without reading or emitting credential values.
+3. **Collection** — `probe.collect(options)` returns quota/failure observations
+   plus structured status, error class, detail, cost class, and duration.
+4. **Ingestion** — the collector validates every emitted observation against
+   the observation schema before writing it to the append-only journal.
+
+Every collection also emits a `collector_health` observation containing probe
+name, probe version, status, error class, cost class, and duration. A dead or
+misconfigured probe therefore produces explicit failure/unknown evidence and
+freshness metadata rather than silently implying availability.
+
+`metewright collect` runs one iteration by default. `--iterations` and
+`--interval-seconds` provide simple polling. Probe implementations receive a
+timeout option; network probes must enforce it in their I/O calls. The initial
+framework does not claim to hard-kill arbitrary plugin code.
+
+## Initial probes
+
+### `fixture`
+
+Replays one observation or a list of observations from a JSON file. This is the
+contract-test probe: valid fixture observations are ingested, malformed fixture
+observations are rejected before persistence.
+
+### `claude-code-usage-probe`
+
+First real harness probe. It supports two paths:
+
+- live-shaped collection: read an unexpired Claude Code OAuth access token from
+  the harness-local config directory and call the non-generative Claude OAuth
+  usage endpoint;
+- recorded collection: parse a faithfully recorded usage response fixture for
+  deterministic validation. The checked-in fixture is derived from the sanitized `unitcraft/claude-limits` usage fixture and includes both legacy and `limits[]` shapes so deduplication is exercised.
+
+The probe maps session, weekly, and model-scoped windows to `quota_usage`
+observations using percent units, `PT5H` or `P7D` rolling windows, structured
+reset timestamps, and no raw response payload. It does not refresh tokens or
+write credential files. Expired/absent auth produces `auth_expired` failure
+evidence; timeouts produce `aborted_or_timeout`; other collection failures
+produce `provider_error` or `unknown`.
+
+## Manual attestation
+
+`metewright attest` is the lowest-tier collector fallback. It creates a
+schema-valid `seat_state` observation with `manual` provenance and an operator
+selected expiry (`--stale-seconds`). Manual attestations are evidence with
+finite freshness, not permanent overrides.
+
+## Security discipline
+
+Collector validation uses a canary credential through a local recorded HTTP
+path and verifies that the credential is used only in the authorization header
+and never appears in the persisted journal. Test-only endpoint overrides are restricted to loopback servers so credentials cannot be redirected to a remote host. Probe authors must keep the same
+rule: parse only required numeric/time fields and never persist raw response
+bodies, headers, environment variables, cookies, or credential blobs.
+
+Run the executable contract:
+
+```bash
+python scripts/validate_collector.py
+```

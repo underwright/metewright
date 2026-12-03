@@ -25,7 +25,8 @@ Every v1 observation must include:
 - `observed_at` and `stale_after`: when the fact was true at the source and
   when it stops supporting fresh current-state decisions.
 - `signal.type/unit/window/facts`: one normalized signal with structured
-  unknowns represented as null.
+  unknowns represented as null. The initial types are `quota_usage`,
+  `failure_observation`, `seat_state`, and `collector_health`.
 
 The canonical schema is [`../schemas/observation.schema.json`](../schemas/observation.schema.json).
 
