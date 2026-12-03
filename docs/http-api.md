@@ -8,6 +8,8 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `metewright.snapshot.v1` document with explicit freshness metadata.
 - `POST /v1/observations` — validate, sanitize, and append one idempotency-keyed
   `metewright.observation.v1` document.
+- `GET /v1/status` — compact fleet rows used by the standalone dashboard, including derived
+  state/reset, snapshot provenance, latest capacity-observation provenance, and freshness.
 - `GET /v1/forecast?horizon=24h` — facts and `deterministic-burn-rate/v1` inference separated for every
   configured/observed seat, including reset/projected-exhaustion timeline events and burn-rate-per-hour inference.
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured

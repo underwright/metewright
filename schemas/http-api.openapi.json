@@ -1320,7 +1320,131 @@
                     "generated_at",
                     "fleet",
                     "seats"
-                  ]
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.status.v1"
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "fleet": {
+                      "type": "object",
+                      "required": [
+                        "configured_seat_count",
+                        "observed_seat_count",
+                        "observation_count"
+                      ],
+                      "properties": {
+                        "configured_seat_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "observed_seat_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "observation_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    },
+                    "seats": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "identity",
+                          "state",
+                          "reset_at",
+                          "provenance",
+                          "latest_provenance",
+                          "freshness",
+                          "observation_count",
+                          "latest_observed_at"
+                        ],
+                        "properties": {
+                          "identity": {
+                            "$ref": "#/components/schemas/Identity"
+                          },
+                          "state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ]
+                          },
+                          "reset_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "provenance": {
+                            "type": "object",
+                            "description": "Provenance of the selected derived-state evidence, or inferred provenance when unknown/conflicted."
+                          },
+                          "latest_provenance": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Provenance of the newest capacity-relevant observation, independent of whether it won derivation."
+                          },
+                          "freshness": {
+                            "type": "object",
+                            "required": [
+                              "fresh",
+                              "stale",
+                              "age_seconds",
+                              "evidence_count",
+                              "stale_after"
+                            ],
+                            "properties": {
+                              "fresh": {
+                                "type": "boolean"
+                              },
+                              "stale": {
+                                "type": "boolean"
+                              },
+                              "age_seconds": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "minimum": 0
+                              },
+                              "evidence_count": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "stale_after": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            }
+                          },
+                          "observation_count": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "latest_observed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
