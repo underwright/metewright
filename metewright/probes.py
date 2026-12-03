@@ -43,7 +43,7 @@ class Probe:
 
 
 def base_observation(options: dict, signal: dict, provenance_kind: str, source: str) -> dict:
-    observed_at = utc_now()
+    observed_at = options.get("observed_at") or utc_now()
     key_material = json.dumps(
         {
             "source": source,
@@ -209,13 +209,15 @@ class ClaudeCodeUsageProbe(Probe):
         if not deduped:
             raise ValueError("Claude usage response did not contain recognized quota windows")
         observations = []
+        batch_options = dict(options)
+        batch_options["observed_at"] = utc_now()
         for kind, percent, reset_at, duration, model in deduped:
             facts = {"used": float(percent), "limit": 100.0, "reset_at": reset_at, "limit_kind": kind}
             if model:
                 facts["model"] = model
             observations.append(
                 base_observation(
-                    options,
+                    batch_options,
                     {
                         "type": "quota_usage",
                         "unit": "percent",

@@ -4,7 +4,9 @@ import sys
 import time
 from pathlib import Path
 
+from metewright.api import availability_response, resolve_identity_key
 from metewright.config import load_config
+from metewright.derive import utc_now
 from metewright.probes import PROBES, ProbeResult, base_observation, failure_observation, health_observation
 from metewright.security import redact_text, sanitize_observation, service_config, service_security_error
 from metewright.server import serve
@@ -35,6 +37,12 @@ def build_parser():
 
     status_parser = subparsers.add_parser("status", help="print fleet status")
     add_common_arguments(status_parser)
+
+    availability_parser = subparsers.add_parser("availability", help="print derived availability for one seat")
+    add_common_arguments(availability_parser)
+    availability_parser.add_argument("--provider", required=True)
+    availability_parser.add_argument("--account")
+    availability_parser.add_argument("--seat", required=True)
 
     ingest_parser = subparsers.add_parser("ingest", help="validate and append one observation")
     add_common_arguments(ingest_parser)
@@ -177,6 +185,14 @@ def run(argv=None) -> int:
             return 0
         if args.command == "status":
             print_json(status_document(store, config))
+            return 0
+        if args.command == "availability":
+            key, identity_error = resolve_identity_key(store, config, args.provider, args.seat, args.account)
+            if identity_error:
+                print(f"FAIL availability: {identity_error}", file=sys.stderr)
+                return 2
+            provider, account, seat = key
+            print_json(availability_response(store, config, provider, seat, account, utc_now()))
             return 0
         if args.command == "journal":
             print_json(store.journal())

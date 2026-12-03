@@ -125,7 +125,11 @@ def latest_capacity_signals(observations):
         if signal["type"] not in CAPACITY_SIGNAL_TYPES:
             continue
         window = signal.get("window") or {}
-        key = (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"))
+        facts = signal.get("facts", {})
+        window_identity = (
+            (facts.get("limit_kind"), facts.get("model")) if signal["type"] == "quota_usage" else (None, None)
+        )
+        key = (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"), *window_identity)
         if key not in latest or parse_time(observation["observed_at"], "observed_at") >= parse_time(
             latest[key]["observed_at"], "observed_at"
         ):

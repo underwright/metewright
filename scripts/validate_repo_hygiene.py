@@ -39,6 +39,7 @@ def check_repo(root: Path) -> list[str]:
             "python scripts/validate_collector.py",
             "python scripts/validate_security.py",
             "python scripts/validate_api.py",
+            "python scripts/validate_mvp_e2e.py",
             "python scripts/validate_repo_hygiene.py",
             "ruff check metewright scripts",
             "ruff format --check metewright scripts",
