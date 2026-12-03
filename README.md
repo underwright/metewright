@@ -17,6 +17,25 @@ reference consumers, but it is useful on its own — for humans, scripts, other
 orchestrators, and agents — through a small CLI, a JSON API, and a simple web
 dashboard.
 
+## Install and operate
+
+Metewright's supported operator distribution path is **pipx** using an explicit version tag:
+
+```bash
+pipx install 'git+https://github.com/underwright/metewright.git@v0.1.0'
+metewright init
+metewright status
+metewright serve --host 127.0.0.1 --port 8780
+```
+
+The full operator quickstart, upgrade notes, credential-free example configuration, and local-first
+security boundary live in [`docs/operator-quickstart.md`](docs/operator-quickstart.md). Validate packaging
+and the clean-environment quickstart with:
+
+```bash
+python scripts/validate_packaging.py
+```
+
 ## Why it exists
 
 Agent systems increasingly run on **subscription seats** (Claude, ChatGPT /
@@ -249,6 +268,7 @@ python scripts/validate_collector.py
 python scripts/validate_security.py
 python scripts/validate_api.py
 python scripts/validate_mvp_e2e.py
+python scripts/validate_packaging.py
 python scripts/validate_repo_hygiene.py
 ruff check metewright scripts
 ruff format --check metewright scripts

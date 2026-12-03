@@ -49,6 +49,9 @@ jobs:
       - name: Run MVP end-to-end validation harness
         run: python scripts/validate_mvp_e2e.py
 
+      - name: Run packaging validation harness
+        run: python scripts/validate_packaging.py
+
       - name: Run repository hygiene validation
         run: python scripts/validate_repo_hygiene.py
 

@@ -2,6 +2,7 @@ import argparse
 import json
 import sys
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 from metewright.api import availability_response, resolve_identity_key
@@ -15,6 +16,18 @@ from metewright.store import IdempotencyConflictError, ObservationStore
 from metewright.validation import validate_observation
 
 DEFAULT_DB = "~/.metewright/metewright.db"
+DEFAULT_CONFIG = "~/.metewright/config.json"
+STARTER_CONFIG = {
+    "schema_version": "metewright.config.v1",
+    "seats": [
+        {
+            "provider": "claude",
+            "account": "work",
+            "seat": "primary",
+            "probes": [{"name": "claude-code-usage-probe", "config_ref": "harness-local/example"}],
+        }
+    ],
+}
 
 
 def print_json(document):
@@ -23,17 +36,24 @@ def print_json(document):
 
 def add_common_arguments(parser):
     parser.add_argument("--db", default=DEFAULT_DB, help=f"SQLite database path (default: {DEFAULT_DB})")
-    parser.add_argument("--config", help="metewright.config.v1 JSON file")
+    parser.add_argument(
+        "--config", default=DEFAULT_CONFIG, help=f"metewright.config.v1 JSON file (default: {DEFAULT_CONFIG})"
+    )
 
 
 def build_parser():
     parser = argparse.ArgumentParser(prog="metewright", description="Measure, predict, and allocate agent capacity.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('metewright')}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     serve_parser = subparsers.add_parser("serve", help="start the local HTTP service")
     add_common_arguments(serve_parser)
     serve_parser.add_argument("--host")
     serve_parser.add_argument("--port", type=int)
+
+    init_parser = subparsers.add_parser("init", help="write a starter local operator config")
+    init_parser.add_argument("--config", default=DEFAULT_CONFIG, help=f"config path (default: {DEFAULT_CONFIG})")
+    init_parser.add_argument("--force", action="store_true", help="overwrite an existing config")
 
     status_parser = subparsers.add_parser("status", help="print fleet status")
     add_common_arguments(status_parser)
@@ -168,8 +188,26 @@ def run_collection(store, args) -> dict:
     }
 
 
+def write_starter_config(path, force=False):
+    config_path = Path(path).expanduser()
+    if config_path.exists() and not force:
+        raise ValueError(f"config already exists at {config_path}; pass --force to overwrite")
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(json.dumps(STARTER_CONFIG, indent=2) + "\n", encoding="utf-8")
+    load_config(str(config_path))
+    return config_path
+
+
 def run(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "init":
+        try:
+            config_path = write_starter_config(args.config, args.force)
+        except (OSError, ValueError) as exc:
+            print(f"FAIL init: {exc}", file=sys.stderr)
+            return 2
+        print_json({"created": str(config_path), "schema_version": STARTER_CONFIG["schema_version"]})
+        return 0
     config = load_config_or_exit(args.config)
     store = ObservationStore(args.db)
     try:
