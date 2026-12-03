@@ -105,7 +105,10 @@ def _validate_retention(config):
 def load_config(path: str | None) -> dict:
     if path is None:
         return {"schema_version": "metewright.config.v1", "seats": []}
-    config_path = Path(path)
+    config_path = Path(path).expanduser()
+    default_path = Path.home() / ".metewright" / "config.json"
+    if config_path == default_path and not config_path.exists():
+        return {"schema_version": "metewright.config.v1", "seats": []}
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
