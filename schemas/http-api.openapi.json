@@ -1,0 +1,1232 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Metewright HTTP API",
+    "version": "1.0.0",
+    "description": "Versioned orchestrator-neutral capacity intelligence API. Responses distinguish facts from inference and unknown/stale evidence is explicit."
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8780"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Read or write credential for reads/pick; write credential required for POST /v1/observations. Required whenever service auth is configured."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Identity": {
+        "type": "object",
+        "required": [
+          "provider",
+          "account",
+          "seat"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seat": {
+            "type": "string"
+          }
+        }
+      },
+      "PickRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "estimated_cost": {
+            "type": "object",
+            "required": [
+              "unit",
+              "amount"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "unit": {
+                "type": "string",
+                "minLength": 1
+              },
+              "amount": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          },
+          "requirements": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "min_context_tokens": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "model_tier": {
+                "enum": [
+                  "light",
+                  "medium",
+                  "heavy"
+                ]
+              },
+              "features": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true
+              }
+            }
+          },
+          "constraints": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "providers": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true
+              },
+              "exclude_unknown": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "PickResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "generated_at",
+          "advisory",
+          "candidates",
+          "excluded"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.pick.v1"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "advisory": {
+            "const": true
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "identity",
+                "score",
+                "facts",
+                "inference",
+                "rank"
+              ],
+              "properties": {
+                "identity": {
+                  "type": "object",
+                  "required": [
+                    "provider",
+                    "account",
+                    "seat"
+                  ],
+                  "properties": {
+                    "provider": {
+                      "type": "string"
+                    },
+                    "account": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "seat": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "score": {
+                  "type": "number"
+                },
+                "facts": {
+                  "type": "object"
+                },
+                "inference": {
+                  "type": "object"
+                },
+                "rank": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "excluded": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "identity",
+                "reasons"
+              ],
+              "properties": {
+                "identity": {
+                  "type": "object",
+                  "required": [
+                    "provider",
+                    "account",
+                    "seat"
+                  ],
+                  "properties": {
+                    "provider": {
+                      "type": "string"
+                    },
+                    "account": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "seat": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "AvailabilityResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "generated_at",
+          "freshness",
+          "snapshot"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.availability.v1"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "freshness": {
+            "type": "object",
+            "required": [
+              "fresh",
+              "stale",
+              "age_seconds",
+              "evidence_count",
+              "stale_after"
+            ],
+            "properties": {
+              "fresh": {
+                "type": "boolean"
+              },
+              "stale": {
+                "type": "boolean"
+              },
+              "age_seconds": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "evidence_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "stale_after": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "snapshot": {
+            "$ref": "./snapshot.schema.json"
+          }
+        }
+      },
+      "ForecastResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "generated_at",
+          "horizon_seconds",
+          "seats"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.forecast.v1"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "horizon_seconds": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "seats": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "identity",
+                "facts",
+                "inference",
+                "timeline"
+              ],
+              "properties": {
+                "identity": {
+                  "type": "object",
+                  "required": [
+                    "provider",
+                    "account",
+                    "seat"
+                  ],
+                  "properties": {
+                    "provider": {
+                      "type": "string"
+                    },
+                    "account": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "seat": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "facts": {
+                  "type": "object"
+                },
+                "inference": {
+                  "type": "object",
+                  "required": [
+                    "model",
+                    "projected_exhausted_at",
+                    "confidence",
+                    "assumptions"
+                  ],
+                  "properties": {
+                    "model": {
+                      "const": "burn-rate-v1"
+                    },
+                    "projected_exhausted_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "confidence": {
+                      "enum": [
+                        "high",
+                        "medium",
+                        "low"
+                      ]
+                    },
+                    "assumptions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "timeline": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "at",
+                      "event",
+                      "type"
+                    ],
+                    "properties": {
+                      "at": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "event": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "enum": [
+                          "fact",
+                          "inference"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/v1/availability": {
+      "get": {
+        "operationId": "getAvailability",
+        "summary": "Current derived snapshot with provenance and freshness",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "seat",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Availability response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "generated_at",
+                    "freshness",
+                    "snapshot"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.availability.v1"
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "freshness": {
+                      "type": "object",
+                      "required": [
+                        "fresh",
+                        "stale",
+                        "age_seconds",
+                        "evidence_count",
+                        "stale_after"
+                      ],
+                      "properties": {
+                        "fresh": {
+                          "type": "boolean"
+                        },
+                        "stale": {
+                          "type": "boolean"
+                        },
+                        "age_seconds": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "evidence_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "stale_after": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "snapshot": {
+                      "type": "object",
+                      "description": "metewright.snapshot.v1 document; see schemas/snapshot.schema.json"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing provider/seat",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/observations": {
+      "post": {
+        "operationId": "ingestObservation",
+        "summary": "Validate, sanitize, and append one idempotency-keyed observation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./observation.schema.json"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Observation ingested",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "sequence",
+                    "ingested_at",
+                    "duplicate"
+                  ],
+                  "properties": {
+                    "status": {
+                      "enum": [
+                        "ingested",
+                        "duplicate"
+                      ]
+                    },
+                    "sequence": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "ingested_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "duplicate": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Idempotent duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "sequence",
+                    "ingested_at",
+                    "duplicate"
+                  ],
+                  "properties": {
+                    "status": {
+                      "enum": [
+                        "ingested",
+                        "duplicate"
+                      ]
+                    },
+                    "sequence": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "ingested_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "duplicate": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read-only credential cannot write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Idempotency key conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid observation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/forecast": {
+      "get": {
+        "operationId": "getForecast",
+        "summary": "Projected exhaustion/reset timeline per seat",
+        "parameters": [
+          {
+            "name": "horizon",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "24h",
+              "examples": [
+                "24h",
+                "PT24H",
+                "7d"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Forecast response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "generated_at",
+                    "horizon_seconds",
+                    "seats"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.forecast.v1"
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "horizon_seconds": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "seats": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "identity",
+                          "facts",
+                          "inference",
+                          "timeline"
+                        ],
+                        "properties": {
+                          "identity": {
+                            "type": "object",
+                            "required": [
+                              "provider",
+                              "account",
+                              "seat"
+                            ],
+                            "properties": {
+                              "provider": {
+                                "type": "string"
+                              },
+                              "account": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "seat": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "facts": {
+                            "type": "object"
+                          },
+                          "inference": {
+                            "type": "object",
+                            "required": [
+                              "model",
+                              "projected_exhausted_at",
+                              "confidence",
+                              "assumptions"
+                            ],
+                            "properties": {
+                              "model": {
+                                "const": "burn-rate-v1"
+                              },
+                              "projected_exhausted_at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "date-time"
+                              },
+                              "confidence": {
+                                "enum": [
+                                  "high",
+                                  "medium",
+                                  "low"
+                                ]
+                              },
+                              "assumptions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          },
+                          "timeline": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "at",
+                                "event",
+                                "type"
+                              ],
+                              "properties": {
+                                "at": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                },
+                                "event": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "enum": [
+                                    "fact",
+                                    "inference"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid horizon",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pick": {
+      "post": {
+        "operationId": "pickSeat",
+        "summary": "Advisory pre-flight ranked candidate seats",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "estimated_cost": {
+                    "type": "object",
+                    "required": [
+                      "unit",
+                      "amount"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "unit": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "amount": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      }
+                    }
+                  },
+                  "requirements": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "min_context_tokens": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "model_tier": {
+                        "enum": [
+                          "light",
+                          "medium",
+                          "heavy"
+                        ]
+                      },
+                      "features": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "uniqueItems": true
+                      }
+                    }
+                  },
+                  "constraints": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "providers": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "uniqueItems": true
+                      },
+                      "exclude_unknown": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ranked advisory candidates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "generated_at",
+                    "advisory",
+                    "candidates",
+                    "excluded"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.pick.v1"
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "advisory": {
+                      "const": true
+                    },
+                    "candidates": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "identity",
+                          "score",
+                          "facts",
+                          "inference",
+                          "rank"
+                        ],
+                        "properties": {
+                          "identity": {
+                            "type": "object",
+                            "required": [
+                              "provider",
+                              "account",
+                              "seat"
+                            ],
+                            "properties": {
+                              "provider": {
+                                "type": "string"
+                              },
+                              "account": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "seat": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "score": {
+                            "type": "number"
+                          },
+                          "facts": {
+                            "type": "object"
+                          },
+                          "inference": {
+                            "type": "object"
+                          },
+                          "rank": {
+                            "type": "integer",
+                            "minimum": 1
+                          }
+                        }
+                      }
+                    },
+                    "excluded": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "identity",
+                          "reasons"
+                        ],
+                        "properties": {
+                          "identity": {
+                            "type": "object",
+                            "required": [
+                              "provider",
+                              "account",
+                              "seat"
+                            ],
+                            "properties": {
+                              "provider": {
+                                "type": "string"
+                              },
+                              "account": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "seat": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "reasons": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid pick request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/status": {
+      "get": {
+        "operationId": "getStatus",
+        "summary": "Fleet status summary used by local operators and scaffold validation",
+        "responses": {
+          "200": {
+            "description": "Fleet status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "generated_at",
+                    "fleet",
+                    "seats"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+import json
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from jsonschema import Draft202012Validator, FormatChecker
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def report(name, ok, detail=""):
+    print(f"{'PASS' if ok else 'FAIL'} {name}{': ' + detail if detail else ''}")
+    return ok
+
+
+def cli_command():
+    executable = Path(sys.executable).with_name("metewright")
+    if executable.is_file():
+        return [str(executable)]
+    if shutil.which("metewright"):
+        return ["metewright"]
+    raise RuntimeError("metewright console script is not installed")
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def request_full(url, method="GET", payload=None):
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=2) as response:
+            return response.status, json.loads(response.read().decode("utf-8")), dict(response.headers)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode("utf-8")), dict(exc.headers)
+
+
+def request_json(url, method="GET", payload=None):
+    code, body, _ = request_full(url, method, payload)
+    return code, body
+
+
+def iso(value):
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def quota_observation(provider, account, seat, observed_at, used, limit, reset_at, suffix, stale_minutes=60):
+    return {
+        "schema_version": "metewright.observation.v1",
+        "observation_id": f"obs-api-{suffix}",
+        "idempotency_key": f"api-validation/{suffix}",
+        "identity": {
+            "provider": provider,
+            "account": account,
+            "seat": seat,
+            "observer": {"node": "node-a", "harness": "fixture-harness"},
+        },
+        "provenance": {"kind": "probe", "source": "api-validation-probe"},
+        "observed_at": iso(observed_at),
+        "stale_after": iso(observed_at + timedelta(minutes=stale_minutes)),
+        "signal": {
+            "type": "quota_usage",
+            "unit": "requests",
+            "window": {"kind": "rolling", "duration": "PT5H"},
+            "facts": {"used": used, "limit": limit, "reset_at": iso(reset_at)},
+        },
+    }
+
+
+def openapi_contract_errors():
+    path = ROOT / "schemas" / "http-api.openapi.json"
+    if not path.is_file():
+        return ["schemas/http-api.openapi.json is missing"]
+    document = json.loads(path.read_text(encoding="utf-8"))
+    errors = []
+    if document.get("openapi") != "3.1.0":
+        errors.append("openapi version is not 3.1.0")
+    if not document.get("info", {}).get("version"):
+        errors.append("info.version is missing")
+    expected = {"/v1/availability", "/v1/observations", "/v1/forecast", "/v1/pick"}
+    actual = set(document.get("paths", {}))
+    if not expected <= actual:
+        errors.append(f"missing paths: {sorted(expected - actual)}")
+    methods = {
+        "/v1/availability": "get",
+        "/v1/observations": "post",
+        "/v1/forecast": "get",
+        "/v1/pick": "post",
+    }
+    for path_name, method in methods.items():
+        if method not in document.get("paths", {}).get(path_name, {}):
+            errors.append(f"{path_name} missing {method.upper()}")
+    if "bearerAuth" not in document.get("components", {}).get("securitySchemes", {}):
+        errors.append("bearerAuth security scheme missing")
+    pick = document.get("components", {}).get("schemas", {}).get("PickRequest", {})
+    requirement_properties = pick.get("properties", {}).get("requirements", {}).get("properties", {})
+    for field in ["min_context_tokens", "model_tier", "features"]:
+        if field not in requirement_properties:
+            errors.append(f"PickRequest requirements missing {field}")
+    return errors
+
+
+def main():
+    failures = 0
+    contract_errors = openapi_contract_errors()
+    failures += not report(
+        "positive: versioned machine-readable OpenAPI contract covers all four endpoints",
+        not contract_errors,
+        "; ".join(contract_errors),
+    )
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    reset_at = now + timedelta(hours=10)
+    observations = [
+        quota_observation("claude", "work", "primary", now - timedelta(hours=2), 10, 100, reset_at, "primary-1", 130),
+        quota_observation("claude", "work", "primary", now, 30, 100, reset_at, "primary-2", 60),
+        quota_observation(
+            "claude",
+            "work",
+            "secondary",
+            now - timedelta(hours=3),
+            4,
+            100,
+            now - timedelta(hours=1),
+            "secondary-stale",
+            60,
+        ),
+    ]
+    config = {
+        "schema_version": "metewright.config.v1",
+        "seats": [
+            {
+                "provider": "claude",
+                "account": "work",
+                "seat": "primary",
+                "capabilities": {"context_tokens": 200000, "model_tier": "heavy", "features": ["vision", "tools"]},
+            },
+            {
+                "provider": "claude",
+                "account": "work",
+                "seat": "secondary",
+                "capabilities": {"context_tokens": 32000, "model_tier": "light", "features": []},
+            },
+        ],
+    }
+
+    snapshot_schema = json.loads((ROOT / "schemas" / "snapshot.schema.json").read_text(encoding="utf-8"))
+    snapshot_validator = Draft202012Validator(snapshot_schema, format_checker=FormatChecker())
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        config_path = tmp_path / "config.json"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        port = free_port()
+        base = f"http://127.0.0.1:{port}"
+        server = subprocess.Popen(
+            [
+                *cli_command(),
+                "serve",
+                "--db",
+                str(tmp_path / "api.db"),
+                "--config",
+                str(config_path),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            started = False
+            for _ in range(50):
+                if server.poll() is not None:
+                    break
+                try:
+                    code, _ = request_json(base + "/v1/status")
+                    started = code == 200
+                    break
+                except (OSError, json.JSONDecodeError):
+                    time.sleep(0.1)
+            failures += not report("positive: API service starts against fixture config", started)
+
+            ingest_results = []
+            if started:
+                for observation in observations:
+                    ingest_results.append(request_json(base + "/v1/observations", "POST", observation))
+            ingest_ok = bool(ingest_results) and all(code == 201 for code, _ in ingest_results)
+            failures += not report(
+                "positive: POST /v1/observations ingests fixture data", ingest_ok, str(ingest_results)
+            )
+
+            query = urllib.parse.urlencode({"provider": "claude", "seat": "primary"})
+            availability = request_full(base + "/v1/availability?" + query)
+            availability_ok = availability[0] == 200
+            snapshot_errors = []
+            if availability_ok:
+                body = availability[1]
+                snapshot = body.get("snapshot", {})
+                snapshot_errors = sorted(error.message for error in snapshot_validator.iter_errors(snapshot))
+                availability_ok = (
+                    body.get("schema_version") == "metewright.availability.v1"
+                    and body["freshness"]["fresh"] is True
+                    and body["freshness"]["stale"] is False
+                    and snapshot["state"]["value"] == "available"
+                    and snapshot["state"]["provenance"]["kind"] == "probe"
+                    and not snapshot_errors
+                    and availability[2].get("Cache-Control", "").startswith("private, max-age=")
+                )
+            failures += not report(
+                "positive: GET /v1/availability returns fresh factual state and schema-valid snapshot",
+                availability_ok,
+                "; ".join(snapshot_errors) or str(availability),
+            )
+
+            stale_query = urllib.parse.urlencode({"provider": "claude", "account": "work", "seat": "secondary"})
+            stale = request_full(base + "/v1/availability?" + stale_query)
+            stale_ok = (
+                stale[0] == 200
+                and stale[1]["snapshot"]["state"]["value"] == "unknown"
+                and stale[1]["freshness"]["fresh"] is False
+                and stale[1]["freshness"]["stale"] is True
+                and stale[2].get("Cache-Control") == "private, no-cache"
+            )
+            failures += not report(
+                "negative: stale evidence is labeled stale and never served as fresh current state",
+                stale_ok,
+                str(stale),
+            )
+
+            missing_query = request_json(base + "/v1/availability?provider=claude")
+            failures += not report(
+                "negative: availability without required seat is rejected",
+                missing_query[0] == 400 and missing_query[1].get("error") == "provider_and_seat_required",
+                str(missing_query),
+            )
+
+            forecast = request_json(base + "/v1/forecast?horizon=24h")
+            forecast_ok = forecast[0] == 200
+            detail = str(forecast)
+            if forecast_ok:
+                seats = {item["identity"]["seat"]: item for item in forecast[1]["seats"]}
+                primary = seats.get("primary", {})
+                secondary = seats.get("secondary", {})
+                projected = primary.get("inference", {}).get("projected_exhausted_at")
+                projection_delta = None
+                if projected:
+                    projection_delta = (
+                        datetime.fromisoformat(projected.replace("Z", "+00:00")) - now
+                    ).total_seconds() / 3600
+                event_types = {item["type"] for item in primary.get("timeline", [])}
+                forecast_ok = (
+                    projected is not None
+                    and projection_delta is not None
+                    and 6.8 <= projection_delta <= 7.2
+                    and {"fact", "inference"} <= event_types
+                    and primary["inference"]["confidence"] == "high"
+                    and secondary["inference"]["projected_exhausted_at"] is None
+                    and secondary["inference"]["confidence"] == "low"
+                )
+                detail = f"projection_delta={projection_delta}; events={event_types}; forecast={forecast[1]}"
+            failures += not report(
+                "positive: GET /v1/forecast projects burn-rate exhaustion and reset timeline",
+                forecast_ok,
+                detail,
+            )
+
+            bad_horizon = request_json(base + "/v1/forecast?horizon=bogus")
+            failures += not report(
+                "negative: malformed forecast horizon is rejected",
+                bad_horizon[0] == 400 and bad_horizon[1].get("error") == "invalid_horizon",
+                str(bad_horizon),
+            )
+
+            pick_request = {
+                "estimated_cost": {"unit": "requests", "amount": 10},
+                "requirements": {"min_context_tokens": 100000, "model_tier": "heavy", "features": ["vision"]},
+                "constraints": {"providers": ["claude"]},
+            }
+            pick = request_full(base + "/v1/pick", "POST", pick_request)
+            pick_ok = pick[0] == 200
+            pick_detail = str(pick)
+            if pick_ok:
+                body = pick[1]
+                candidates = body.get("candidates", [])
+                excluded = body.get("excluded", [])
+                primary = next((item for item in candidates if item["identity"]["seat"] == "primary"), None)
+                secondary = next((item for item in excluded if item["identity"]["seat"] == "secondary"), None)
+                pick_ok = (
+                    body.get("schema_version") == "metewright.pick.v1"
+                    and body.get("advisory") is True
+                    and primary is not None
+                    and primary["rank"] == 1
+                    and primary["inference"]["confidence"] in {"medium", "high"}
+                    and secondary is not None
+                    and "context_size_below_requirement" in secondary["reasons"]
+                    and "model_tier_below_requirement" in secondary["reasons"]
+                    and pick[2].get("Cache-Control") == "no-store"
+                )
+            failures += not report(
+                "positive: POST /v1/pick ranks capable seat and excludes context/model mismatches",
+                pick_ok,
+                pick_detail,
+            )
+
+            bad_pick = request_json(base + "/v1/pick", "POST", {"estimated_cost": {"unit": "requests", "amount": 0}})
+            failures += not report(
+                "negative: invalid pick estimated cost is rejected",
+                bad_pick[0] == 422 and bad_pick[1].get("error") == "invalid_pick_request",
+                str(bad_pick),
+            )
+
+            invalid_observation = json.loads(json.dumps(observations[0]))
+            invalid_observation.pop("provenance")
+            invalid_observation["observation_id"] = "obs-api-invalid"
+            invalid_observation["idempotency_key"] = "api-validation/invalid"
+            invalid = request_json(base + "/v1/observations", "POST", invalid_observation)
+            failures += not report(
+                "negative: POST /v1/observations rejects schema-invalid fixture data",
+                invalid[0] == 422 and invalid[1].get("error") == "invalid_observation",
+                str(invalid),
+            )
+        finally:
+            server.terminate()
+            try:
+                server.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.communicate(timeout=5)
+
+    if failures:
+        print(f"FAIL: {failures} API validation case(s) failed")
+        return 1
+    print("PASS: all API validation cases passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

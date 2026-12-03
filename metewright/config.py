@@ -1,15 +1,44 @@
 import json
+import re
 from pathlib import Path
 
-SECRETISH_KEYS = {"api_key", "apikey", "cookie", "password", "secret", "token"}
+SECRETISH_EXACT_KEYS = {
+    "access_token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "client_secret",
+    "cookie",
+    "password",
+    "private_key",
+    "refresh_token",
+    "secret",
+    "token",
+}
+SECRETISH_KEY_SUFFIXES = ("_api_key", "_authorization", "_cookie", "_password", "_private_key", "_token")
+
+
+def _secretish_key(key) -> bool:
+    normalized = re.sub(r"(?<!^)(?=[A-Z])", "_", str(key)).lower().replace("-", "_")
+    measurement_suffixes = {"count", "used", "limit", "remaining", "total", "totals"}
+    parts = normalized.split("_")
+    embedded_token = any(
+        part == "token" and (index + 1 >= len(parts) or parts[index + 1] not in measurement_suffixes)
+        for index, part in enumerate(parts)
+    )
+    return (
+        normalized in SECRETISH_EXACT_KEYS
+        or normalized.endswith(SECRETISH_KEY_SUFFIXES)
+        or embedded_token
+        or "secret" in normalized
+    )
 
 
 def _contains_secretish_key(value, path="config"):
     if isinstance(value, dict):
         for key, child in value.items():
-            lowered = str(key).lower()
             child_path = f"{path}.{key}"
-            if any(marker in lowered for marker in SECRETISH_KEYS):
+            if _secretish_key(key):
                 return f"{child_path}: secret-like keys are forbidden in Metewright config"
             found = _contains_secretish_key(child, child_path)
             if found:
@@ -97,6 +126,20 @@ def load_config(path: str | None) -> dict:
         if "account" in seat and seat["account"] is not None:
             if not isinstance(seat["account"], str) or not seat["account"]:
                 raise ValueError(f"config seats[{index}].account must be a non-empty string or null")
+        if "capabilities" in seat:
+            capabilities = seat["capabilities"]
+            if not isinstance(capabilities, dict):
+                raise ValueError(f"config seats[{index}].capabilities must be an object")
+            if "context_tokens" in capabilities:
+                context_tokens = capabilities["context_tokens"]
+                if not isinstance(context_tokens, int) or context_tokens < 1:
+                    raise ValueError(f"config seats[{index}].capabilities.context_tokens must be a positive integer")
+            if "model_tier" in capabilities and capabilities["model_tier"] not in {"light", "medium", "heavy"}:
+                raise ValueError(f"config seats[{index}].capabilities.model_tier must be light, medium, or heavy")
+            if "features" in capabilities:
+                features = capabilities["features"]
+                if not isinstance(features, list) or not all(isinstance(item, str) and item for item in features):
+                    raise ValueError(f"config seats[{index}].capabilities.features must be a list of non-empty strings")
     _validate_service(config)
     _validate_retention(config)
     secret_error = _contains_secretish_key(config)

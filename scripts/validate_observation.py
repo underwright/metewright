@@ -1,35 +1,17 @@
 #!/usr/bin/env python3
 import json
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
+
+from metewright.derive import derive_state as runtime_derive_state
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = ROOT / "schemas" / "observation.schema.json"
 OBSERVATIONS_DIR = ROOT / "examples" / "observations"
 DERIVATION_DIR = ROOT / "examples" / "derivation"
-
-FAILURE_STATES = {
-    "quota_exhausted": "exhausted",
-    "rate_limited": "constrained",
-    "billing_or_credits": "expired",
-    "auth_expired": "expired",
-    "misconfigured": "unknown",
-    "provider_error": "unknown",
-    "aborted_or_timeout": "unknown",
-    "unknown": "unknown",
-}
-CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
-
-PROVENANCE_PRECEDENCE = {
-    "official-api": 5,
-    "probe": 4,
-    "manual": 3,
-    "observed-failure": 2,
-    "inferred": 1,
-}
 
 
 def load_json(path):
@@ -62,61 +44,9 @@ def validate_document(document, schema):
     return messages
 
 
-def observation_state(observation):
-    signal = observation["signal"]
-    facts = signal.get("facts", {})
-    reset_at = facts.get("reset_at")
-    if signal["type"] == "quota_usage":
-        used = facts.get("used")
-        limit = facts.get("limit")
-        if used is None or limit is None or limit <= 0:
-            return "unknown", reset_at
-        if used >= limit:
-            return "exhausted", reset_at
-        if (limit - used) / limit <= 0.2:
-            return "constrained", reset_at
-        return "available", reset_at
-    if signal["type"] == "failure_observation":
-        return FAILURE_STATES[facts["class"]], reset_at
-    if signal["type"] == "seat_state":
-        return facts["state"], reset_at
-    return "unknown", reset_at
-
-
 def derive_state(observations, now):
-    candidates = []
-    for observation in observations:
-        observed_at = parse_time(observation["observed_at"], "observed_at")
-        stale_after = parse_time(observation["stale_after"], "stale_after")
-        if observed_at - now > CLOCK_SKEW_TOLERANCE:
-            continue
-        if now > stale_after:
-            continue
-        state, reset_at = observation_state(observation)
-        if state in {"constrained", "exhausted"} and reset_at is not None:
-            if parse_time(reset_at, "facts.reset_at") <= now:
-                continue
-        effective_observed_at = min(observed_at, now)
-        candidates.append(
-            {
-                "observed_at": effective_observed_at,
-                "state": state,
-                "reset_at": reset_at,
-                "precedence": PROVENANCE_PRECEDENCE[observation["provenance"]["kind"]],
-                "basis": observation["provenance"]["kind"],
-            }
-        )
-    if not candidates:
-        return {"state": "unknown", "reset_at": None, "basis": None}
-    latest = max(item["observed_at"] for item in candidates)
-    latest_candidates = [item for item in candidates if item["observed_at"] == latest]
-    strongest = max(item["precedence"] for item in latest_candidates)
-    strongest_candidates = [item for item in latest_candidates if item["precedence"] == strongest]
-    states = {item["state"] for item in strongest_candidates}
-    if len(states) != 1:
-        return {"state": "unknown", "reset_at": None, "basis": None}
-    selected = sorted(strongest_candidates, key=lambda item: item["basis"])[0]
-    return {"state": selected["state"], "reset_at": selected["reset_at"], "basis": selected["basis"]}
+    derived = runtime_derive_state(observations, now)
+    return {"state": derived["state"], "reset_at": derived["reset_at"], "basis": derived["basis"]}
 
 
 def report(name, ok, detail=""):

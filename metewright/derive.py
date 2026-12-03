@@ -1,0 +1,244 @@
+from datetime import datetime, timedelta, timezone
+
+FAILURE_STATES = {
+    "quota_exhausted": "exhausted",
+    "rate_limited": "constrained",
+    "billing_or_credits": "expired",
+    "auth_expired": "expired",
+    "misconfigured": "unknown",
+    "provider_error": "unknown",
+    "aborted_or_timeout": "unknown",
+    "unknown": "unknown",
+}
+CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
+PROVENANCE_PRECEDENCE = {
+    "official-api": 5,
+    "probe": 4,
+    "manual": 3,
+    "observed-failure": 2,
+    "inferred": 1,
+}
+CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state"}
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def format_time(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def parse_time(value, label="timestamp") -> datetime:
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be a string")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"{label} is not ISO-8601: {value}") from exc
+    if parsed.tzinfo is None:
+        raise ValueError(f"{label} must include a timezone: {value}")
+    return parsed.astimezone(timezone.utc)
+
+
+def observation_state(observation):
+    signal = observation["signal"]
+    facts = signal.get("facts", {})
+    reset_at = facts.get("reset_at")
+    if signal["type"] == "quota_usage":
+        used = facts.get("used")
+        limit = facts.get("limit")
+        if used is None or limit is None or limit <= 0:
+            return "unknown", reset_at
+        if used >= limit:
+            return "exhausted", reset_at
+        if (limit - used) / limit <= 0.2:
+            return "constrained", reset_at
+        return "available", reset_at
+    if signal["type"] == "failure_observation":
+        return FAILURE_STATES[facts["class"]], reset_at
+    if signal["type"] == "seat_state":
+        return facts["state"], reset_at
+    return "unknown", reset_at
+
+
+def derive_state(observations, now: datetime):
+    candidates = []
+    for observation in observations:
+        if observation["signal"]["type"] not in CAPACITY_SIGNAL_TYPES:
+            continue
+        observed_at = parse_time(observation["observed_at"], "observed_at")
+        stale_after = parse_time(observation["stale_after"], "stale_after")
+        if observed_at - now > CLOCK_SKEW_TOLERANCE or now > stale_after:
+            continue
+        state, reset_at = observation_state(observation)
+        if state in {"constrained", "exhausted"} and reset_at is not None:
+            if parse_time(reset_at, "facts.reset_at") <= now:
+                continue
+        candidates.append(
+            {
+                "observed_at": min(observed_at, now),
+                "state": state,
+                "reset_at": reset_at,
+                "precedence": PROVENANCE_PRECEDENCE[observation["provenance"]["kind"]],
+                "basis": observation["provenance"]["kind"],
+                "observation": observation,
+            }
+        )
+    if not candidates:
+        return {"state": "unknown", "reset_at": None, "basis": None, "selected": None, "conflict": False}
+    latest = max(item["observed_at"] for item in candidates)
+    latest_candidates = [item for item in candidates if item["observed_at"] == latest]
+    strongest = max(item["precedence"] for item in latest_candidates)
+    strongest_candidates = [item for item in latest_candidates if item["precedence"] == strongest]
+    states = {item["state"] for item in strongest_candidates}
+    if len(states) != 1:
+        return {"state": "unknown", "reset_at": None, "basis": None, "selected": None, "conflict": True}
+    selected = sorted(strongest_candidates, key=lambda item: item["basis"])[0]
+    return {
+        "state": selected["state"],
+        "reset_at": selected["reset_at"],
+        "basis": selected["basis"],
+        "selected": selected["observation"],
+        "conflict": False,
+    }
+
+
+def identity_key(identity):
+    return identity["provider"], identity.get("account"), identity["seat"]
+
+
+def group_observations(observations):
+    grouped = {}
+    for observation in observations:
+        key = identity_key(observation["identity"])
+        grouped.setdefault(key, []).append(observation)
+    for group in grouped.values():
+        group.sort(key=lambda observation: parse_time(observation["observed_at"], "observed_at"))
+    return grouped
+
+
+def latest_capacity_signals(observations):
+    latest = {}
+    for observation in observations:
+        signal = observation["signal"]
+        if signal["type"] not in CAPACITY_SIGNAL_TYPES:
+            continue
+        window = signal.get("window") or {}
+        key = (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"))
+        if key not in latest or parse_time(observation["observed_at"], "observed_at") >= parse_time(
+            latest[key]["observed_at"], "observed_at"
+        ):
+            latest[key] = observation
+    return sorted(
+        latest.values(),
+        key=lambda observation: (parse_time(observation["observed_at"], "observed_at"), observation["observation_id"]),
+    )
+
+
+def inference_provenance(detail):
+    return {"kind": "inferred", "source": "metewright-derivation", "detail": detail}
+
+
+def snapshot_document(identity, observations, now: datetime):
+    derived = derive_state(observations, now)
+    signals = []
+    for observation in latest_capacity_signals(observations):
+        signal = observation["signal"]
+        signals.append(
+            {
+                "type": signal["type"],
+                "unit": signal.get("unit") or "unknown",
+                "window": signal.get("window"),
+                "facts": signal.get("facts", {}),
+                "provenance": observation["provenance"],
+                "observed_at": observation["observed_at"],
+                "stale_after": observation["stale_after"],
+            }
+        )
+    selected = derived["selected"]
+    if selected is not None:
+        state_provenance = selected["provenance"]
+        state_observed_at = selected["observed_at"]
+        state_stale_after = selected["stale_after"]
+    else:
+        detail = "conflicting strongest evidence" if derived["conflict"] else "no fresh usable capacity evidence"
+        state_provenance = inference_provenance(detail)
+        state_observed_at = format_time(now)
+        state_stale_after = format_time(now)
+    capacity_observations = [item for item in observations if item["signal"]["type"] in CAPACITY_SIGNAL_TYPES]
+    observed_times = [parse_time(item["observed_at"], "observed_at") for item in capacity_observations]
+    signal_stale_times = [parse_time(item["stale_after"], "stale_after") for item in signals]
+    provider, account, seat = identity
+    return {
+        "schema_version": "metewright.snapshot.v1",
+        "identity": {
+            "provider": provider,
+            "account": account,
+            "seat": seat,
+            "topology": topology_for(observations),
+        },
+        "state": {
+            "value": derived["state"],
+            "provenance": state_provenance,
+            "observed_at": state_observed_at,
+            "stale_after": state_stale_after,
+        },
+        "reset_at": {
+            "value": derived["reset_at"],
+            "provenance": selected["provenance"]
+            if selected is not None
+            else inference_provenance("no usable reset evidence"),
+            "observed_at": state_observed_at,
+            "stale_after": state_stale_after,
+        },
+        "signals": signals,
+        "prediction": None,
+        "observed_at": format_time(max(observed_times)) if observed_times else format_time(now),
+        "stale_after": format_time(min(signal_stale_times)) if signal_stale_times else format_time(now),
+    }
+
+
+def topology_for(observations):
+    topology = {}
+    for observation in observations:
+        observer = observation["identity"].get("observer") or {}
+        node = observer.get("node")
+        harness = observer.get("harness")
+        if not node or not harness:
+            continue
+        key = (node, harness)
+        existing = topology.setdefault(
+            key,
+            {
+                "node": node,
+                "harness": harness,
+                "roles": ["observer"],
+                "provenance": observation["provenance"],
+            },
+        )
+        if "_latest" not in existing or parse_time(observation["observed_at"], "observed_at") >= parse_time(
+            existing["_latest"], "observed_at"
+        ):
+            existing["provenance"] = observation["provenance"]
+            existing["_latest"] = observation["observed_at"]
+    result = []
+    for item in topology.values():
+        item = dict(item)
+        item.pop("_latest", None)
+        result.append(item)
+    return sorted(result, key=lambda item: (item["node"], item["harness"]))
+
+
+def freshness_document(snapshot, now: datetime):
+    stale_after = parse_time(snapshot["stale_after"], "snapshot.stale_after")
+    observed_at = parse_time(snapshot["observed_at"], "snapshot.observed_at")
+    evidence_count = len(snapshot["signals"])
+    fresh = evidence_count > 0 and now <= stale_after
+    return {
+        "fresh": fresh,
+        "stale": not fresh,
+        "age_seconds": max(0.0, (now - observed_at).total_seconds()) if evidence_count else None,
+        "evidence_count": evidence_count,
+        "stale_after": snapshot["stale_after"],
+    }
