@@ -28,9 +28,17 @@ class Case:
 
 SELFTEST_CASES = [
     Case("positive: complete constrained snapshot is valid", EXAMPLES / "valid-claude-work.json", True),
-    Case("positive: cold-start unknown snapshot is valid without fabricated facts", EXAMPLES / "valid-cold-start-unknown.json", True),
+    Case(
+        "positive: cold-start unknown snapshot is valid without fabricated facts",
+        EXAMPLES / "valid-cold-start-unknown.json",
+        True,
+    ),
     Case("negative: missing provenance is rejected", EXAMPLES / "invalid-missing-provenance.json", False),
-    Case("negative: unknown must be null/structured, not an unknown timestamp sentinel", EXAMPLES / "invalid-unknown-sentinel.json", False),
+    Case(
+        "negative: unknown must be null/structured, not an unknown timestamp sentinel",
+        EXAMPLES / "invalid-unknown-sentinel.json",
+        False,
+    ),
     Case("negative: stale_after cannot precede observed_at", EXAMPLES / "invalid-stale-before-observed.json", False),
     Case("negative: non-ISO window duration is rejected", EXAMPLES / "invalid-window-duration.json", False),
 ]
@@ -76,17 +84,21 @@ def semantic_errors(instance: dict[str, Any]) -> list[str]:
     ]
     prediction_value = instance.get("prediction")
     if isinstance(prediction_value, dict):
-        datetime_fields.extend([
-            ("prediction.exhausted_at", prediction_value.get("exhausted_at"), False),
-            ("prediction.generated_at", prediction_value.get("generated_at"), True),
-            ("prediction.valid_until", prediction_value.get("valid_until"), True),
-        ])
+        datetime_fields.extend(
+            [
+                ("prediction.exhausted_at", prediction_value.get("exhausted_at"), False),
+                ("prediction.generated_at", prediction_value.get("generated_at"), True),
+                ("prediction.valid_until", prediction_value.get("valid_until"), True),
+            ]
+        )
     for index, signal in enumerate(instance.get("signals", [])):
         if isinstance(signal, dict):
-            datetime_fields.extend([
-                (f"signals[{index}].observed_at", signal.get("observed_at"), True),
-                (f"signals[{index}].stale_after", signal.get("stale_after"), True),
-            ])
+            datetime_fields.extend(
+                [
+                    (f"signals[{index}].observed_at", signal.get("observed_at"), True),
+                    (f"signals[{index}].stale_after", signal.get("stale_after"), True),
+                ]
+            )
     for path, value, required in datetime_fields:
         require_datetime(errors, path, value, required)
     checks = [
@@ -104,7 +116,9 @@ def semantic_errors(instance: dict[str, Any]) -> list[str]:
                 errors.append(err)
     for index, signal in enumerate(instance.get("signals", [])):
         if isinstance(signal, dict):
-            err = ordering_error(f"signals[{index}]", signal.get("observed_at"), signal.get("stale_after"), "observed_at", "stale_after")
+            err = ordering_error(
+                f"signals[{index}]", signal.get("observed_at"), signal.get("stale_after"), "observed_at", "stale_after"
+            )
             if err:
                 errors.append(err)
     observed = parse_time(instance.get("observed_at"))
@@ -169,7 +183,9 @@ def run_selftest(schema: dict[str, Any]) -> bool:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Validate Metewright capacity snapshots")
-    parser.add_argument("files", nargs="*", type=Path, help="snapshot JSON files to validate; omit to run positive/negative selftest")
+    parser.add_argument(
+        "files", nargs="*", type=Path, help="snapshot JSON files to validate; omit to run positive/negative selftest"
+    )
     parser.add_argument("--schema", type=Path, default=DEFAULT_SCHEMA, help="snapshot JSON Schema path")
     args = parser.parse_args(argv)
 
