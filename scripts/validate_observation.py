@@ -140,7 +140,9 @@ def main():
     ]
     for path in negative:
         errors = validate_document(load_json(path), schema)
-        failures += not report(f"negative schema {path.name}", bool(errors), "was incorrectly accepted" if not errors else "")
+        failures += not report(
+            f"negative schema {path.name}", bool(errors), "was incorrectly accepted" if not errors else ""
+        )
 
     for path in sorted(DERIVATION_DIR.glob("*.json")):
         fixture = load_json(path)
