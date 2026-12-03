@@ -1,0 +1,16 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "claude",
+      "account": "work",
+      "seat": "primary",
+      "probes": [
+        {
+          "name": "claude-code-usage-probe",
+          "config_ref": "harness-local/minipc/claude-work"
+        }
+      ]
+    }
+  ]
+}

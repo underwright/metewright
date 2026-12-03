@@ -31,10 +31,13 @@ def check_repo(root: Path) -> list[str]:
         workflow = workflow_path.read_text(encoding="utf-8", errors="replace")
         for command in [
             "python -m compileall -q scripts",
+            "python -m compileall -q metewright",
             "python scripts/validate_snapshot.py",
+            "python scripts/validate_observation.py",
+            "python scripts/validate_service_scaffold.py",
             "python scripts/validate_repo_hygiene.py",
-            "ruff check scripts",
-            "ruff format --check scripts",
+            "ruff check metewright scripts",
+            "ruff format --check metewright scripts",
         ]:
             if command not in workflow:
                 errors.append(f"CI workflow missing command: {command}")
