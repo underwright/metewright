@@ -1,0 +1,31 @@
+{
+  "schema_version": "metewright.snapshot.v1",
+  "identity": {
+    "provider": "codex",
+    "account": null,
+    "seat": "unverified",
+    "topology": []
+  },
+  "state": {
+    "value": "unknown",
+    "provenance": {
+      "kind": "manual",
+      "source": "operator-bootstrap"
+    },
+    "observed_at": "2026-11-30T05:58:00Z",
+    "stale_after": "2026-11-30T06:58:00Z"
+  },
+  "reset_at": {
+    "value": "unknown",
+    "provenance": {
+      "kind": "manual",
+      "source": "operator-bootstrap"
+    },
+    "observed_at": "2026-11-30T05:58:00Z",
+    "stale_after": "2026-11-30T06:58:00Z"
+  },
+  "signals": [],
+  "prediction": null,
+  "observed_at": "2026-11-30T05:58:00Z",
+  "stale_after": "2026-11-30T06:58:00Z"
+}

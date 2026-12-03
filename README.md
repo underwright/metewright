@@ -48,27 +48,42 @@ Harness-local probes report only sanitized quota metadata to the service.
 
 ## Core model
 
-Every provider/account/seat is normalized into a snapshot:
+Every provider/account/seat is normalized into a snapshot. The wire format is
+published as [`schemas/snapshot.schema.json`](schemas/snapshot.schema.json); a
+complete example lives at
+[`examples/snapshots/valid-claude-work.json`](examples/snapshots/valid-claude-work.json).
+At a glance:
 
 ```jsonc
 {
-  "provider": "claude",
-  "seat": "work",
-  "state": "available | constrained | exhausted | expired | unknown",
-  "reset_at": "2026-12-01T00:00:00Z",
-  "usage": { "used": 73, "limit": 100, "window": "5h" },
-  "prediction": {
-    "exhausted_at": "2026-11-30T18:40:00Z",
-    "confidence": "high | medium | low",
-    "basis": "official-api | probe | observed-failure | manual | inferred"
+  "identity": { "provider": "claude", "account": "work", "seat": "primary" },
+  "state": {
+    "value": "available | constrained | exhausted | expired | unknown",
+    "provenance": { "kind": "probe", "source": "claude-code-usage-probe" },
+    "observed_at": "2026-11-30T05:58:00Z",
+    "stale_after": "2026-11-30T06:58:00Z"
   },
-  "observed_at": "2026-11-30T05:58:00Z",
-  "stale_after": "2026-11-30T06:58:00Z"
+  "reset_at": { "value": "2026-12-01T00:00:00Z | null" },
+  "signals": [
+    {
+      "type": "quota_usage",
+      "unit": "requests",
+      "window": { "kind": "rolling", "duration": "PT5H" },
+      "facts": { "used": 73, "limit": 100 }
+    }
+  ],
+  "prediction": null
 }
 ```
 
 The central discipline: **facts, inference, and unknowns are always
-distinguished.** Every value carries provenance and freshness.
+distinguished.** Every substantive value carries provenance and freshness;
+unknowns are explicit nulls or structured unknown states, never sentinel
+strings or fabricated certainty. Validate the schema fixtures with:
+
+```bash
+python scripts/validate_snapshot.py
+```
 
 ## Data sources
 
