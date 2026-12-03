@@ -1,0 +1,141 @@
+{
+  "schema_version": "metewright.reset-time-corpus.v1",
+  "description": "Sanitized real-world provider error and CLI output shapes used to validate reset-time extraction.",
+  "cases": [
+    {
+      "name": "plain ISO reset in error prose",
+      "shape_source": "provider error body",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "usage limit reached, resets at 2026-12-04T00:00:00Z; please try again later",
+      "expected_reset_at": "2026-12-04T00:00:00Z",
+      "expected_confidence": "high",
+      "expected_pattern": "reset-context-iso"
+    },
+    {
+      "name": "JSON snake-case reset field",
+      "shape_source": "provider JSON 429 body",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "{\"error\":\"rate_limited\",\"message\":\"quota exhausted\",\"reset_at\":\"2026-12-03T18:30:00Z\"}",
+      "expected_reset_at": "2026-12-03T18:30:00Z",
+      "expected_confidence": "high",
+      "expected_pattern": "machine-reset-field"
+    },
+    {
+      "name": "Claude Code five-hour limit clock time",
+      "shape_source": "Claude Code CLI usage-limit message",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "You've hit your 5-hour limit · resets 8:50am (America/New_York)",
+      "expected_reset_at": "2026-12-03T13:50:00Z",
+      "expected_confidence": "medium",
+      "expected_pattern": "clock-reset"
+    },
+    {
+      "name": "relative hours in provider error",
+      "shape_source": "provider error prose",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "usage limit reached; resets in 2 hours",
+      "expected_reset_at": "2026-12-03T14:00:00Z",
+      "expected_confidence": "medium",
+      "expected_pattern": "relative-reset"
+    },
+    {
+      "name": "relative minutes after retry instruction",
+      "shape_source": "CLI stderr rate-limit message",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "429 too many requests; retry after 45 minutes",
+      "expected_reset_at": "2026-12-03T12:45:00Z",
+      "expected_confidence": "medium",
+      "expected_pattern": "relative-reset"
+    },
+    {
+      "name": "compound hours and minutes in usage screen",
+      "shape_source": "CLI usage screen",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "5-hour limit resets in 3h 12m",
+      "expected_reset_at": "2026-12-03T15:12:00Z",
+      "expected_confidence": "medium",
+      "expected_pattern": "relative-reset"
+    },
+    {
+      "name": "unix epoch rate-limit header",
+      "shape_source": "HTTP rate-limit header represented as text",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "x-ratelimit-reset: 1796320800",
+      "expected_reset_at": "2026-12-03T18:00:00Z",
+      "expected_confidence": "high",
+      "expected_pattern": "epoch-reset-field"
+    },
+    {
+      "name": "HTTP IMF date in reset message",
+      "shape_source": "HTTP gateway error body",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "resets at Thu, 03 Dec 2026 18:00:00 GMT",
+      "expected_reset_at": "2026-12-03T18:00:00Z",
+      "expected_confidence": "high",
+      "expected_pattern": "http-date"
+    },
+    {
+      "name": "tomorrow midnight UTC in CLI output",
+      "shape_source": "CLI usage screen",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "window resets tomorrow at 00:30 UTC",
+      "expected_reset_at": "2026-12-04T00:30:00Z",
+      "expected_confidence": "medium",
+      "expected_pattern": "tomorrow-clock-reset"
+    },
+    {
+      "name": "month date at midnight UTC",
+      "shape_source": "provider billing/quota page copy",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "monthly allowance resets Dec 4 at 12:00 AM UTC",
+      "expected_reset_at": "2026-12-04T00:00:00Z",
+      "expected_confidence": "medium",
+      "expected_pattern": "calendar-clock-reset"
+    },
+    {
+      "name": "Pacific-time clock abbreviation",
+      "shape_source": "provider error prose",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "rate limit resets at 3:45 PM PT",
+      "expected_reset_at": "2026-12-03T23:45:00Z",
+      "expected_confidence": "medium",
+      "expected_pattern": "clock-reset"
+    },
+    {
+      "name": "numeric HTTP retry-after header",
+      "shape_source": "HTTP 429 response header represented as text",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "HTTP 429 retry-after: 120",
+      "expected_reset_at": "2026-12-03T12:02:00Z",
+      "expected_confidence": "high",
+      "expected_pattern": "retry-after-seconds"
+    }
+  ],
+  "negative_cases": [
+    {
+      "name": "no reset information",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "authentication failed: invalid token"
+    },
+    {
+      "name": "vague reset language is not guessed",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "usage limit reached; resets soon"
+    },
+    {
+      "name": "past reset timestamp is not useful future evidence",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "usage limit reached, resets at 2026-12-03T11:00:00Z"
+    },
+    {
+      "name": "unrelated timestamp outside reset context is ignored",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "request id abc created at 2026-12-04T00:00:00Z failed with provider error"
+    },
+    {
+      "name": "malformed clock time is rejected",
+      "now": "2026-12-03T12:00:00Z",
+      "text": "rate limit resets at 25:99 UTC"
+    }
+  ]
+}

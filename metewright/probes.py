@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from metewright.reset_times import extract_reset_at
+
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 
 
@@ -74,13 +76,21 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
 
 
 def failure_observation(options: dict, source: str, failure_class: str, detail: str) -> dict:
+    extracted_reset = extract_reset_at(detail)
+    facts = {"class": failure_class, "reset_at": None, "redacted_excerpt": detail[:300]}
+    if extracted_reset is not None:
+        facts["reset_at"] = extracted_reset["reset_at"]
+        facts["reset_at_extraction"] = {
+            "confidence": extracted_reset["confidence"],
+            "provenance": extracted_reset["provenance"],
+        }
     return base_observation(
         options,
         {
             "type": "failure_observation",
             "unit": None,
             "window": None,
-            "facts": {"class": failure_class, "reset_at": None, "redacted_excerpt": detail[:300]},
+            "facts": facts,
         },
         "probe",
         source,
