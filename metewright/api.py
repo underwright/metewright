@@ -1,3 +1,4 @@
+import math
 import re
 from datetime import timedelta
 
@@ -10,6 +11,7 @@ from metewright.derive import (
     snapshot_document,
 )
 from metewright.predict import analyze_burn_rate
+from metewright.store import LeaseUnavailableError
 
 MODEL_TIERS = {"light": 1, "medium": 2, "heavy": 3}
 DURATION_PATTERN = re.compile(
@@ -166,7 +168,7 @@ def validate_pick_request(document):
     errors = []
     if not isinstance(document, dict):
         return ["request root must be an object"]
-    allowed_root = {"estimated_cost", "requirements", "constraints"}
+    allowed_root = {"estimated_cost", "requirements", "constraints", "lease"}
     unknown_root = sorted(set(document) - allowed_root)
     if unknown_root:
         errors.append("unknown request field(s): " + ",".join(unknown_root))
@@ -181,11 +183,25 @@ def validate_pick_request(document):
             if (
                 isinstance(cost.get("amount"), bool)
                 or not isinstance(cost.get("amount"), (int, float))
+                or not math.isfinite(cost.get("amount", 0))
                 or cost.get("amount", 0) <= 0
             ):
                 errors.append("estimated_cost.amount must be a positive number")
             if not isinstance(cost.get("unit"), str) or not cost.get("unit"):
                 errors.append("estimated_cost.unit must be a non-empty string")
+    lease = document.get("lease")
+    if lease is not None:
+        if not isinstance(lease, dict):
+            errors.append("lease must be an object")
+        else:
+            unknown_lease = sorted(set(lease) - {"ttl_seconds", "harness"})
+            if unknown_lease:
+                errors.append("unknown lease field(s): " + ",".join(unknown_lease))
+            ttl = lease.get("ttl_seconds", 300)
+            if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 1 or ttl > 86400:
+                errors.append("lease.ttl_seconds must be an integer from 1 through 86400")
+            if "harness" in lease and (not isinstance(lease["harness"], str) or not lease["harness"]):
+                errors.append("lease.harness must be a non-empty string")
     requirements = document.get("requirements", {})
     if not isinstance(requirements, dict):
         errors.append("requirements must be an object")
@@ -224,6 +240,27 @@ def validate_pick_request(document):
     return errors
 
 
+def validate_consumption_report(document):
+    errors = []
+    if not isinstance(document, dict):
+        return ["report root must be an object"]
+    allowed = {"unit", "amount", "reported_at"}
+    unknown = sorted(set(document) - allowed)
+    if unknown:
+        errors.append("unknown report field(s): " + ",".join(unknown))
+    if not isinstance(document.get("unit"), str) or not document.get("unit"):
+        errors.append("unit must be a non-empty string")
+    amount = document.get("amount")
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount < 0:
+        errors.append("amount must be a non-negative finite number; zero is valid calibration evidence")
+    if "reported_at" in document:
+        try:
+            parse_time(document["reported_at"], "reported_at")
+        except ValueError as exc:
+            errors.append(str(exc))
+    return errors
+
+
 def seat_capabilities(seat_config):
     capabilities = seat_config.get("capabilities", {})
     return capabilities if isinstance(capabilities, dict) else {}
@@ -246,11 +283,24 @@ def capability_exclusions(capabilities, requirements):
     return reasons
 
 
+def reservation_summary(reservations, cost):
+    quantified = 0.0
+    unquantified = 0
+    for lease in reservations:
+        lease_cost = lease.get("estimated_cost")
+        if cost is None or lease_cost is None or lease_cost["unit"] != cost["unit"]:
+            unquantified += 1
+        else:
+            quantified += lease_cost["amount"]
+    return {"quantified": quantified, "unquantified": unquantified}
+
+
 def pick_document(store, config, request, now):
     observations = journal_observations(store)
     grouped = group_observations(observations)
     requirements = request.get("requirements", {})
     constraints = request.get("constraints", {})
+    lease_request = request.get("lease")
     providers = set(constraints.get("providers", []))
     candidates = []
     excluded = []
@@ -271,14 +321,25 @@ def pick_document(store, config, request, now):
         remaining = None
         cost_fit = "unknown"
         cost = request.get("estimated_cost")
+        reservations = store.active_lease_reservations(provider, account, seat, now)
+        reservation = reservation_summary(reservations, cost)
+        available_capacity = None
         if latest_quota is not None and cost is not None:
             facts = latest_quota["signal"]["facts"]
             unit = latest_quota["signal"].get("unit")
             if facts.get("used") is not None and facts.get("limit") is not None and unit == cost["unit"]:
                 remaining = facts["limit"] - facts["used"]
-                cost_fit = "sufficient" if remaining >= cost["amount"] else "insufficient"
-                if cost_fit == "insufficient":
-                    reasons.append("estimated_cost_exceeds_remaining_capacity")
+                available_capacity = max(0.0, remaining - reservation["quantified"])
+                if reservation["unquantified"]:
+                    cost_fit = "unknown"
+                    if lease_request:
+                        reasons.append("active_unquantified_lease_reservation")
+                else:
+                    cost_fit = "sufficient" if available_capacity >= cost["amount"] else "insufficient"
+                    if cost_fit == "insufficient":
+                        reasons.append("estimated_cost_exceeds_remaining_capacity")
+        if cost is None and lease_request and reservations:
+            reasons.append("active_lease_reservation")
         if derived["state"] in {"exhausted", "expired"}:
             reasons.append("state_" + derived["state"])
         if constraints.get("exclude_unknown") and derived["state"] == "unknown":
@@ -291,7 +352,8 @@ def pick_document(store, config, request, now):
         if latest_quota is not None:
             facts = latest_quota["signal"]["facts"]
             if facts.get("limit") and facts.get("used") is not None:
-                remaining_ratio = (facts["limit"] - facts["used"]) / facts["limit"]
+                ratio_base = available_capacity if available_capacity is not None else facts["limit"] - facts["used"]
+                remaining_ratio = ratio_base / facts["limit"]
                 remaining_score = 0.2 * max(0.0, min(1.0, remaining_ratio))
         freshness_score = 0.1 if freshness["fresh"] else 0.0
         score = round(state_score + remaining_score + freshness_score, 4)
@@ -315,12 +377,16 @@ def pick_document(store, config, request, now):
                         "features": sorted(capabilities.get("features", [])),
                     },
                     "remaining_capacity": remaining,
+                    "reserved_capacity": reservation["quantified"] if cost else None,
+                    "active_lease_count": len(reservations),
+                    "unquantified_active_lease_count": reservation["unquantified"],
                     "capacity_unit": cost["unit"] if cost else None,
                 },
                 "inference": {
                     "advisory": True,
                     "confidence": confidence,
                     "model": "capability-freshness-v1",
+                    "available_capacity": available_capacity,
                     "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit],
                 },
             }
@@ -328,10 +394,42 @@ def pick_document(store, config, request, now):
     candidates.sort(key=lambda item: (-item["score"], item["identity"]["provider"], item["identity"]["seat"]))
     for rank, candidate in enumerate(candidates, start=1):
         candidate["rank"] = rank
-    return {
+    response = {
         "schema_version": "metewright.pick.v1",
         "generated_at": format_time(now),
         "advisory": True,
         "candidates": candidates,
         "excluded": sorted(excluded, key=lambda item: (item["identity"]["provider"], item["identity"]["seat"])),
     }
+    if lease_request is not None:
+        lease_result = None
+        lease_errors = []
+        for candidate in candidates:
+            identity = candidate["identity"]
+            try:
+                lease_result = store.issue_lease(
+                    identity["provider"],
+                    identity.get("account"),
+                    identity["seat"],
+                    lease_request.get("harness"),
+                    request.get("estimated_cost"),
+                    lease_request.get("ttl_seconds", 300),
+                    now,
+                    candidate["facts"]["remaining_capacity"],
+                )
+            except LeaseUnavailableError as exc:
+                lease_errors.append(f"{identity['provider']}/{identity['seat']}: {exc}")
+                continue
+            candidate["allocation_id"] = lease_result["allocation_id"]
+            break
+        if lease_result is None:
+            lease_result = {
+                "schema_version": "metewright.lease.v1",
+                "status": "unavailable",
+                "allocation_id": None,
+                "reason": "; ".join(lease_errors) if lease_errors else "no eligible candidates",
+            }
+        else:
+            lease_result["schema_version"] = "metewright.lease.v1"
+        response["lease"] = lease_result
+    return response

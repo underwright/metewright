@@ -21,7 +21,7 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Read or write credential for reads/pick; write credential required for POST /v1/observations. Required whenever service auth is configured."
+        "description": "Read or write credential for reads and non-mutating pick; write credential required for POST /v1/observations, lease-requested pick, allocation release, and consumption reports. Required whenever service auth is configured."
       }
     },
     "schemas": {
@@ -127,6 +127,23 @@
                 "type": "boolean"
               }
             }
+          },
+          "lease": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Optional short-lived allocation lease request. Presence makes the pick a write operation.",
+            "properties": {
+              "ttl_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 86400,
+                "default": 300
+              },
+              "harness": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
           }
         }
       },
@@ -196,6 +213,10 @@
                 "rank": {
                   "type": "integer",
                   "minimum": 1
+                },
+                "allocation_id": {
+                  "type": "string",
+                  "description": "Allocation join key when this candidate received the requested lease."
                 }
               }
             }
@@ -239,6 +260,9 @@
                 }
               }
             }
+          },
+          "lease": {
+            "$ref": "#/components/schemas/Lease"
           }
         }
       },
@@ -408,6 +432,141 @@
                           "inference"
                         ]
                       }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Lease": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "status",
+          "allocation_id"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.lease.v1"
+          },
+          "allocation_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "active",
+              "released",
+              "expired",
+              "unavailable"
+            ]
+          },
+          "identity": {
+            "$ref": "#/components/schemas/Identity"
+          },
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "estimated_cost": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "issued_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "released_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "advisory": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "ConsumptionReportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unit",
+          "amount"
+        ],
+        "properties": {
+          "unit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "amount": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Non-negative incremental consumption; zero is valid calibration evidence."
+          },
+          "reported_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Allocation": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "lease",
+          "consumption"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.allocation.v1"
+          },
+          "lease": {
+            "$ref": "#/components/schemas/Lease"
+          },
+          "consumption": {
+            "type": "object",
+            "required": [
+              "reports",
+              "totals"
+            ],
+            "properties": {
+              "reports": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "totals": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "unit",
+                    "amount"
+                  ],
+                  "properties": {
+                    "unit": {
+                      "type": "string"
+                    },
+                    "amount": {
+                      "type": "number"
                     }
                   }
                 }
@@ -955,70 +1114,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "estimated_cost": {
-                    "type": "object",
-                    "required": [
-                      "unit",
-                      "amount"
-                    ],
-                    "additionalProperties": false,
-                    "properties": {
-                      "unit": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "amount": {
-                        "type": "number",
-                        "exclusiveMinimum": 0
-                      }
-                    }
-                  },
-                  "requirements": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                      "min_context_tokens": {
-                        "type": "integer",
-                        "minimum": 1
-                      },
-                      "model_tier": {
-                        "enum": [
-                          "light",
-                          "medium",
-                          "heavy"
-                        ]
-                      },
-                      "features": {
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "minLength": 1
-                        },
-                        "uniqueItems": true
-                      }
-                    }
-                  },
-                  "constraints": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                      "providers": {
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "minLength": 1
-                        },
-                        "uniqueItems": true
-                      },
-                      "exclude_unknown": {
-                        "type": "boolean"
-                      }
-                    }
-                  }
-                }
+                "$ref": "#/components/schemas/PickRequest"
               }
             }
           }
@@ -1217,6 +1313,196 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/allocations/{allocation_id}": {
+      "get": {
+        "operationId": "getAllocation",
+        "summary": "Query allocation lease and consumption attribution by allocation_id",
+        "parameters": [
+          {
+            "name": "allocation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Stable allocation join key returned by a lease."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Allocation lease and consumption reports",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Allocation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Allocation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/allocations/{allocation_id}/release": {
+      "post": {
+        "operationId": "releaseAllocation",
+        "summary": "Release an active allocation lease; releasing is idempotent",
+        "parameters": [
+          {
+            "name": "allocation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Stable allocation join key returned by a lease."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Release result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Allocation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/allocations/{allocation_id}/consumption": {
+      "post": {
+        "operationId": "reportAllocationConsumption",
+        "summary": "Report actual incremental consumption against an allocation_id; zero is valid calibration evidence",
+        "parameters": [
+          {
+            "name": "allocation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Stable allocation join key returned by a lease."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsumptionReportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Consumption report accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Allocation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid consumption report",
             "content": {
               "application/json": {
                 "schema": {

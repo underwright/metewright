@@ -79,8 +79,10 @@ rejected even on loopback; this lets local operators test the same enforcement p
 
 HTTP API authorization:
 
-- `GET /v1/status` requires `Authorization: Bearer <read-or-write-credential>` when auth is configured;
-- `POST /v1/observations` requires `Authorization: Bearer <write-credential>` when auth is configured;
+- read endpoints, allocation lookup, and non-mutating advisory picks require
+  `Authorization: Bearer <read-or-write-credential>` when auth is configured;
+- `POST /v1/observations`, lease-requested picks, allocation release, and consumption reports require
+  `Authorization: Bearer <write-credential>` when auth is configured because they mutate capacity state;
 - missing or malformed write auth returns `401`; a valid read-only credential used for a write returns `403`.
 
 Loopback-only deployments with no credentials configured retain the local-machine trust boundary: any
@@ -101,7 +103,7 @@ Recommended proxy requirements:
 - private or tightly scoped network ingress;
 - no request/response logging of `Authorization` headers;
 - bounded body sizes and request timeouts;
-- forwarding only the required `/v1/status` and `/v1/observations` paths.
+- forwarding only the required `/v1` API paths.
 
 ## Redaction and minimization
 
@@ -153,6 +155,7 @@ remain an explicit operator action outside the append-only journal.
 - authorized local write success;
 - read-only credential write denial;
 - unauthenticated write rejection when auth is configured;
+- read-only denial for lease issuance, while non-mutating advisory pick remains readable;
 - non-loopback bind refusal under secure defaults;
 - remote startup refusal when TLS/auth declarations or credentials are absent;
 - persistence of redacted observations without synthetic token, cookie, key, JWT, password, URL-credential,

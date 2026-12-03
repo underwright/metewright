@@ -263,6 +263,10 @@ def main():
         authorized_write = (0, {})
         read_status = (0, {})
         write_status = (0, {})
+        unauth_lease_pick = (0, {})
+        read_lease_pick = (0, {})
+        write_lease_pick = (0, {})
+        read_plain_pick = (0, {})
         try:
             base = f"http://127.0.0.1:{port}"
             for _ in range(50):
@@ -283,6 +287,15 @@ def main():
                 read_write = request_json(base + "/v1/observations", "POST", http_observation, READ_VALUE)
                 authorized_write = request_json(base + "/v1/observations", "POST", http_observation, WRITE_VALUE)
                 read_status = request_json(base + "/v1/status", token=READ_VALUE)
+                lease_pick = {
+                    "requirements": {},
+                    "estimated_cost": {"unit": "requests", "amount": 1},
+                    "lease": {"ttl_seconds": 60, "harness": "security-validation"},
+                }
+                unauth_lease_pick = request_json(base + "/v1/pick", "POST", lease_pick)
+                read_lease_pick = request_json(base + "/v1/pick", "POST", lease_pick, READ_VALUE)
+                write_lease_pick = request_json(base + "/v1/pick", "POST", lease_pick, WRITE_VALUE)
+                read_plain_pick = request_json(base + "/v1/pick", "POST", {"requirements": {}}, READ_VALUE)
                 canaries.extend(http_canaries)
         finally:
             server.terminate()
@@ -315,6 +328,26 @@ def main():
             "positive: read-only credential can read fleet status",
             read_status[0] == 200 and read_status[1].get("schema_version") == "metewright.status.v1",
             str(read_status),
+        )
+        failures += not report(
+            "negative: lease-requested pick requires authentication because it mutates allocation state",
+            unauth_lease_pick[0] == 401,
+            str(unauth_lease_pick),
+        )
+        failures += not report(
+            "negative: read-only credential cannot issue a lease",
+            read_lease_pick[0] == 403 and read_lease_pick[1].get("error") == "write_forbidden",
+            str(read_lease_pick),
+        )
+        failures += not report(
+            "positive: write credential may attempt a lease-requested pick",
+            write_lease_pick[0] == 200 and "lease" in write_lease_pick[1],
+            str(write_lease_pick),
+        )
+        failures += not report(
+            "positive: read-only credential may still use non-mutating advisory pick",
+            read_plain_pick[0] == 200 and "lease" not in read_plain_pick[1],
+            str(read_plain_pick),
         )
         if server_db.is_file():
             rows = sqlite3.connect(server_db).execute("SELECT payload FROM observations").fetchall()

@@ -11,8 +11,12 @@ The v1 surface is intentionally small and orchestrator-neutral:
 - `GET /v1/forecast?horizon=24h` — facts and `deterministic-burn-rate/v1` inference separated for every
   configured/observed seat, including reset and projected-exhaustion timeline events.
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured
-  capability metadata, current state, freshness, and estimated cost fit. The response is not
-  an authorization decision or an execution reservation.
+  capability metadata, current state, freshness, active lease reservations, and estimated cost fit.
+  Without `lease`, the response is advisory only. With `lease`, the request is a write operation
+  that attempts to issue a short-lived capacity lease carrying a stable `allocation_id`.
+- `GET /v1/allocations/{allocation_id}` — query lease facts and consumption attribution by allocation ID.
+- `POST /v1/allocations/{allocation_id}/release` — idempotently release an active lease.
+- `POST /v1/allocations/{allocation_id}/consumption` — append actual incremental consumption, including zero.
 
 ## Facts, inference, freshness, and unknowns
 
@@ -46,6 +50,14 @@ The example matrix covers Claude `sonnet`/`opus` and Codex `gpt` families. `mode
 required context size or tier and seats missing required features. Cost fit is evaluated only
 when fresh quota evidence uses the same unit as `estimated_cost`; otherwise it is explicit unknown.
 
+## Allocation leases
+
+Lease-requested picks are write operations. Active lease reservations are included in cost-fit decisions so
+parallel workers do not overcommit the same remaining capacity. Expired leases stop reserving capacity
+automatically. Consumption reports are incremental factual capacity attribution keyed only by `allocation_id`;
+task quality and outcome attribution remain the orchestrator's job. The join contract and examples are in
+[`allocation-leases.md`](allocation-leases.md). Validate them with `python scripts/validate_allocation.py`.
+
 ## Prediction semantics
 
 `deterministic-burn-rate/v1` uses only positive usage deltas inside a six-hour moving window. It requires at
@@ -58,8 +70,8 @@ only when repeated reset timestamps converge consistently. Validate these rules 
 ## Security and caching
 
 The endpoints use the bearer-auth rules in `docs/security-privacy-baseline.md` whenever service
-auth is configured. `POST /v1/observations` requires write authorization; reads and `POST /v1/pick`
-require read or write authorization. Availability responses are private and cacheable only inside
+auth is configured. `POST /v1/observations`, lease-requested picks, allocation release, and consumption reports require write
+authorization; reads and non-mutating `POST /v1/pick` require read or write authorization. Availability responses are private and cacheable only inside
 the evidence freshness window; mutation and pick responses are not cacheable.
 
 Validate the executable contract and fixture behavior with:
