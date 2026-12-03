@@ -222,6 +222,19 @@ predicted_exhaustion  = now + remaining / burn_rate
 plus learned reset-window behavior and confidence levels. Predictions are
 advisory and always labeled as inference.
 
+## Validation metrics
+
+The product measurement harness computes forecast accuracy by confidence tier, decision freshness,
+reset-window utilization, and allocation calibration when lease/consumption exports exist. Replay input
+uses `metewright.metrics-replay.v1`; output is `metewright.metrics.v1` and explicitly separates factual
+input counts from derived metrics. Missing evidence is reported as `unmeasurable` with `value: null`,
+never silently converted to zero. See [`docs/validation-metrics.md`](docs/validation-metrics.md) and
+validate the harness with:
+
+```bash
+python scripts/validate_metrics.py
+```
+
 ## Beyond quota: AI capacity management
 
 Quota tracking is the entry point, not the ceiling. The broader problem
@@ -269,6 +282,7 @@ python scripts/validate_security.py
 python scripts/validate_api.py
 python scripts/validate_prediction.py
 python scripts/validate_capabilities.py
+python scripts/validate_metrics.py
 python scripts/validate_mvp_e2e.py
 python scripts/validate_packaging.py
 python scripts/validate_repo_hygiene.py

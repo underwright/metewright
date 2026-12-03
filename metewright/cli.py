@@ -8,6 +8,7 @@ from pathlib import Path
 from metewright.api import availability_response, resolve_identity_key
 from metewright.config import load_config
 from metewright.derive import utc_now
+from metewright.metrics import compute_metrics, replay_from_journal
 from metewright.probes import PROBES, ProbeResult, base_observation, failure_observation, health_observation
 from metewright.security import redact_text, sanitize_observation, service_config, service_security_error
 from metewright.server import serve
@@ -70,6 +71,12 @@ def build_parser():
 
     journal_parser = subparsers.add_parser("journal", help="print the append-only observation journal")
     add_common_arguments(journal_parser)
+
+    metrics_parser = subparsers.add_parser(
+        "metrics", help="compute validation metrics from a replay fixture or journal"
+    )
+    add_common_arguments(metrics_parser)
+    metrics_parser.add_argument("--replay", help="metewright.metrics-replay.v1 JSON file")
 
     probes_parser = subparsers.add_parser("probes", help="list probe discovery status")
     add_common_arguments(probes_parser)
@@ -234,6 +241,24 @@ def run(argv=None) -> int:
             return 0
         if args.command == "journal":
             print_json(store.journal())
+            return 0
+        if args.command == "metrics":
+            if args.replay:
+                try:
+                    replay = json.loads(Path(args.replay).read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    print(f"FAIL metrics: cannot load replay JSON: {exc}", file=sys.stderr)
+                    return 2
+            else:
+                replay = replay_from_journal(
+                    [entry["observation"] for entry in store.journal()],
+                    utc_now(),
+                )
+            try:
+                print_json(compute_metrics(replay))
+            except ValueError as exc:
+                print(f"FAIL metrics: {exc}", file=sys.stderr)
+                return 2
             return 0
         if args.command == "probes":
             options = probe_options(args)
