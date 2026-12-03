@@ -6,7 +6,7 @@ from pathlib import Path
 from metewright.config import load_config
 from metewright.server import serve
 from metewright.service import status_document
-from metewright.store import ObservationStore
+from metewright.store import IdempotencyConflictError, ObservationStore
 from metewright.validation import validate_observation
 
 DEFAULT_DB = "~/.metewright/metewright.db"
@@ -76,7 +76,11 @@ def run(argv=None) -> int:
                 for error in errors:
                     print(f"FAIL ingest: {error}", file=sys.stderr)
                 return 2
-            result = store.ingest(observation)
+            try:
+                result = store.ingest(observation)
+            except IdempotencyConflictError as exc:
+                print(f"FAIL ingest: {exc}", file=sys.stderr)
+                return 2
             print_json({"status": "duplicate" if result["duplicate"] else "ingested", **result})
             return 0
         raise AssertionError(f"unhandled command {args.command}")

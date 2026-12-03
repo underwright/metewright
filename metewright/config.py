@@ -43,8 +43,9 @@ def load_config(path: str | None) -> dict:
         for field in ["provider", "seat"]:
             if not isinstance(seat.get(field), str) or not seat[field]:
                 raise ValueError(f"config seats[{index}].{field} must be a non-empty string")
-        if "account" in seat and seat["account"] is not None and not isinstance(seat["account"], str):
-            raise ValueError(f"config seats[{index}].account must be a string or null")
+        if "account" in seat and seat["account"] is not None:
+            if not isinstance(seat["account"], str) or not seat["account"]:
+                raise ValueError(f"config seats[{index}].account must be a non-empty string or null")
     secret_error = _contains_secretish_key(config)
     if secret_error:
         raise ValueError(secret_error)

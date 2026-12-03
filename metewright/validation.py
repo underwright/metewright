@@ -1,6 +1,7 @@
 import json
 from datetime import datetime
 from functools import lru_cache
+from importlib.resources import files
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -8,8 +9,11 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 @lru_cache(maxsize=1)
 def observation_schema() -> dict:
-    schema_path = Path(__file__).resolve().parents[1] / "schemas" / "observation.schema.json"
-    return json.loads(schema_path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(files("metewright").joinpath("schemas/observation.schema.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        schema_path = Path(__file__).resolve().parents[1] / "schemas" / "observation.schema.json"
+        return json.loads(schema_path.read_text(encoding="utf-8"))
 
 
 def parse_time(value, label):

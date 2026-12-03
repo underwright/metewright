@@ -119,6 +119,12 @@ def main():
             "; ".join(result.stderr for result in ingest_results if result.stderr),
         )
 
+        canonical_schema = (ROOT / "schemas" / "observation.schema.json").read_text(encoding="utf-8")
+        packaged_schema = (ROOT / "metewright" / "schemas" / "observation.schema.json").read_text(encoding="utf-8")
+        failures += not report(
+            "positive: packaged observation schema matches canonical schema", packaged_schema == canonical_schema
+        )
+
         duplicate = run_cli("ingest", "--db", str(db), str(tmp_path / "observation-0.json"))
         duplicate_ok = duplicate.returncode == 0 and json.loads(duplicate.stdout)["status"] == "duplicate"
         failures += not report(
@@ -133,6 +139,19 @@ def main():
                 entry["observation"]["observation_id"] for entry in entries
             ] == [observation["observation_id"] for observation in observations]
         failures += not report("positive: journal reads observations back in append order", journal_ok, journal.stderr)
+
+        conflict_observation = json.loads(json.dumps(observations[0]))
+        conflict_observation["observation_id"] = "obs-service-scaffold-conflict"
+        conflict_observation["observed_at"] = "2026-11-30T05:59:00Z"
+        conflict_path = tmp_path / "conflicting-observation.json"
+        conflict_path.write_text(json.dumps(conflict_observation), encoding="utf-8")
+        conflict = run_cli("ingest", "--db", str(db), str(conflict_path))
+        conflict_count = sqlite3.connect(db).execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+        failures += not report(
+            "negative: reused idempotency key with different payload is rejected",
+            conflict.returncode != 0 and "idempotency" in conflict.stderr and conflict_count == 3,
+            conflict.stderr,
+        )
 
         invalid_path = tmp_path / "invalid-observation.json"
         invalid_path.write_text(json.dumps(invalid_fixture), encoding="utf-8")
@@ -198,7 +217,9 @@ def main():
             text=True,
         )
         serve_ok = False
+        http_positive_ok = False
         http_negative_ok = False
+        http_conflict_ok = False
         serve_detail = ""
         try:
             for _ in range(50):
@@ -211,6 +232,17 @@ def main():
                 except (OSError, KeyError, json.JSONDecodeError):
                     time.sleep(0.1)
             if serve_ok:
+                http_observation = json.loads(json.dumps(valid_fixture))
+                http_observation["observation_id"] = "obs-service-scaffold-http"
+                http_observation["idempotency_key"] = "service-scaffold/http"
+                code, body = post_json(f"http://127.0.0.1:{port}/v1/observations", http_observation)
+                http_positive_ok = code == 201 and body["status"] == "ingested"
+
+                http_conflict = json.loads(json.dumps(http_observation))
+                http_conflict["observation_id"] = "obs-service-scaffold-http-conflict"
+                code, body = post_json(f"http://127.0.0.1:{port}/v1/observations", http_conflict)
+                http_conflict_ok = code == 409 and body["error"] == "idempotency_conflict"
+
                 code, body = post_json(f"http://127.0.0.1:{port}/v1/observations", invalid_fixture)
                 http_negative_ok = code == 422 and body["error"] == "invalid_observation"
         finally:
@@ -222,7 +254,9 @@ def main():
                 _, stderr = server.communicate(timeout=5)
             serve_detail = stderr.strip()
         failures += not report("positive: metewright serve starts and serves status", serve_ok, serve_detail)
+        failures += not report("positive: HTTP ingest accepts a valid observation", http_positive_ok)
         failures += not report("negative: HTTP ingest rejects invalid observation", http_negative_ok)
+        failures += not report("negative: HTTP ingest rejects idempotency conflicts", http_conflict_ok)
 
     if failures:
         print(f"FAIL: {failures} service scaffold validation case(s) failed")

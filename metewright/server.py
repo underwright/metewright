@@ -2,6 +2,7 @@ import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from metewright.service import status_document
+from metewright.store import IdempotencyConflictError
 from metewright.validation import validate_observation
 
 MAX_BODY_BYTES = 1024 * 1024
@@ -48,7 +49,11 @@ def make_handler(store, config):
             if errors:
                 self._send_json(422, {"error": "invalid_observation", "details": errors})
                 return
-            result = store.ingest(document)
+            try:
+                result = store.ingest(document)
+            except IdempotencyConflictError:
+                self._send_json(409, {"error": "idempotency_conflict"})
+                return
             self._send_json(
                 200 if result["duplicate"] else 201,
                 {"status": "duplicate" if result["duplicate"] else "ingested", **result},

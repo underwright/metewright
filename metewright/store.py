@@ -1,11 +1,15 @@
 import json
 import sqlite3
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 
 def utc_now() -> str:
-    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class IdempotencyConflictError(ValueError):
+    pass
 
 
 class ObservationStore:
@@ -77,9 +81,16 @@ class ObservationStore:
             self.connection.commit()
             return {"sequence": cursor.lastrowid, "ingested_at": ingested_at, "duplicate": False}
         row = self.connection.execute(
-            "SELECT sequence, ingested_at FROM observations WHERE idempotency_key = ?",
+            "SELECT sequence, ingested_at, payload FROM observations WHERE idempotency_key = ?",
             (observation["idempotency_key"],),
         ).fetchone()
+        stored = json.loads(row["payload"])
+        stored_comparison = dict(stored)
+        new_comparison = dict(ingested)
+        stored_comparison.pop("ingested_at", None)
+        new_comparison.pop("ingested_at", None)
+        if stored_comparison != new_comparison:
+            raise IdempotencyConflictError("idempotency key was already used with a different observation")
         return {"sequence": row["sequence"], "ingested_at": row["ingested_at"], "duplicate": True}
 
     def journal(self) -> list[dict]:
