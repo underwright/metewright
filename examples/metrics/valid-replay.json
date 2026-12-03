@@ -1,0 +1,116 @@
+{
+  "schema_version": "metewright.metrics-replay.v1",
+  "generated_at": "2026-12-02T00:00:00Z",
+  "observations": [
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-metrics-1",
+      "idempotency_key": "metrics/claude/work/primary/1",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "primary",
+        "observer": {"node": "minipc", "harness": "claude-code"}
+      },
+      "provenance": {"kind": "probe", "source": "metrics-fixture"},
+      "observed_at": "2026-11-30T18:00:00Z",
+      "stale_after": "2026-11-30T19:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {"kind": "rolling", "duration": "PT5H"},
+        "facts": {"used": 42, "limit": 100, "reset_at": "2026-12-01T00:00:00Z"}
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-metrics-2",
+      "idempotency_key": "metrics/claude/work/primary/2",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "primary",
+        "observer": {"node": "minipc", "harness": "claude-code"}
+      },
+      "provenance": {"kind": "probe", "source": "metrics-fixture"},
+      "observed_at": "2026-11-30T21:00:00Z",
+      "stale_after": "2026-11-30T22:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {"kind": "rolling", "duration": "PT5H"},
+        "facts": {"used": 69, "limit": 100, "reset_at": "2026-12-01T00:00:00Z"}
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-metrics-3",
+      "idempotency_key": "metrics/claude/work/primary/3",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "primary",
+        "observer": {"node": "minipc", "harness": "claude-code"}
+      },
+      "provenance": {"kind": "probe", "source": "metrics-fixture"},
+      "observed_at": "2026-11-30T23:30:00Z",
+      "stale_after": "2026-12-01T00:30:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {"kind": "rolling", "duration": "PT5H"},
+        "facts": {"used": 87, "limit": 100, "reset_at": "2026-12-01T00:00:00Z"}
+      }
+    }
+  ],
+  "decision_events": [
+    {"at": "2026-11-30T18:05:00Z", "surface": "availability", "freshness": "fresh"},
+    {"at": "2026-11-30T19:05:00Z", "surface": "pick", "freshness": "fresh"},
+    {"at": "2026-11-30T21:05:00Z", "surface": "availability", "freshness": "stale"},
+    {"at": "2026-11-30T23:35:00Z", "surface": "pick", "freshness": "fresh"}
+  ],
+  "forecast_evaluations": [
+    {
+      "confidence": "high",
+      "target": "exhaustion",
+      "predicted_at": "2026-11-30T22:50:00Z",
+      "observed_at": "2026-11-30T23:00:00Z",
+      "outcome": "observed",
+      "tolerance_seconds": 3600
+    },
+    {
+      "confidence": "high",
+      "target": "exhaustion",
+      "predicted_at": "2026-11-30T21:00:00Z",
+      "observed_at": "2026-11-30T23:30:00Z",
+      "outcome": "observed",
+      "tolerance_seconds": 3600
+    },
+    {
+      "confidence": "medium",
+      "target": "reset",
+      "predicted_at": "2026-11-30T23:40:00Z",
+      "observed_at": "2026-12-01T00:00:00Z",
+      "outcome": "observed",
+      "tolerance_seconds": 3600
+    },
+    {
+      "confidence": "medium",
+      "target": "exhaustion",
+      "predicted_at": "2026-11-30T23:00:00Z",
+      "observed_at": null,
+      "outcome": "false_alarm",
+      "tolerance_seconds": 3600
+    },
+    {
+      "confidence": "low",
+      "target": "exhaustion",
+      "predicted_at": "2026-11-30T23:00:00Z",
+      "observed_at": null,
+      "outcome": "censored",
+      "tolerance_seconds": 3600
+    }
+  ],
+  "allocation_events": [],
+  "consumption_reports": []
+}
