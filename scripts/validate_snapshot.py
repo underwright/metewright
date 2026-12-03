@@ -32,6 +32,7 @@ SELFTEST_CASES = [
     Case("negative: missing provenance is rejected", EXAMPLES / "invalid-missing-provenance.json", False),
     Case("negative: unknown must be null/structured, not an unknown timestamp sentinel", EXAMPLES / "invalid-unknown-sentinel.json", False),
     Case("negative: stale_after cannot precede observed_at", EXAMPLES / "invalid-stale-before-observed.json", False),
+    Case("negative: non-ISO window duration is rejected", EXAMPLES / "invalid-window-duration.json", False),
 ]
 
 

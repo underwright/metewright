@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://metewright.dev/schemas/snapshot.schema.json",
+  "$id": "https://raw.githubusercontent.com/underwright/metewright/main/schemas/snapshot.schema.json",
   "title": "Metewright Capacity Snapshot",
   "description": "Normalized capacity snapshot for one provider/account/seat. Facts, inference, and unknowns are represented explicitly; every substantive fact carries provenance and freshness.",
   "type": "object",
@@ -146,7 +146,8 @@
               "duration": {
                 "type": ["string", "null"],
                 "minLength": 1,
-                "description": "ISO-8601 duration when known, for example PT5H; null when unknown or not applicable."
+                "description": "ISO-8601 duration when known, for example PT5H; null when unknown or not applicable.",
+                "pattern": "^P(?=\\d|T\\d)(?:\\d+(?:[.,]\\d+)?Y)?(?:\\d+(?:[.,]\\d+)?M)?(?:\\d+(?:[.,]\\d+)?W)?(?:\\d+(?:[.,]\\d+)?D)?(?:T(?:\\d+(?:[.,]\\d+)?H)?(?:\\d+(?:[.,]\\d+)?M)?(?:\\d+(?:[.,]\\d+)?S)?)?$"
               }
             }
           },

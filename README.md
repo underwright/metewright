@@ -82,6 +82,7 @@ unknowns are explicit nulls or structured unknown states, never sentinel
 strings or fabricated certainty. Validate the schema fixtures with:
 
 ```bash
+python -m pip install -r requirements-dev.txt
 python scripts/validate_snapshot.py
 ```
 
