@@ -86,6 +86,15 @@ python -m pip install -r requirements-dev.txt
 python scripts/validate_snapshot.py
 ```
 
+Observations are the immutable factual inputs to that snapshot model. Their
+envelope, failure taxonomy, and deterministic derivation rules are defined in
+[`docs/observation-contract.md`](docs/observation-contract.md) and validated
+with:
+
+```bash
+python scripts/validate_observation.py
+```
+
 ## Data sources
 
 1. **Official APIs** where providers expose them.

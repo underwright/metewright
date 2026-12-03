@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/underwright/metewright/main/schemas/observation.schema.json",
+  "title": "Metewright Observation",
+  "description": "Machine-facing factual observation envelope. Observations are facts or attestations about capacity signals; snapshots are derived state. Raw evidence must be redacted before ingestion.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "observation_id",
+    "idempotency_key",
+    "identity",
+    "provenance",
+    "observed_at",
+    "stale_after",
+    "signal"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "metewright.observation.v1"
+    },
+    "observation_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique observation identifier assigned by the emitter."
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable key used by the ingest endpoint to make retries safe."
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "account", "seat", "observer"],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "account": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Operator-defined account label or null when unknown/not applicable. Never a credential identifier."
+        },
+        "seat": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observer": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["node", "harness"],
+          "properties": {
+            "node": {
+              "type": ["string", "null"],
+              "minLength": 1,
+              "description": "Node label where observation was produced, or null when unknown/not applicable."
+            },
+            "harness": {
+              "type": ["string", "null"],
+              "minLength": 1,
+              "description": "Harness through which observation was produced, or null when unknown/not applicable."
+            }
+          }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "source"],
+      "properties": {
+        "kind": {
+          "enum": ["official-api", "probe", "observed-failure", "manual", "inferred"]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Non-secret source identifier such as probe name, operator label, or ingestion pipeline."
+        },
+        "detail": {
+          "type": "string",
+          "description": "Optional sanitized detail about collection method. Must not contain credentials or secret-bearing raw output."
+        }
+      }
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the observed fact was true at the source."
+    },
+    "stale_after": {
+      "type": "string",
+      "format": "date-time",
+      "description": "After this time the observation must not support a fresh current-state decision."
+    },
+    "ingested_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "Optional service-assigned ingest time. Null or omitted before ingestion."
+    },
+    "signal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "unit", "window", "facts"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "description": "Signal type. quota_usage, failure_observation, and seat_state are v1 types; future capacity classes reuse this envelope."
+        },
+        "unit": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Measurement unit such as requests, tokens, credits, usd, percent, concurrency, seconds, or unknown; null when not applicable."
+        },
+        "window": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["kind", "duration"],
+          "properties": {
+            "kind": {
+              "enum": ["rolling", "daily", "weekly", "monthly", "billing_period", "per_request", "unknown"]
+            },
+            "duration": {
+              "type": ["string", "null"],
+              "minLength": 1,
+              "description": "ISO-8601 duration when known, for example PT5H; null when unknown or not applicable.",
+              "pattern": "^P(?=\\d|T\\d)(?:\\d+(?:[.,]\\d+)?Y)?(?:\\d+(?:[.,]\\d+)?M)?(?:\\d+(?:[.,]\\d+)?W)?(?:\\d+(?:[.,]\\d+)?D)?(?:T(?:\\d+(?:[.,]\\d+)?H)?(?:\\d+(?:[.,]\\d+)?M)?(?:\\d+(?:[.,]\\d+)?S)?)?$"
+            }
+          }
+        },
+        "facts": {
+          "type": "object",
+          "description": "Type-specific factual payload. Null members represent explicit unknowns; secret-bearing raw output is forbidden."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "quota_usage"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "facts": {
+                "type": "object",
+                "required": ["used", "limit", "reset_at"],
+                "properties": {
+                  "used": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  },
+                  "limit": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  },
+                  "reset_at": {
+                    "type": ["string", "null"],
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "failure_observation"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "facts": {
+                "type": "object",
+                "required": ["class", "reset_at"],
+                "properties": {
+                  "class": {
+                    "enum": [
+                      "quota_exhausted",
+                      "rate_limited",
+                      "billing_or_credits",
+                      "auth_expired",
+                      "misconfigured",
+                      "provider_error",
+                      "aborted_or_timeout",
+                      "unknown"
+                    ]
+                  },
+                  "reset_at": {
+                    "type": ["string", "null"],
+                    "format": "date-time"
+                  },
+                  "redacted_excerpt": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Short sanitized evidence excerpt with credentials and user content removed."
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "seat_state"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "facts": {
+                "type": "object",
+                "required": ["state", "reset_at"],
+                "properties": {
+                  "state": {
+                    "enum": ["available", "constrained", "exhausted", "expired", "unknown"]
+                  },
+                  "reset_at": {
+                    "type": ["string", "null"],
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
