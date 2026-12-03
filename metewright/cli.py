@@ -8,6 +8,8 @@ from pathlib import Path
 from metewright.api import availability_response, resolve_identity_key
 from metewright.config import load_config
 from metewright.derive import utc_now
+from metewright.ingest import ingest_validated
+from metewright.mcp import serve_mcp
 from metewright.metrics import compute_metrics, replay_from_journal
 from metewright.probes import PROBES, ProbeResult, base_observation, failure_observation, health_observation
 from metewright.security import redact_text, sanitize_observation, service_config, service_security_error
@@ -78,6 +80,9 @@ def build_parser():
     add_common_arguments(metrics_parser)
     metrics_parser.add_argument("--replay", help="metewright.metrics-replay.v1 JSON file")
 
+    mcp_parser = subparsers.add_parser("mcp", help="serve the MCP stdio tool surface")
+    add_common_arguments(mcp_parser)
+
     probes_parser = subparsers.add_parser("probes", help="list probe discovery status")
     add_common_arguments(probes_parser)
     add_probe_arguments(probes_parser)
@@ -139,18 +144,6 @@ def probe_options(args) -> dict:
         "claude_recorded_response": getattr(args, "claude_recorded_response", None),
         "claude_usage_url": getattr(args, "claude_usage_url", None),
     }
-
-
-def ingest_validated(store, observation) -> dict:
-    observation = sanitize_observation(observation)
-    errors = validate_observation(observation)
-    if errors:
-        return {"accepted": False, "errors": errors}
-    try:
-        result = store.ingest(observation)
-    except IdempotencyConflictError as exc:
-        return {"accepted": False, "errors": [str(exc)]}
-    return {"accepted": True, "duplicate": result["duplicate"], "sequence": result["sequence"]}
 
 
 def run_collection(store, args) -> dict:
@@ -259,6 +252,9 @@ def run(argv=None) -> int:
             except ValueError as exc:
                 print(f"FAIL metrics: {exc}", file=sys.stderr)
                 return 2
+            return 0
+        if args.command == "mcp":
+            serve_mcp(store, config)
             return 0
         if args.command == "probes":
             options = probe_options(args)

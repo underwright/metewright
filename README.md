@@ -206,8 +206,22 @@ the replayable validation command is:
 python scripts/validate_mvp_e2e.py
 ```
 
-MCP tools (`quota_status`, `quota_forecast`, `report_quota_observation`) are
-planned as a later surface.
+## MCP tools
+
+Agents can use the local MCP stdio surface directly:
+
+```bash
+metewright mcp --db ~/.metewright/metewright.db --config ~/.metewright/config.json
+```
+
+It exposes `quota_status`, `quota_forecast`, `report_quota_observation`, and `pick_capacity` as thin
+wrappers over the same store/service logic as the HTTP API. The transport is local stdio, not a network
+listener; only trusted local agents should be configured because observation reporting is a write path.
+See [`docs/mcp-tools.md`](docs/mcp-tools.md) and validate the real protocol surface with:
+
+```bash
+python scripts/validate_mcp.py
+```
 
 ## Prediction
 
@@ -297,6 +311,7 @@ python scripts/validate_prediction.py
 python scripts/validate_capabilities.py
 python scripts/validate_metrics.py
 python scripts/validate_reset_times.py
+python scripts/validate_mcp.py
 python scripts/validate_mvp_e2e.py
 python scripts/validate_packaging.py
 python scripts/validate_repo_hygiene.py
