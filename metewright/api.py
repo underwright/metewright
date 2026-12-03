@@ -85,7 +85,7 @@ def latest_fresh_quota(observations, now):
             candidates.append(observation)
     if not candidates:
         return None
-    return sorted(candidates, key=lambda observation: observation["observed_at"])[-1]
+    return sorted(candidates, key=lambda observation: parse_time(observation["observed_at"], "observed_at"))[-1]
 
 
 def burn_rate(observations, now, unit=None, window=None):
@@ -176,7 +176,7 @@ def forecast_document(store, config, horizon_seconds, now):
                 assumptions.append("reset time or burn-rate evidence is incomplete")
         else:
             assumptions.append("no fresh quota usage evidence")
-        timeline.sort(key=lambda item: item["at"])
+        timeline.sort(key=lambda item: parse_time(item["at"], "timeline.at"))
         seats.append(
             {
                 "identity": {"provider": provider, "account": account, "seat": seat},

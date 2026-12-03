@@ -114,7 +114,7 @@ def group_observations(observations):
         key = identity_key(observation["identity"])
         grouped.setdefault(key, []).append(observation)
     for group in grouped.values():
-        group.sort(key=lambda observation: observation["observed_at"])
+        group.sort(key=lambda observation: parse_time(observation["observed_at"], "observed_at"))
     return grouped
 
 
@@ -126,9 +126,14 @@ def latest_capacity_signals(observations):
             continue
         window = signal.get("window") or {}
         key = (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"))
-        if key not in latest or observation["observed_at"] >= latest[key]["observed_at"]:
+        if key not in latest or parse_time(observation["observed_at"], "observed_at") >= parse_time(
+            latest[key]["observed_at"], "observed_at"
+        ):
             latest[key] = observation
-    return sorted(latest.values(), key=lambda observation: (observation["observed_at"], observation["observation_id"]))
+    return sorted(
+        latest.values(),
+        key=lambda observation: (parse_time(observation["observed_at"], "observed_at"), observation["observation_id"]),
+    )
 
 
 def inference_provenance(detail):
@@ -212,7 +217,9 @@ def topology_for(observations):
                 "provenance": observation["provenance"],
             },
         )
-        if observation["observed_at"] >= existing.get("_latest", ""):
+        if "_latest" not in existing or parse_time(observation["observed_at"], "observed_at") >= parse_time(
+            existing["_latest"], "observed_at"
+        ):
             existing["provenance"] = observation["provenance"]
             existing["_latest"] = observation["observed_at"]
     result = []
