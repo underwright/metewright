@@ -75,12 +75,16 @@ def main():
         if build_ok:
             with zipfile.ZipFile(wheels[0]) as wheel:
                 names = set(wheel.namelist())
-            contents_ok = any(name.endswith("metewright/schemas/observation.schema.json") for name in names) and any(
-                name.endswith("metewright/cli.py") for name in names
+            contents_ok = (
+                any(name.endswith("metewright/schemas/observation.schema.json") for name in names)
+                and any(name.endswith("metewright/cli.py") for name in names)
+                and any(name.endswith("metewright/dashboard.html") for name in names)
             )
         else:
             contents_ok = False
-        failures += not report("positive: wheel includes CLI and observation schema package data", contents_ok)
+        failures += not report(
+            "positive: wheel includes CLI, observation schema, and dashboard package data", contents_ok
+        )
 
         venv = tmp_path / "venv"
         create_venv = run([sys.executable, "-m", "venv", str(venv)], timeout=60)
@@ -107,7 +111,7 @@ def main():
         failures += not report(
             "positive: clean environment installs package and console script without network access",
             install_ok,
-            install.stderr[-1200:],
+            f"returncode={install.returncode}\n" + install.stderr[-1000:] + install.stdout[-1000:],
         )
         if not install_ok:
             print("FAIL: packaging validation cannot continue without installed CLI")

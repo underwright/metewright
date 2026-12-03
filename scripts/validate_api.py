@@ -89,7 +89,7 @@ def openapi_contract_errors():
         errors.append("openapi version is not 3.1.0")
     if not document.get("info", {}).get("version"):
         errors.append("info.version is missing")
-    expected = {"/v1/availability", "/v1/observations", "/v1/forecast", "/v1/pick"}
+    expected = {"/v1/availability", "/v1/observations", "/v1/forecast", "/v1/pick", "/v1/status"}
     actual = set(document.get("paths", {}))
     if not expected <= actual:
         errors.append(f"missing paths: {sorted(expected - actual)}")
@@ -98,6 +98,7 @@ def openapi_contract_errors():
         "/v1/observations": "post",
         "/v1/forecast": "get",
         "/v1/pick": "post",
+        "/v1/status": "get",
     }
     for path_name, method in methods.items():
         if method not in document.get("paths", {}).get(path_name, {}):
@@ -106,6 +107,21 @@ def openapi_contract_errors():
         errors.append("bearerAuth security scheme missing")
     if '"const": "deterministic-burn-rate/v1"' not in json.dumps(document):
         errors.append("forecast inference model contract missing deterministic-burn-rate/v1")
+    status_schema = (
+        document.get("paths", {})
+        .get("/v1/status", {})
+        .get("get", {})
+        .get("responses", {})
+        .get("200", {})
+        .get("content", {})
+        .get("application/json", {})
+        .get("schema", {})
+    )
+    status_text = json.dumps(status_schema)
+    if "latest_provenance" not in status_text:
+        errors.append("status contract missing latest_provenance")
+    if '"disabled"' not in status_text:
+        errors.append("status contract missing disabled seat state")
     pick = document.get("components", {}).get("schemas", {}).get("PickRequest", {})
     requirement_properties = pick.get("properties", {}).get("requirements", {}).get("properties", {})
     for field in ["min_context_tokens", "model_tier", "features"]:

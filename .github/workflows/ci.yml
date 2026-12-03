@@ -64,6 +64,9 @@ jobs:
       - name: Run allocation validation harness
         run: python scripts/validate_allocation.py
 
+      - name: Run dashboard validation harness
+        run: python scripts/validate_dashboard.py
+
       - name: Run MVP end-to-end validation harness
         run: python scripts/validate_mvp_e2e.py
 

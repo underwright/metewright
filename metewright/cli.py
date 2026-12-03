@@ -100,7 +100,7 @@ def build_parser():
     attest_parser.add_argument("--account")
     attest_parser.add_argument("--seat", required=True)
     attest_parser.add_argument(
-        "--state", choices=["available", "constrained", "exhausted", "expired", "unknown"], required=True
+        "--state", choices=["available", "constrained", "exhausted", "expired", "disabled", "unknown"], required=True
     )
     attest_parser.add_argument("--reset-at")
     attest_parser.add_argument("--stale-seconds", type=int, default=3600)

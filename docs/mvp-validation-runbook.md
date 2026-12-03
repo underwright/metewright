@@ -79,7 +79,7 @@ Claude Code itself; Metewright records `auth_expired` evidence instead.
 ## Interpreting the answer
 
 - `snapshot.state.value` is the deterministic derived state: `available`, `constrained`, `exhausted`,
-  `expired`, or `unknown`.
+  `expired`, `disabled`, or `unknown`.
 - `snapshot.state.provenance` identifies the evidence source. `inferred` provenance means derivation
   produced unknown because evidence was absent, stale, or conflicting.
 - `freshness.fresh` and `freshness.stale` are mandatory trust signals. A stale answer is evidence about

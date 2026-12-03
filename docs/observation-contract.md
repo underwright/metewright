@@ -64,7 +64,7 @@ The v1 derivation rules are intentionally simple and auditable:
      most 20% remains; otherwise `available`; `unknown` when values are null
      or the limit is non-positive.
    - `failure_observation`: use the taxonomy table above.
-   - `seat_state`: use the attested state directly.
+   - `seat_state`: use the attested state directly; `disabled` is an operator-supplied operational removal state.
    - Unknown future signal types derive `unknown` rather than failing closed.
 4. A `constrained` or `exhausted` candidate stops constraining current state
    after its `facts.reset_at` has passed. Passing reset does **not** prove the
@@ -77,7 +77,9 @@ The v1 derivation rules are intentionally simple and auditable:
    result is `unknown` with no reset or basis. Conflicting evidence is never
    averaged or hidden.
 8. Manual attestation is evidence valid only until its own `stale_after`; it
-   is not a permanent override. A newer or stronger observation can supersede
+   is not a permanent override. A manual `disabled` attestation excludes the
+   seat from allocation while fresh, and a fresher `available` attestation is
+   the re-enable path. A newer or stronger observation can supersede
    it under the same deterministic rules.
 
 The executable contract is [`../scripts/validate_observation.py`](../scripts/validate_observation.py).
