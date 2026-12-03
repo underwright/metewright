@@ -1,9 +1,11 @@
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
 from metewright.config import load_config
+from metewright.probes import PROBES, ProbeResult, base_observation, failure_observation, health_observation
 from metewright.server import serve
 from metewright.service import status_document
 from metewright.store import IdempotencyConflictError, ObservationStore
@@ -39,7 +41,44 @@ def build_parser():
 
     journal_parser = subparsers.add_parser("journal", help="print the append-only observation journal")
     add_common_arguments(journal_parser)
+
+    probes_parser = subparsers.add_parser("probes", help="list probe discovery status")
+    add_common_arguments(probes_parser)
+    add_probe_arguments(probes_parser)
+
+    collect_parser = subparsers.add_parser("collect", help="run a probe and ingest sanitized observations")
+    add_common_arguments(collect_parser)
+    add_probe_arguments(collect_parser)
+    collect_parser.add_argument("--probe", choices=sorted(PROBES), required=True)
+    collect_parser.add_argument("--iterations", type=int, default=1)
+    collect_parser.add_argument("--interval-seconds", type=float, default=0)
+
+    attest_parser = subparsers.add_parser("attest", help="record a manual operator seat-state attestation")
+    add_common_arguments(attest_parser)
+    attest_parser.add_argument("--provider", required=True)
+    attest_parser.add_argument("--account")
+    attest_parser.add_argument("--seat", required=True)
+    attest_parser.add_argument(
+        "--state", choices=["available", "constrained", "exhausted", "expired", "unknown"], required=True
+    )
+    attest_parser.add_argument("--reset-at")
+    attest_parser.add_argument("--stale-seconds", type=int, default=3600)
+    attest_parser.add_argument("--reason", default="operator attestation")
     return parser
+
+
+def add_probe_arguments(parser):
+    parser.add_argument("--provider", default="unknown")
+    parser.add_argument("--account")
+    parser.add_argument("--seat", default="default")
+    parser.add_argument("--node")
+    parser.add_argument("--harness")
+    parser.add_argument("--stale-seconds", type=int, default=900)
+    parser.add_argument("--timeout", type=float, default=10)
+    parser.add_argument("--fixture-file")
+    parser.add_argument("--claude-config-dir")
+    parser.add_argument("--claude-recorded-response")
+    parser.add_argument("--claude-usage-url", help=argparse.SUPPRESS)
 
 
 def load_config_or_exit(path):
@@ -48,6 +87,72 @@ def load_config_or_exit(path):
     except ValueError as exc:
         print(f"FAIL config: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
+
+
+def probe_options(args) -> dict:
+    return {
+        "provider": args.provider,
+        "account": args.account,
+        "seat": args.seat,
+        "node": args.node,
+        "harness": args.harness,
+        "stale_seconds": args.stale_seconds,
+        "timeout": args.timeout,
+        "fixture_file": getattr(args, "fixture_file", None),
+        "claude_config_dir": getattr(args, "claude_config_dir", None),
+        "claude_recorded_response": getattr(args, "claude_recorded_response", None),
+        "claude_usage_url": getattr(args, "claude_usage_url", None),
+    }
+
+
+def ingest_validated(store, observation) -> dict:
+    errors = validate_observation(observation)
+    if errors:
+        return {"accepted": False, "errors": errors}
+    try:
+        result = store.ingest(observation)
+    except IdempotencyConflictError as exc:
+        return {"accepted": False, "errors": [str(exc)]}
+    return {"accepted": True, "duplicate": result["duplicate"], "sequence": result["sequence"]}
+
+
+def run_collection(store, args) -> dict:
+    probe_class = PROBES[args.probe]
+    probe = probe_class()
+    options = probe_options(args)
+    discovery = probe.discover(options)
+    if not discovery["available"]:
+        result = ProbeResult(
+            [failure_observation(options, probe.name, "misconfigured", discovery["detail"])],
+            "error",
+            "misconfigured",
+            discovery["detail"],
+            0,
+        )
+    else:
+        try:
+            result = probe.collect(options)
+        except Exception as exc:
+            result = ProbeResult(
+                [failure_observation(options, probe.name, "unknown", str(exc))],
+                "error",
+                "unknown",
+                str(exc),
+                0,
+            )
+    outcomes = []
+    for observation in [*result.observations, health_observation(options, probe, result)]:
+        outcomes.append(ingest_validated(store, observation))
+    return {
+        "probe": probe.name,
+        "probe_version": probe.version,
+        "discovery": discovery,
+        "status": result.status,
+        "error_class": result.error_class,
+        "detail": result.detail,
+        "observations_seen": len(result.observations),
+        "ingest_outcomes": outcomes,
+    }
 
 
 def run(argv=None) -> int:
@@ -64,6 +169,54 @@ def run(argv=None) -> int:
         if args.command == "journal":
             print_json(store.journal())
             return 0
+        if args.command == "probes":
+            options = probe_options(args)
+            print_json(
+                [
+                    {
+                        "name": cls().name,
+                        "version": cls().version,
+                        "cost_class": cls().cost_class,
+                        "discovery": cls().discover(options),
+                    }
+                    for cls in PROBES.values()
+                ]
+            )
+            return 0
+        if args.command == "collect":
+            iterations = max(1, args.iterations)
+            summaries = []
+            for index in range(iterations):
+                summaries.append(run_collection(store, args))
+                if index + 1 < iterations and args.interval_seconds > 0:
+                    time.sleep(args.interval_seconds)
+            print_json(summaries[0] if len(summaries) == 1 else summaries)
+            ingest_ok = all(outcome["accepted"] for item in summaries for outcome in item["ingest_outcomes"])
+            probes_ok = all(item["status"] == "ok" for item in summaries)
+            return 0 if ingest_ok and probes_ok else 2
+        if args.command == "attest":
+            options = {
+                "provider": args.provider,
+                "account": args.account,
+                "seat": args.seat,
+                "node": None,
+                "harness": None,
+                "stale_seconds": args.stale_seconds,
+            }
+            observation = base_observation(
+                options,
+                {
+                    "type": "seat_state",
+                    "unit": None,
+                    "window": None,
+                    "facts": {"state": args.state, "reset_at": args.reset_at, "reason": args.reason},
+                },
+                "manual",
+                "operator-cli",
+            )
+            outcome = ingest_validated(store, observation)
+            print_json(outcome)
+            return 0 if outcome["accepted"] else 2
         if args.command == "ingest":
             try:
                 raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")

@@ -137,6 +137,15 @@ Validate the scaffold with:
 python scripts/validate_service_scaffold.py
 ```
 
+Collectors run beside each harness and emit sanitized observations. The initial
+probe framework, fixture probe, Claude Code usage probe, manual attestation,
+and security rules are described in
+[`docs/collector-framework.md`](docs/collector-framework.md). Validate them with:
+
+```bash
+python scripts/validate_collector.py
+```
+
 ## API sketch
 
 ```http
@@ -204,6 +213,7 @@ python scripts/validate_snapshot.py
 python scripts/validate_observation.py
 python scripts/validate_service_scaffold.py
 python scripts/validate_collection_research.py
+python scripts/validate_collector.py
 python scripts/validate_repo_hygiene.py
 ruff check metewright scripts
 ruff format --check metewright scripts
