@@ -1,0 +1,77 @@
+{
+  "schema_version": "metewright.derivation-fixture.v1",
+  "now": "2026-11-30T12:00:00Z",
+  "observations": [
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-probe-10-100-2026-11-30T10:00:00Z",
+      "idempotency_key": "obs-probe-10-100-2026-11-30T10:00:00Z",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "primary",
+        "observer": {
+          "node": "minipc",
+          "harness": "claude-code"
+        }
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "probe-source"
+      },
+      "observed_at": "2026-11-30T10:00:00Z",
+      "stale_after": "2026-11-30T13:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 10,
+          "limit": 100,
+          "reset_at": "2026-11-30T13:00:00Z"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-probe-conflicting-exhausted",
+      "idempotency_key": "obs-probe-conflicting-exhausted",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "primary",
+        "observer": {
+          "node": "minipc",
+          "harness": "claude-code"
+        }
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "probe-source"
+      },
+      "observed_at": "2026-11-30T10:00:00Z",
+      "stale_after": "2026-11-30T13:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 100,
+          "limit": 100,
+          "reset_at": "2026-11-30T13:00:00Z"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "state": "unknown",
+    "reset_at": null,
+    "basis": null
+  }
+}

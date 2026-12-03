@@ -1,0 +1,33 @@
+{
+  "schema_version": "metewright.observation.v1",
+  "observation_id": "obs-claude-work-20261130t055800z",
+  "idempotency_key": "claude/work/primary/minipc/2026-11-30T05:58:00Z/quota_usage",
+  "identity": {
+    "provider": "claude",
+    "account": "work",
+    "seat": "primary",
+    "observer": {
+      "node": "minipc",
+      "harness": "claude-code"
+    }
+  },
+  "provenance": {
+    "kind": "probe",
+    "source": "claude-code-usage-probe"
+  },
+  "observed_at": "2026-11-30T05:58:00Z",
+  "stale_after": "2026-11-30T05:00:00Z",
+  "signal": {
+    "type": "quota_usage",
+    "unit": "requests",
+    "window": {
+      "kind": "rolling",
+      "duration": "PT5H"
+    },
+    "facts": {
+      "used": 73,
+      "limit": 100,
+      "reset_at": "2026-12-01T00:00:00Z"
+    }
+  }
+}
