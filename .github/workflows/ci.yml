@@ -43,6 +43,9 @@ jobs:
       - name: Run security validation harness
         run: python scripts/validate_security.py
 
+      - name: Run HTTP API validation harness
+        run: python scripts/validate_api.py
+
       - name: Run repository hygiene validation
         run: python scripts/validate_repo_hygiene.py
 

@@ -1,0 +1,59 @@
+# Metewright HTTP API v1
+
+The machine-readable contract is [`../schemas/http-api.openapi.json`](../schemas/http-api.openapi.json).
+The v1 surface is intentionally small and orchestrator-neutral:
+
+- `GET /v1/availability?provider=X&seat=Y` — derived current snapshot for one seat.
+  `account` is optional when the provider/seat pair is unambiguous. The response wraps a
+  `metewright.snapshot.v1` document with explicit freshness metadata.
+- `POST /v1/observations` — validate, sanitize, and append one idempotency-keyed
+  `metewright.observation.v1` document.
+- `GET /v1/forecast?horizon=24h` — facts and `burn-rate-v1` inference separated for every
+  configured/observed seat, including reset and projected-exhaustion timeline events.
+- `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured
+  capability metadata, current state, freshness, and estimated cost fit. The response is not
+  an authorization decision or an execution reservation.
+
+## Facts, inference, freshness, and unknowns
+
+Availability keeps factual observations in the snapshot signals and marks derived unknown state
+with `inferred` provenance. Forecast and pick responses use separate `facts` and `inference`
+objects. Timeline events carry `type: fact` or `type: inference`.
+
+Stale observations remain visible as stale evidence but do not support fresh current-state
+derivation. `freshness.fresh`, `freshness.stale`, evidence age, and evidence count are explicit;
+callers must not treat stale snapshots as fresh merely because the HTTP request succeeded.
+
+## Capability metadata for pick
+
+Seat config may declare non-secret capability metadata:
+
+```json
+{
+  "provider": "claude",
+  "account": "work",
+  "seat": "primary",
+  "capabilities": {
+    "context_tokens": 200000,
+    "model_tier": "heavy",
+    "features": ["vision", "tools"]
+  }
+}
+```
+
+`model_tier` is ordered `light < medium < heavy`. A pick requirement excludes seats below the
+required context size or tier and seats missing required features. Cost fit is evaluated only
+when fresh quota evidence uses the same unit as `estimated_cost`; otherwise it is explicit unknown.
+
+## Security and caching
+
+The endpoints use the bearer-auth rules in `docs/security-privacy-baseline.md` whenever service
+auth is configured. `POST /v1/observations` requires write authorization; reads and `POST /v1/pick`
+require read or write authorization. Availability responses are private and cacheable only inside
+the evidence freshness window; mutation and pick responses are not cacheable.
+
+Validate the executable contract and fixture behavior with:
+
+```bash
+python scripts/validate_api.py
+```

@@ -157,13 +157,25 @@ Validate it with:
 python scripts/validate_security.py
 ```
 
-## API sketch
+## HTTP API
+
+The core orchestrator-neutral API is implemented under `/v1`:
 
 ```http
-GET  /v1/availability?provider=claude&seat=work
+GET  /v1/availability?provider=claude&seat=primary
 POST /v1/observations
 GET  /v1/forecast?horizon=24h
-POST /v1/pick            # pre-flight: which seat for this work?
+POST /v1/pick            # advisory pre-flight seat ranking
+```
+
+Responses distinguish facts from inference, represent unknowns explicitly, and
+label stale evidence as stale. The machine-readable contract is
+[`schemas/http-api.openapi.json`](schemas/http-api.openapi.json); see
+[`docs/http-api.md`](docs/http-api.md) for derivation, pick capability, caching,
+and security semantics. Validate all four endpoints against fixture data with:
+
+```bash
+python scripts/validate_api.py
 ```
 
 MCP tools (`quota_status`, `quota_forecast`, `report_quota_observation`) are
@@ -226,6 +238,7 @@ python scripts/validate_service_scaffold.py
 python scripts/validate_collection_research.py
 python scripts/validate_collector.py
 python scripts/validate_security.py
+python scripts/validate_api.py
 python scripts/validate_repo_hygiene.py
 ruff check metewright scripts
 ruff format --check metewright scripts

@@ -40,6 +40,10 @@ class ObservationStore:
                 ingested_at TEXT NOT NULL,
                 payload TEXT NOT NULL CHECK (json_valid(payload))
             );
+            CREATE INDEX IF NOT EXISTS observations_identity_idx
+            ON observations(provider, account, seat, observed_at);
+            CREATE INDEX IF NOT EXISTS observations_observed_at_idx
+            ON observations(observed_at);
             CREATE TRIGGER IF NOT EXISTS observations_no_update
             BEFORE UPDATE ON observations
             BEGIN
@@ -94,6 +98,21 @@ class ObservationStore:
         if stored_comparison != new_comparison:
             raise IdempotencyConflictError("idempotency key was already used with a different observation")
         return {"sequence": row["sequence"], "ingested_at": row["ingested_at"], "duplicate": True}
+
+    def identity_keys(self) -> set[tuple[str, str | None, str]]:
+        rows = self.connection.execute("SELECT DISTINCT provider, account, seat FROM observations").fetchall()
+        return {(row["provider"], row["account"], row["seat"]) for row in rows}
+
+    def observations_for_identity(self, provider: str, account: str | None, seat: str) -> list[dict]:
+        rows = self.connection.execute(
+            """
+            SELECT payload FROM observations
+            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
+            ORDER BY observed_at, sequence
+            """,
+            (provider, seat, account, account),
+        ).fetchall()
+        return [json.loads(row["payload"]) for row in rows]
 
     def journal(self) -> list[dict]:
         rows = self.connection.execute(
