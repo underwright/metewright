@@ -1,1 +1,4 @@
 .partyline/
+__pycache__/
+*.py[cod]
+.venv/

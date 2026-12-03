@@ -1,0 +1,264 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/underwright/metewright/main/schemas/snapshot.schema.json",
+  "title": "Metewright Capacity Snapshot",
+  "description": "Normalized capacity snapshot for one provider/account/seat. Facts, inference, and unknowns are represented explicitly; every substantive fact carries provenance and freshness.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "identity",
+    "state",
+    "reset_at",
+    "signals",
+    "prediction",
+    "observed_at",
+    "stale_after"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "metewright.snapshot.v1"
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "account", "seat", "topology"],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Provider family, for example claude, codex, copilot, or muse."
+        },
+        "account": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Operator-defined account label. Null means unknown or not applicable; never use a credential identifier."
+        },
+        "seat": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Operator-defined logical seat label, unique within provider/account."
+        },
+        "topology": {
+          "type": "array",
+          "description": "Known points where this logical seat is observed or usable. An empty array means no topology is currently attested.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["node", "harness", "roles", "provenance"],
+            "properties": {
+              "node": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Operator or control-plane node label; not a secret or credential identifier."
+              },
+              "harness": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Harness through which the seat is observed or consumed."
+              },
+              "roles": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["observer", "consumer"]
+                }
+              },
+              "provenance": {
+                "$ref": "#/$defs/provenance"
+              }
+            }
+          }
+        }
+      }
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "provenance", "observed_at", "stale_after"],
+      "properties": {
+        "value": {
+          "enum": ["available", "constrained", "exhausted", "expired", "unknown"]
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "stale_after": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "reset_at": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "provenance", "observed_at", "stale_after"],
+      "properties": {
+        "value": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "Next known reset time, or null when unknown/not applicable."
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "stale_after": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "signals": {
+      "type": "array",
+      "description": "Extensible capacity-signal list. quota_usage is the first signal type; later capacity classes add entries rather than migrating the snapshot shape.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "unit", "window", "facts", "provenance", "observed_at", "stale_after"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]*$",
+            "description": "Signal type, for example quota_usage. Future types use the same envelope."
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Measurement unit such as requests, tokens, credits, usd, percent, concurrency, seconds, or unknown."
+          },
+          "window": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["kind", "duration"],
+            "properties": {
+              "kind": {
+                "enum": ["rolling", "daily", "weekly", "monthly", "billing_period", "per_request", "unknown"]
+              },
+              "duration": {
+                "type": ["string", "null"],
+                "minLength": 1,
+                "description": "ISO-8601 duration when known, for example PT5H; null when unknown or not applicable.",
+                "pattern": "^P(?=\\d|T\\d)(?:\\d+(?:[.,]\\d+)?Y)?(?:\\d+(?:[.,]\\d+)?M)?(?:\\d+(?:[.,]\\d+)?W)?(?:\\d+(?:[.,]\\d+)?D)?(?:T(?:\\d+(?:[.,]\\d+)?H)?(?:\\d+(?:[.,]\\d+)?M)?(?:\\d+(?:[.,]\\d+)?S)?)?$"
+              }
+            }
+          },
+          "facts": {
+            "type": "object",
+            "description": "Type-specific factual payload. Null members represent explicit unknowns."
+          },
+          "provenance": {
+            "$ref": "#/$defs/provenance"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stale_after": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "quota_usage"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "facts": {
+                  "type": "object",
+                  "required": ["used", "limit"],
+                  "properties": {
+                    "used": {
+                      "type": ["number", "null"],
+                      "minimum": 0
+                    },
+                    "limit": {
+                      "type": ["number", "null"],
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "prediction": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["exhausted_at", "confidence", "basis", "model", "generated_at", "valid_until"],
+      "properties": {
+        "exhausted_at": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "Predicted exhaustion timestamp, or null when no prediction is available."
+        },
+        "confidence": {
+          "enum": ["high", "medium", "low"]
+        },
+        "basis": {
+          "enum": ["official-api", "probe", "observed-failure", "manual", "inferred"]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Versioned prediction model/rule identifier."
+        },
+        "generated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "valid_until": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Newest observation time represented in this snapshot."
+    },
+    "stale_after": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Earliest time after which this snapshot must not be served as fresh."
+    }
+  },
+  "$defs": {
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "source"],
+      "properties": {
+        "kind": {
+          "enum": ["official-api", "probe", "observed-failure", "manual", "inferred"]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Non-secret source identifier such as probe name, operator label, or ingestion pipeline."
+        },
+        "detail": {
+          "type": "string",
+          "description": "Optional sanitized detail about collection method. Must not contain credentials or secret-bearing raw output."
+        }
+      }
+    }
+  }
+}
