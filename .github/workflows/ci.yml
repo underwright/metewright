@@ -34,6 +34,9 @@ jobs:
       - name: Run service scaffold validation harness
         run: python scripts/validate_service_scaffold.py
 
+      - name: Run collection research validation harness
+        run: python scripts/validate_collection_research.py
+
       - name: Run repository hygiene validation
         run: python scripts/validate_repo_hygiene.py
 

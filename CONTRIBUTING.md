@@ -53,6 +53,7 @@ python -m compileall -q metewright
 python scripts/validate_snapshot.py
 python scripts/validate_observation.py
 python scripts/validate_service_scaffold.py
+python scripts/validate_collection_research.py
 python scripts/validate_repo_hygiene.py
 ruff check metewright scripts
 ruff format --check metewright scripts

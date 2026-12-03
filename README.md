@@ -105,6 +105,8 @@ python scripts/validate_observation.py
    reached", "resets at …") reported by orchestrators and agents.
 4. **Manual attestation** — an operator marks a seat state explicitly.
 
+The collection-method research and v1 probe recommendation live in
+[`docs/quota-collection-research.md`](docs/quota-collection-research.md).
 
 ## Service scaffold
 
@@ -201,6 +203,7 @@ python -m compileall -q metewright
 python scripts/validate_snapshot.py
 python scripts/validate_observation.py
 python scripts/validate_service_scaffold.py
+python scripts/validate_collection_research.py
 python scripts/validate_repo_hygiene.py
 ruff check metewright scripts
 ruff format --check metewright scripts
