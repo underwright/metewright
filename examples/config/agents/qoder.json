@@ -6,7 +6,12 @@
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "qoder-cli"
+      "harness": "qoder-cli",
+      "probes": [
+        {
+          "name": "qoder-usage-probe"
+        }
+      ]
     }
   ]
 }

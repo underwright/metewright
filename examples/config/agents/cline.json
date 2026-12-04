@@ -6,7 +6,12 @@
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "cline-cli"
+      "harness": "cline-cli",
+      "probes": [
+        {
+          "name": "cline-usage-probe"
+        }
+      ]
     }
   ]
 }

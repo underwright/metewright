@@ -6,7 +6,12 @@
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "command-code"
+      "harness": "command-code",
+      "probes": [
+        {
+          "name": "command-code-usage-probe"
+        }
+      ]
     }
   ]
 }

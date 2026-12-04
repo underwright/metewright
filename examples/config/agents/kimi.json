@@ -6,7 +6,12 @@
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "kimi-cli"
+      "harness": "kimi-cli",
+      "probes": [
+        {
+          "name": "kimi-usage-probe"
+        }
+      ]
     }
   ]
 }

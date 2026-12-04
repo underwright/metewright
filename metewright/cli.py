@@ -143,6 +143,8 @@ def add_probe_arguments(parser):
     parser.add_argument("--copilot-recorded-response")
     parser.add_argument("--muse-bin")
     parser.add_argument("--muse-recorded-response")
+    parser.add_argument("--probe-bin")
+    parser.add_argument("--probe-recorded-response")
 
 
 def load_config_or_exit(path):
@@ -176,6 +178,8 @@ def probe_options(args) -> dict:
         "copilot_recorded_response": getattr(args, "copilot_recorded_response", None),
         "muse_bin": getattr(args, "muse_bin", None),
         "muse_recorded_response": getattr(args, "muse_recorded_response", None),
+        "probe_bin": getattr(args, "probe_bin", None),
+        "probe_recorded_response": getattr(args, "probe_recorded_response", None),
     }
 
 
