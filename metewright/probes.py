@@ -1146,6 +1146,188 @@ class CopilotInternalUserProbe(Probe):
         ]
 
 
+class AntigravityConfigurationError(ValueError):
+    pass
+
+
+def find_agy_binary(options: dict) -> str | None:
+    explicit = options.get("agy_bin")
+    if explicit:
+        path = Path(explicit).expanduser()
+        return str(path) if path.is_file() and os.access(path, os.X_OK) else None
+    for name in ("agy", "antigravity"):
+        found = shutil.which(name)
+        if found:
+            return found
+    for candidate in [Path("~/.local/bin/agy").expanduser(), Path("/usr/local/bin/agy")]:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def agy_window_shape(window: str | None) -> tuple[str, str | None]:
+    if window == "weekly":
+        return "weekly", "P7D"
+    if window in {"5h", "five_hour", "5-hour"}:
+        return "rolling", "PT5H"
+    if isinstance(window, str) and window:
+        return "unknown", None
+    return "unknown", None
+
+
+class AntigravityUsageProbe(Probe):
+    name = "antigravity-usage-probe"
+    version = "0.1.0"
+
+    def discover(self, options: dict) -> dict:
+        if options.get("agy_recorded_response"):
+            available = Path(options["agy_recorded_response"]).is_file()
+            return {"available": available, "detail": "recorded response fixture"}
+        binary = find_agy_binary(options)
+        if not binary:
+            return {"available": False, "detail": "agy CLI not found"}
+        try:
+            result = subprocess.run(
+                [binary, "usage", "--help"],
+                text=True,
+                capture_output=True,
+                timeout=min(float(options.get("timeout", 10)), 3.0),
+                env=os.environ.copy(),
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"available": False, "detail": f"cannot inspect agy usage: {type(exc).__name__}"}
+        available = result.returncode == 0
+        detail = "agy usage available" if available else "agy usage unavailable"
+        return {"available": available, "detail": detail}
+
+    def collect(self, options: dict) -> ProbeResult:
+        started = time.monotonic()
+        try:
+            if options.get("agy_recorded_response"):
+                payload = json.loads(Path(options["agy_recorded_response"]).read_text(encoding="utf-8"))
+                method = "recorded-response"
+            else:
+                payload = self._fetch_live(options)
+                method = "agy-usage-json"
+            observations = self._map_payload(payload, options)
+            return ProbeResult(observations, "ok", None, method, elapsed_ms(started))
+        except AntigravityConfigurationError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "misconfigured", str(exc))],
+                "error",
+                "misconfigured",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except subprocess.TimeoutExpired as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "aborted_or_timeout", str(exc))],
+                "error",
+                "aborted_or_timeout",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
+                "error",
+                "provider_error",
+                redact_text(str(exc)),
+                elapsed_ms(started),
+            )
+
+    def _fetch_live(self, options: dict) -> dict:
+        binary = find_agy_binary(options)
+        if not binary:
+            raise AntigravityConfigurationError("Antigravity/agy CLI not found")
+        result = subprocess.run(
+            [binary, "usage", "--json"],
+            text=True,
+            capture_output=True,
+            timeout=float(options.get("timeout", 10)),
+            env=os.environ.copy(),
+            check=False,
+        )
+        combined = f"{result.stdout}\n{result.stderr}".strip()
+        if result.returncode != 0:
+            if re.search(r"not logged in|login required|unauthorized|authentication|sign in", combined, re.IGNORECASE):
+                raise ValueError("agy is not logged in")
+            raise ValueError(f"agy usage --json failed with exit {result.returncode}")
+        try:
+            return json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            raise ValueError("agy usage returned invalid JSON") from exc
+
+    def _map_payload(self, payload: dict, options: dict) -> list[dict]:
+        if not isinstance(payload, dict):
+            raise ValueError("agy usage response is not an object")
+        command = payload.get("command") if isinstance(payload.get("command"), dict) else {}
+        data = command.get("data") if isinstance(command.get("data"), dict) else {}
+        groups = data.get("groups")
+        if not isinstance(groups, list) or not groups:
+            raise ValueError("agy usage response did not contain quota groups")
+        observations = []
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            group_name = group.get("name") if isinstance(group.get("name"), str) else None
+            buckets = group.get("buckets")
+            if not isinstance(buckets, list):
+                continue
+            for bucket in buckets:
+                if not isinstance(bucket, dict):
+                    continue
+                if bucket.get("disabled") is True:
+                    continue
+                remaining = bucket.get("remaining_fraction")
+                if not isinstance(remaining, (int, float)) or isinstance(remaining, bool):
+                    continue
+                used = max(0.0, min(100.0, round((1.0 - float(remaining)) * 100.0, 6)))
+                window_kind, duration = agy_window_shape(bucket.get("window"))
+                reset_at = bucket.get("reset_time") if isinstance(bucket.get("reset_time"), str) else None
+                facts = {
+                    "used": used,
+                    "limit": 100.0,
+                    "reset_at": reset_at,
+                    "limit_kind": bucket.get("id") or bucket.get("name") or group_name,
+                    "group": group_name,
+                    "bucket": bucket.get("name") if isinstance(bucket.get("name"), str) else None,
+                }
+                observations.append(
+                    base_observation(
+                        options,
+                        {
+                            "type": "quota_usage",
+                            "unit": "percent",
+                            "window": {"kind": window_kind, "duration": duration},
+                            "facts": facts,
+                        },
+                        "probe",
+                        self.name,
+                    )
+                )
+        if observations:
+            return observations
+        return [
+            base_observation(
+                options,
+                {
+                    "type": "seat_state",
+                    "unit": None,
+                    "window": None,
+                    "facts": {
+                        "state": "unknown",
+                        "reset_at": None,
+                        "reason": "agy usage returned no usable quota buckets",
+                    },
+                },
+                "probe",
+                self.name,
+            )
+        ]
+
+
 class AuthError(ValueError):
     pass
 
@@ -1163,6 +1345,7 @@ def elapsed_ms(started: float) -> int:
 
 PROBES = {
     "fixture": FixtureProbe,
+    "antigravity-usage-probe": AntigravityUsageProbe,
     "claude-code-usage-probe": ClaudeCodeUsageProbe,
     "codex-appserver-probe": CodexAppServerProbe,
     "copilot-internal-user-probe": CopilotInternalUserProbe,

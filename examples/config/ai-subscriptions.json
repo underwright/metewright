@@ -30,7 +30,12 @@
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "agy"
+      "harness": "agy",
+      "probes": [
+        {
+          "name": "antigravity-usage-probe"
+        }
+      ]
     },
     {
       "provider": "kimi",

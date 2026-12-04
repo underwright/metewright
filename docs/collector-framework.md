@@ -72,6 +72,14 @@ reset-credit details are excluded from the request. See
 [`docs/codex-provider.md`](codex-provider.md) and validate with
 `python scripts/validate_codex.py`.
 
+### `antigravity-usage-probe`
+
+Antigravity (`agy`) subscription probe. It runs the local non-generative
+`agy usage --json` command and maps quota buckets (weekly / 5-hour) to
+percent-unit `quota_usage` observations. Disabled buckets are skipped. Missing
+CLI or malformed responses map to the shared taxonomy. Validate with
+`python scripts/validate_antigravity.py`.
+
 ### `copilot-internal-user-probe`
 
 GitHub Copilot subscription probe. It reads an existing harness-local GitHub
