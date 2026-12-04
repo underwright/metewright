@@ -72,9 +72,16 @@ def main():
             "fixture",
             "antigravity-usage-probe",
             "claude-code-usage-probe",
+            "cline-usage-probe",
             "codex-appserver-probe",
+            "command-code-usage-probe",
             "copilot-internal-user-probe",
+            "cursor-usage-probe",
+            "grok-usage-probe",
+            "kimi-usage-probe",
             "muse-usage-probe",
+            "opencode-usage-probe",
+            "qoder-usage-probe",
         }
         failures += not report("positive: probe registry reports discovery metadata", probes_ok, probes.stderr)
 

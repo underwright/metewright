@@ -43,6 +43,9 @@ jobs:
       - name: Run Antigravity provider validation harness
         run: python scripts/validate_antigravity.py
 
+      - name: Run status-only provider validation harness
+        run: python scripts/validate_status_probes.py
+
       - name: Run monitor workflow validation harness
         run: python scripts/validate_monitor.py
 

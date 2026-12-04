@@ -6,7 +6,12 @@
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "grok-build-cli"
+      "harness": "grok-build-cli",
+      "probes": [
+        {
+          "name": "grok-usage-probe"
+        }
+      ]
     }
   ]
 }

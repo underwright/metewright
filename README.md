@@ -165,6 +165,7 @@ rules are described in
 ```bash
 python scripts/validate_collector.py
 python scripts/validate_antigravity.py
+python scripts/validate_status_probes.py
 python scripts/validate_monitor.py
 python scripts/validate_monitor.py
 ```
@@ -192,6 +193,7 @@ command (non-generative) and mapped by quota bucket/window. Validate with:
 
 ```bash
 python scripts/validate_antigravity.py
+python scripts/validate_status_probes.py
 ```
 
 Muse Code subscription allowance is supported through a version-gated, non-generative

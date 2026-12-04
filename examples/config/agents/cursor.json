@@ -6,7 +6,12 @@
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "cursor-agent"
+      "harness": "cursor-agent",
+      "probes": [
+        {
+          "name": "cursor-usage-probe"
+        }
+      ]
     }
   ]
 }

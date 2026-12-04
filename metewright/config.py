@@ -106,36 +106,46 @@ KNOWN_PROBES = {
     "fixture",
     "antigravity-usage-probe",
     "claude-code-usage-probe",
+    "cline-usage-probe",
     "codex-appserver-probe",
+    "command-code-usage-probe",
     "copilot-internal-user-probe",
+    "cursor-usage-probe",
+    "grok-usage-probe",
+    "kimi-usage-probe",
     "muse-usage-probe",
+    "opencode-usage-probe",
+    "qoder-usage-probe",
 }
 COMMON_PROBE_OPTION_KEYS = {"node", "harness", "stale_seconds", "timeout"}
 PROBE_OPTION_KEYS = {
     "fixture": {"fixture_file"},
     "antigravity-usage-probe": {"agy_bin", "agy_recorded_response", "bin", "recorded_response"},
     "claude-code-usage-probe": {"claude_config_dir", "claude_recorded_response", "config_dir", "recorded_response"},
+    "cline-usage-probe": {"bin", "recorded_response", "probe_bin", "probe_recorded_response"},
     "codex-appserver-probe": {"codex_bin", "codex_home", "codex_recorded_response", "bin", "home", "recorded_response"},
-    "copilot-internal-user-probe": {
-        "copilot_recorded_response",
-        "auth_env",
-        "recorded_response",
-    },
+    "command-code-usage-probe": {"bin", "recorded_response", "probe_bin", "probe_recorded_response"},
+    "copilot-internal-user-probe": {"copilot_recorded_response", "auth_env", "recorded_response"},
+    "cursor-usage-probe": {"bin", "recorded_response", "probe_bin", "probe_recorded_response"},
+    "grok-usage-probe": {"bin", "recorded_response", "probe_bin", "probe_recorded_response"},
+    "kimi-usage-probe": {"bin", "recorded_response", "probe_bin", "probe_recorded_response"},
     "muse-usage-probe": {"muse_bin", "muse_recorded_response", "bin", "recorded_response"},
+    "opencode-usage-probe": {"bin", "recorded_response", "probe_bin", "probe_recorded_response"},
+    "qoder-usage-probe": {"bin", "recorded_response", "probe_bin", "probe_recorded_response"},
 }
 PROBE_OPTION_ALIASES = {
     "antigravity-usage-probe": {"bin": "agy_bin", "recorded_response": "agy_recorded_response"},
     "claude-code-usage-probe": {"config_dir": "claude_config_dir", "recorded_response": "claude_recorded_response"},
-    "codex-appserver-probe": {
-        "bin": "codex_bin",
-        "home": "codex_home",
-        "recorded_response": "codex_recorded_response",
-    },
-    "copilot-internal-user-probe": {
-        "auth_env": "copilot_token_env",
-        "recorded_response": "copilot_recorded_response",
-    },
+    "cline-usage-probe": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
+    "codex-appserver-probe": {"bin": "codex_bin", "home": "codex_home", "recorded_response": "codex_recorded_response"},
+    "command-code-usage-probe": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
+    "copilot-internal-user-probe": {"auth_env": "copilot_token_env", "recorded_response": "copilot_recorded_response"},
+    "cursor-usage-probe": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
+    "grok-usage-probe": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
+    "kimi-usage-probe": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
     "muse-usage-probe": {"bin": "muse_bin", "recorded_response": "muse_recorded_response"},
+    "opencode-usage-probe": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
+    "qoder-usage-probe": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
 }
 
 

@@ -6,7 +6,12 @@
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "opencode"
+      "harness": "opencode",
+      "probes": [
+        {
+          "name": "opencode-usage-probe"
+        }
+      ]
     }
   ]
 }

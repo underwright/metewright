@@ -1146,6 +1146,195 @@ class CopilotInternalUserProbe(Probe):
         ]
 
 
+class CliStatusProbe(Probe):
+    version = "0.1.0"
+    binary_names: tuple[str, ...] = ()
+    status_cmd: list[str] = []
+    help_cmd: list[str] = ["--help"]
+    provider_name = ""
+    harness_name = ""
+    no_quota_reason = "CLI exposes no machine-readable quota; status only"
+
+    def _find_binary(self, options: dict) -> str | None:
+        key = self.name.replace("-", "_") + "_bin"
+        explicit = options.get(key) or options.get("probe_bin")
+        if explicit:
+            path = Path(explicit).expanduser()
+            return str(path) if path.is_file() and os.access(path, os.X_OK) else None
+        for name in self.binary_names:
+            found = shutil.which(name)
+            if found:
+                return found
+        return None
+
+    def discover(self, options: dict) -> dict:
+        recorded = options.get(self.name.replace("-", "_") + "_recorded_response") or options.get(
+            "probe_recorded_response"
+        )
+        if recorded:
+            return {"available": Path(recorded).is_file(), "detail": "recorded response fixture"}
+        binary = self._find_binary(options)
+        return {
+            "available": bool(binary),
+            "detail": f"binary={binary}" if binary else f"{self.binary_names[0]} CLI not found",
+        }
+
+    def _parse_status(self, stdout: str, stderr: str, returncode: int) -> dict:
+        text = f"{stdout}\n{stderr}".strip()
+        lowered = text.lower()
+        if returncode != 0:
+            if re.search(
+                r"not logged in|login required|unauthorized|authentication|sign in|not authenticated", lowered
+            ):
+                return {"state": "expired", "reason": f"{self.provider_name} CLI is not authenticated"}
+            return {"state": "unknown", "reason": f"{self.provider_name} status command failed"}
+        if re.search(r"not logged in|not authenticated|unauthorized|sign in", lowered):
+            return {"state": "expired", "reason": f"{self.provider_name} CLI is not authenticated"}
+        if re.search(r"logged in|authenticated|username|email|account|version", lowered):
+            return {"state": "unknown", "reason": self.no_quota_reason}
+        return {"state": "unknown", "reason": self.no_quota_reason}
+
+    def collect(self, options: dict) -> ProbeResult:
+        started = time.monotonic()
+        try:
+            recorded_key = self.name.replace("-", "_") + "_recorded_response"
+            recorded = options.get(recorded_key) or options.get("probe_recorded_response")
+            if recorded:
+                payload = json.loads(Path(recorded).read_text(encoding="utf-8"))
+                method = "recorded-response"
+                parsed = (
+                    payload if isinstance(payload, dict) else {"state": "unknown", "reason": "invalid recorded payload"}
+                )
+            else:
+                binary = self._find_binary(options)
+                if not binary:
+                    raise AntigravityConfigurationError(f"{self.provider_name} CLI not found")
+                result = subprocess.run(
+                    [binary, *self.status_cmd],
+                    text=True,
+                    capture_output=True,
+                    timeout=float(options.get("timeout", 10)),
+                    env=os.environ.copy(),
+                    check=False,
+                )
+                method = "cli-status"
+                parsed = self._parse_status(result.stdout, result.stderr, result.returncode)
+            obs = base_observation(
+                options,
+                {
+                    "type": "seat_state",
+                    "unit": None,
+                    "window": None,
+                    "facts": {
+                        "state": parsed.get("state", "unknown"),
+                        "reset_at": parsed.get("reset_at"),
+                        "reason": redact_text(str(parsed.get("reason", self.no_quota_reason)))[:300],
+                    },
+                },
+                "probe",
+                self.name,
+            )
+            return ProbeResult([obs], "ok", None, method, elapsed_ms(started))
+        except AntigravityConfigurationError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "misconfigured", str(exc))],
+                "error",
+                "misconfigured",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except subprocess.TimeoutExpired as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "aborted_or_timeout", str(exc))],
+                "error",
+                "aborted_or_timeout",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
+                "error",
+                "provider_error",
+                redact_text(str(exc)),
+                elapsed_ms(started),
+            )
+
+
+class CursorUsageProbe(CliStatusProbe):
+    name = "cursor-usage-probe"
+    binary_names = ("cursor-agent", "agent")
+    status_cmd = ["status", "--format", "json"]
+    provider_name = "Cursor"
+    harness_name = "cursor-agent"
+    no_quota_reason = "Cursor CLI exposes auth status but no machine-readable quota/reset endpoint"
+
+    def _parse_status(self, stdout: str, stderr: str, returncode: int) -> dict:
+        if returncode != 0:
+            return super()._parse_status(stdout, stderr, returncode)
+        try:
+            payload = json.loads(stdout)
+        except Exception:
+            return super()._parse_status(stdout, stderr, returncode)
+        if payload.get("isAuthenticated") is True:
+            return {"state": "unknown", "reason": self.no_quota_reason}
+        return {"state": "expired", "reason": "Cursor CLI is not authenticated"}
+
+
+class QoderUsageProbe(CliStatusProbe):
+    name = "qoder-usage-probe"
+    binary_names = ("qodercli",)
+    status_cmd = ["status"]
+    provider_name = "Qoder"
+    harness_name = "qodercli"
+    no_quota_reason = "Qoder CLI exposes account status but no machine-readable quota/reset endpoint"
+
+
+class CommandCodeUsageProbe(CliStatusProbe):
+    name = "command-code-usage-probe"
+    binary_names = ("cmdc", "command-code")
+    status_cmd = ["status"]
+    provider_name = "Command Code"
+    harness_name = "command-code"
+    no_quota_reason = "Command Code CLI exposes auth status but no machine-readable quota/reset endpoint"
+
+
+class KimiUsageProbe(CliStatusProbe):
+    name = "kimi-usage-probe"
+    binary_names = ("kimi", "kimi-code")
+    status_cmd = ["--version"]
+    provider_name = "Kimi"
+    harness_name = "kimi-cli"
+    no_quota_reason = "Kimi CLI exposes no machine-readable quota/reset endpoint"
+
+
+class GrokUsageProbe(CliStatusProbe):
+    name = "grok-usage-probe"
+    binary_names = ("grok",)
+    status_cmd = ["--version"]
+    provider_name = "Grok"
+    harness_name = "grok-cli"
+    no_quota_reason = "Grok Build CLI exposes no machine-readable quota/reset endpoint"
+
+
+class ClineUsageProbe(CliStatusProbe):
+    name = "cline-usage-probe"
+    binary_names = ("cline",)
+    status_cmd = ["--version"]
+    provider_name = "Cline"
+    harness_name = "cline-cli"
+    no_quota_reason = "Cline CLI exposes no machine-readable quota/reset endpoint"
+
+
+class OpenCodeUsageProbe(CliStatusProbe):
+    name = "opencode-usage-probe"
+    binary_names = ("opencode",)
+    status_cmd = ["--version"]
+    provider_name = "OpenCode"
+    harness_name = "opencode"
+    no_quota_reason = "OpenCode CLI exposes local stats but no subscription quota/reset endpoint"
+
+
 class AntigravityConfigurationError(ValueError):
     pass
 
@@ -1347,9 +1536,16 @@ PROBES = {
     "fixture": FixtureProbe,
     "antigravity-usage-probe": AntigravityUsageProbe,
     "claude-code-usage-probe": ClaudeCodeUsageProbe,
+    "cline-usage-probe": ClineUsageProbe,
     "codex-appserver-probe": CodexAppServerProbe,
+    "command-code-usage-probe": CommandCodeUsageProbe,
     "copilot-internal-user-probe": CopilotInternalUserProbe,
+    "cursor-usage-probe": CursorUsageProbe,
+    "grok-usage-probe": GrokUsageProbe,
+    "kimi-usage-probe": KimiUsageProbe,
     "muse-usage-probe": MuseUsageProbe,
+    "opencode-usage-probe": OpenCodeUsageProbe,
+    "qoder-usage-probe": QoderUsageProbe,
 }
 
 

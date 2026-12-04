@@ -42,49 +42,84 @@
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "kimi-cli"
+      "harness": "kimi-cli",
+      "probes": [
+        {
+          "name": "kimi-usage-probe"
+        }
+      ]
     },
     {
       "provider": "opencode",
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "opencode"
+      "harness": "opencode",
+      "probes": [
+        {
+          "name": "opencode-usage-probe"
+        }
+      ]
     },
     {
       "provider": "command-code",
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "command-code"
+      "harness": "command-code",
+      "probes": [
+        {
+          "name": "command-code-usage-probe"
+        }
+      ]
     },
     {
       "provider": "cline",
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "cline-cli"
+      "harness": "cline-cli",
+      "probes": [
+        {
+          "name": "cline-usage-probe"
+        }
+      ]
     },
     {
       "provider": "grok",
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "grok-build-cli"
+      "harness": "grok-build-cli",
+      "probes": [
+        {
+          "name": "grok-usage-probe"
+        }
+      ]
     },
     {
       "provider": "cursor",
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "cursor-agent"
+      "harness": "cursor-agent",
+      "probes": [
+        {
+          "name": "cursor-usage-probe"
+        }
+      ]
     },
     {
       "provider": "qoder",
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "qoder-cli"
+      "harness": "qoder-cli",
+      "probes": [
+        {
+          "name": "qoder-usage-probe"
+        }
+      ]
     }
   ]
 }
