@@ -72,6 +72,22 @@ reset-credit details are excluded from the request. See
 [`docs/codex-provider.md`](codex-provider.md) and validate with
 `python scripts/validate_codex.py`.
 
+### `copilot-internal-user-probe`
+
+GitHub Copilot subscription probe. It reads an existing harness-local GitHub
+token from `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`
+and calls the non-generative `copilot_internal/user` endpoint. Finite `chat`,
+`completions`, and `premium_interactions` snapshots become percent-unit
+`quota_usage` observations with a monthly `P1M` window and the endpoint's reset
+timestamp. Unlimited snapshots become one explicit `seat_state: available`
+observation instead of a fabricated 100% finite window; snapshots without a
+quota are skipped, and a response with no usable snapshots yields explicit
+`unknown`. Missing tokens, rejected tokens, HTTP 429, timeouts, malformed
+responses, and non-loopback URL overrides map to the shared taxonomy. The token
+is used only in the request authorization header and is never logged or
+persisted. See [`docs/copilot-provider.md`](copilot-provider.md) and validate
+with `python scripts/validate_copilot.py`.
+
 ### `muse-usage-probe`
 
 Muse Code provider probe. It runs Muse CLI 1.4.13+ `muse usage --json`, a

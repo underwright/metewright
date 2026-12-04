@@ -72,6 +72,7 @@ def main():
             "fixture",
             "claude-code-usage-probe",
             "codex-appserver-probe",
+            "copilot-internal-user-probe",
             "muse-usage-probe",
         }
         failures += not report("positive: probe registry reports discovery metadata", probes_ok, probes.stderr)

@@ -158,7 +158,8 @@ python scripts/validate_service_scaffold.py
 
 Collectors run beside each harness and emit sanitized observations. The initial
 probe framework, fixture probe, Claude Code usage probe, Codex app-server
-probe, Muse usage probe, manual attestation, and security rules are described in
+probe, GitHub Copilot probe, Muse usage probe, manual attestation, and security
+rules are described in
 [`docs/collector-framework.md`](docs/collector-framework.md). Validate them with:
 
 ```bash
@@ -172,6 +173,15 @@ with:
 
 ```bash
 python scripts/validate_codex.py
+```
+
+GitHub Copilot subscription quota is read through the existing local GitHub
+token and the non-generative `copilot_internal/user` endpoint without persisting
+the token. See [`docs/copilot-provider.md`](docs/copilot-provider.md) and
+validate with:
+
+```bash
+python scripts/validate_copilot.py
 ```
 
 Muse Code subscription allowance is supported through a version-gated, non-generative
@@ -347,6 +357,7 @@ python scripts/validate_service_scaffold.py
 python scripts/validate_collection_research.py
 python scripts/validate_collector.py
 python scripts/validate_codex.py
+python scripts/validate_copilot.py
 python scripts/validate_muse.py
 python scripts/validate_security.py
 python scripts/validate_api.py

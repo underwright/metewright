@@ -123,6 +123,9 @@ def add_probe_arguments(parser):
     parser.add_argument("--codex-bin")
     parser.add_argument("--codex-home")
     parser.add_argument("--codex-recorded-response")
+    parser.add_argument("--copilot-token-env")
+    parser.add_argument("--copilot-user-url", help=argparse.SUPPRESS)
+    parser.add_argument("--copilot-recorded-response")
     parser.add_argument("--muse-bin")
     parser.add_argument("--muse-recorded-response")
 
@@ -151,6 +154,9 @@ def probe_options(args) -> dict:
         "codex_bin": getattr(args, "codex_bin", None),
         "codex_home": getattr(args, "codex_home", None),
         "codex_recorded_response": getattr(args, "codex_recorded_response", None),
+        "copilot_token_env": getattr(args, "copilot_token_env", None),
+        "copilot_user_url": getattr(args, "copilot_user_url", None),
+        "copilot_recorded_response": getattr(args, "copilot_recorded_response", None),
         "muse_bin": getattr(args, "muse_bin", None),
         "muse_recorded_response": getattr(args, "muse_recorded_response", None),
     }
