@@ -1,6 +1,10 @@
 import hashlib
 import json
+import os
+import re
+import shutil
 import socket
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -70,7 +74,7 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
         },
         "provenance": {"kind": provenance_kind, "source": source},
         "observed_at": observed_at,
-        "stale_after": iso_after(int(options.get("stale_seconds", 900))),
+        "stale_after": options.get("stale_after") or iso_after(int(options.get("stale_seconds", 900))),
         "signal": signal,
     }
 
@@ -241,6 +245,236 @@ class ClaudeCodeUsageProbe(Probe):
         return observations
 
 
+MUSE_MINIMUM_USAGE_VERSION = (1, 4, 13)
+
+
+def parse_semver(value: str) -> tuple[int, int, int] | None:
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", value)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
+def iso_from_epoch_ms(value) -> str | None:
+    if not isinstance(value, (int, float)) or value < 0:
+        return None
+    return datetime.fromtimestamp(value / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def find_muse_binary(options: dict) -> str | None:
+    explicit = options.get("muse_bin")
+    if explicit:
+        path = Path(explicit).expanduser()
+        return str(path) if path.is_file() and os.access(path, os.X_OK) else None
+    found = shutil.which("muse")
+    if found:
+        return found
+    for candidate in [Path("~/.local/bin/muse").expanduser(), Path("/usr/local/bin/muse")]:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def muse_environment() -> dict:
+    env = os.environ.copy()
+    env.update({"MUSE_NO_AUTO_UPDATE": "1", "MUSE_LOGIN": "0", "MUSE_LAUNCHER_INSTALL": "0"})
+    return env
+
+
+def muse_usage_supported(binary: str, timeout: float) -> tuple[bool, str]:
+    binary_path = Path(binary)
+    version_paths = [binary_path.parent / ".muse-version", binary_path.resolve().parent / ".muse-version"]
+    for version_path in dict.fromkeys(version_paths):
+        if not version_path.is_file():
+            continue
+        try:
+            version = parse_semver(version_path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            version = None
+        if version is not None:
+            if version >= MUSE_MINIMUM_USAGE_VERSION:
+                return True, f"muse {'.'.join(str(part) for part in version)} supports usage --json"
+            return False, f"muse {'.'.join(str(part) for part in version)} predates safe usage --json support"
+    try:
+        result = subprocess.run(
+            [binary, "--help"],
+            text=True,
+            capture_output=True,
+            timeout=min(float(timeout), 2.0),
+            env=muse_environment(),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"cannot inspect muse help safely: {exc}"
+    help_text = f"{result.stdout}\n{result.stderr}"
+    if result.returncode == 0 and re.search(r"(?m)^\s+usage(?:\s|$)", help_text):
+        return True, "muse help lists usage"
+    return False, "muse help does not advertise usage; refusing to risk treating it as a prompt"
+
+
+class MuseUsageProbe(Probe):
+    name = "muse-usage-probe"
+    version = "0.1.0"
+
+    def discover(self, options: dict) -> dict:
+        if options.get("muse_recorded_response"):
+            available = Path(options["muse_recorded_response"]).is_file()
+            return {"available": available, "detail": "recorded response fixture"}
+        binary = find_muse_binary(options)
+        if not binary:
+            return {"available": False, "detail": "muse CLI not found"}
+        supported, detail = muse_usage_supported(binary, float(options.get("timeout", 10)))
+        return {"available": supported, "detail": detail}
+
+    def collect(self, options: dict) -> ProbeResult:
+        started = time.monotonic()
+        try:
+            if options.get("muse_recorded_response"):
+                payload = json.loads(Path(options["muse_recorded_response"]).read_text(encoding="utf-8"))
+                method = "recorded-response"
+            else:
+                payload = self._fetch_live(options)
+                method = "muse-usage-json"
+            observations = self._map_payload(payload, options)
+            return ProbeResult(observations, "ok", None, method, elapsed_ms(started))
+        except MuseConfigurationError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "misconfigured", str(exc))],
+                "error",
+                "misconfigured",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except MuseAuthError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "auth_expired", str(exc))],
+                "error",
+                "auth_expired",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except subprocess.TimeoutExpired as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "aborted_or_timeout", str(exc))],
+                "error",
+                "aborted_or_timeout",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "provider_error", str(exc))],
+                "error",
+                "provider_error",
+                str(exc),
+                elapsed_ms(started),
+            )
+
+    def _fetch_live(self, options: dict) -> dict:
+        binary = find_muse_binary(options)
+        if not binary:
+            raise MuseConfigurationError("Muse CLI not found; install Muse Code 1.4.13 or newer")
+        supported, detail = muse_usage_supported(binary, float(options.get("timeout", 10)))
+        if not supported:
+            raise MuseConfigurationError(detail)
+        result = subprocess.run(
+            [binary, "usage", "--json"],
+            text=True,
+            capture_output=True,
+            timeout=float(options.get("timeout", 10)),
+            env=muse_environment(),
+            check=False,
+        )
+        combined = f"{result.stdout}\n{result.stderr}".strip()
+        if result.returncode != 0:
+            if re.search(r"not logged in|login required|unauthorized|authentication", combined, re.IGNORECASE):
+                raise MuseAuthError("Muse CLI is not logged in")
+            raise ValueError(f"muse usage --json failed with exit {result.returncode}")
+        try:
+            return json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            raise ValueError("muse usage returned invalid JSON") from exc
+
+    def _map_payload(self, payload: dict, options: dict) -> list[dict]:
+        if not isinstance(payload, dict) or payload.get("schemaVersion") != 1:
+            raise ValueError("unsupported muse usage schemaVersion")
+        allowance = payload.get("allowance")
+        batch_options = dict(options)
+        if isinstance(allowance, dict):
+            as_of_ms = allowance.get("asOfMs")
+            as_of = iso_from_epoch_ms(as_of_ms)
+            if as_of:
+                batch_options["observed_at"] = as_of
+                batch_options["stale_after"] = iso_from_epoch_ms(
+                    as_of_ms + int(options.get("stale_seconds", 900)) * 1000
+                )
+        if allowance is None:
+            reason = payload.get("reason") or "unknown"
+            detail = f"Muse allowance unavailable: {reason}"
+            if reason in {"api_key", "no_allowance", "no_subscription"}:
+                return [
+                    base_observation(
+                        batch_options,
+                        {
+                            "type": "seat_state",
+                            "unit": None,
+                            "window": None,
+                            "facts": {"state": "unknown", "reset_at": None, "reason": detail[:300]},
+                        },
+                        "probe",
+                        self.name,
+                    )
+                ]
+            raise ValueError(detail)
+        if not isinstance(allowance, dict):
+            raise ValueError("muse usage allowance is not an object")
+        tier = allowance.get("tier") if isinstance(allowance.get("tier"), str) else None
+        source = allowance.get("source") if isinstance(allowance.get("source"), str) else None
+        windows = []
+        for field, limit_kind, duration in [("window", "five_hour", "PT5H"), ("weekly", "weekly", "P7D")]:
+            item = allowance.get(field)
+            if not isinstance(item, dict):
+                continue
+            percent = item.get("usedPercent")
+            if not isinstance(percent, (int, float)):
+                continue
+            windows.append((field, limit_kind, duration, float(percent), iso_from_epoch_ms(item.get("resetsAtMs"))))
+        if not windows:
+            raise ValueError("muse usage response did not contain recognized quota windows")
+        observations = []
+        for field, limit_kind, duration, percent, reset_at in windows:
+            facts = {
+                "used": percent,
+                "limit": 100.0,
+                "reset_at": reset_at,
+                "limit_kind": limit_kind,
+                "subscription_tier": tier,
+                "source": source,
+            }
+            observations.append(
+                base_observation(
+                    batch_options,
+                    {
+                        "type": "quota_usage",
+                        "unit": "percent",
+                        "window": {"kind": "rolling" if field == "window" else "weekly", "duration": duration},
+                        "facts": facts,
+                    },
+                    "probe",
+                    self.name,
+                )
+            )
+        return observations
+
+
+class MuseConfigurationError(ValueError):
+    pass
+
+
+class MuseAuthError(ValueError):
+    pass
+
+
 class AuthError(ValueError):
     pass
 
@@ -256,7 +490,11 @@ def elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-PROBES = {"fixture": FixtureProbe, "claude-code-usage-probe": ClaudeCodeUsageProbe}
+PROBES = {
+    "fixture": FixtureProbe,
+    "claude-code-usage-probe": ClaudeCodeUsageProbe,
+    "muse-usage-probe": MuseUsageProbe,
+}
 
 
 def health_observation(options: dict, probe: Probe, result: ProbeResult) -> dict:

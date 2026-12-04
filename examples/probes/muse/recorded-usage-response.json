@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "allowance": {
+    "tier": "Muse Code Everyday Usage",
+    "window": {
+      "usedPercent": 9,
+      "resetsAtMs": 1793961242000
+    },
+    "weekly": {
+      "usedPercent": 3,
+      "resetsAtMs": 1794182400000
+    },
+    "asOfMs": 1793948472512,
+    "source": "mint"
+  },
+  "reason": null,
+  "hint": null
+}
