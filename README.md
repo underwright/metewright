@@ -164,6 +164,7 @@ rules are described in
 
 ```bash
 python scripts/validate_collector.py
+python scripts/validate_antigravity.py
 python scripts/validate_monitor.py
 python scripts/validate_monitor.py
 ```
@@ -184,6 +185,13 @@ validate with:
 
 ```bash
 python scripts/validate_copilot.py
+```
+
+Antigravity (agy) subscription quota is read through the local `agy usage --json`
+command (non-generative) and mapped by quota bucket/window. Validate with:
+
+```bash
+python scripts/validate_antigravity.py
 ```
 
 Muse Code subscription allowance is supported through a version-gated, non-generative

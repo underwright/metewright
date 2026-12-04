@@ -104,6 +104,7 @@ def _validate_retention(config):
 
 KNOWN_PROBES = {
     "fixture",
+    "antigravity-usage-probe",
     "claude-code-usage-probe",
     "codex-appserver-probe",
     "copilot-internal-user-probe",
@@ -112,6 +113,7 @@ KNOWN_PROBES = {
 COMMON_PROBE_OPTION_KEYS = {"node", "harness", "stale_seconds", "timeout"}
 PROBE_OPTION_KEYS = {
     "fixture": {"fixture_file"},
+    "antigravity-usage-probe": {"agy_bin", "agy_recorded_response", "bin", "recorded_response"},
     "claude-code-usage-probe": {"claude_config_dir", "claude_recorded_response", "config_dir", "recorded_response"},
     "codex-appserver-probe": {"codex_bin", "codex_home", "codex_recorded_response", "bin", "home", "recorded_response"},
     "copilot-internal-user-probe": {
@@ -122,6 +124,7 @@ PROBE_OPTION_KEYS = {
     "muse-usage-probe": {"muse_bin", "muse_recorded_response", "bin", "recorded_response"},
 }
 PROBE_OPTION_ALIASES = {
+    "antigravity-usage-probe": {"bin": "agy_bin", "recorded_response": "agy_recorded_response"},
     "claude-code-usage-probe": {"config_dir": "claude_config_dir", "recorded_response": "claude_recorded_response"},
     "codex-appserver-probe": {
         "bin": "codex_bin",

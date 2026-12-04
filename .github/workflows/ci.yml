@@ -40,6 +40,9 @@ jobs:
       - name: Run collector validation harness
         run: python scripts/validate_collector.py
 
+      - name: Run Antigravity provider validation harness
+        run: python scripts/validate_antigravity.py
+
       - name: Run monitor workflow validation harness
         run: python scripts/validate_monitor.py
 

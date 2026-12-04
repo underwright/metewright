@@ -130,6 +130,8 @@ def add_probe_arguments(parser):
     parser.add_argument("--stale-seconds", type=int, default=900)
     parser.add_argument("--timeout", type=float, default=10)
     parser.add_argument("--fixture-file")
+    parser.add_argument("--agy-bin")
+    parser.add_argument("--agy-recorded-response")
     parser.add_argument("--claude-config-dir")
     parser.add_argument("--claude-recorded-response")
     parser.add_argument("--claude-usage-url", help=argparse.SUPPRESS)
@@ -161,6 +163,8 @@ def probe_options(args) -> dict:
         "stale_seconds": args.stale_seconds,
         "timeout": args.timeout,
         "fixture_file": getattr(args, "fixture_file", None),
+        "agy_bin": getattr(args, "agy_bin", None),
+        "agy_recorded_response": getattr(args, "agy_recorded_response", None),
         "claude_config_dir": getattr(args, "claude_config_dir", None),
         "claude_recorded_response": getattr(args, "claude_recorded_response", None),
         "claude_usage_url": getattr(args, "claude_usage_url", None),
