@@ -1,0 +1,85 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "codex",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "codex-cli",
+      "probes": [
+        {
+          "name": "codex-appserver-probe"
+        }
+      ]
+    },
+    {
+      "provider": "claude",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "claude-code",
+      "probes": [
+        {
+          "name": "claude-code-usage-probe"
+        }
+      ]
+    },
+    {
+      "provider": "antigravity",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "agy"
+    },
+    {
+      "provider": "kimi",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "kimi-cli"
+    },
+    {
+      "provider": "opencode",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "opencode"
+    },
+    {
+      "provider": "command-code",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "command-code"
+    },
+    {
+      "provider": "cline",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "cline-cli"
+    },
+    {
+      "provider": "grok",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "grok-build-cli"
+    },
+    {
+      "provider": "cursor",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "cursor-agent"
+    },
+    {
+      "provider": "qoder",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "qoder-cli"
+    }
+  ]
+}
