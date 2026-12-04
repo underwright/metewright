@@ -1,10 +1,12 @@
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -15,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from metewright.reset_times import extract_reset_at
+from metewright.security import redact_text
 
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 
@@ -79,7 +82,15 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
     }
 
 
-def failure_observation(options: dict, source: str, failure_class: str, detail: str) -> dict:
+def failure_observation(
+    options: dict,
+    source: str,
+    failure_class: str,
+    detail: str,
+    *,
+    reset_at: str | None = None,
+    extra_facts: dict | None = None,
+) -> dict:
     extracted_reset = extract_reset_at(detail)
     facts = {"class": failure_class, "reset_at": None, "redacted_excerpt": detail[:300]}
     if extracted_reset is not None:
@@ -88,6 +99,10 @@ def failure_observation(options: dict, source: str, failure_class: str, detail: 
             "confidence": extracted_reset["confidence"],
             "provenance": extracted_reset["provenance"],
         }
+    if reset_at is not None:
+        facts["reset_at"] = reset_at
+    if extra_facts:
+        facts.update(extra_facts)
     return base_observation(
         options,
         {
@@ -475,6 +490,379 @@ class MuseAuthError(ValueError):
     pass
 
 
+class CodexConfigurationError(ValueError):
+    pass
+
+
+class CodexAuthError(ValueError):
+    pass
+
+
+class CodexUnsupportedError(ValueError):
+    pass
+
+
+class _JsonRpcError(ValueError):
+    def __init__(self, error):
+        self.code = error.get("code") if isinstance(error, dict) else None
+        self.message = error.get("message") if isinstance(error, dict) else str(error)
+        super().__init__(self.message)
+
+
+class _JsonRpcSession:
+    """Minimal line-delimited JSON-RPC client for a stdio app-server child."""
+
+    def __init__(self, process: subprocess.Popen, timeout: float):
+        self.process = process
+        self.timeout = max(0.1, float(timeout))
+        self._messages: queue.Queue = queue.Queue()
+        self._reader = threading.Thread(target=self._read_messages, name="metewright-codex-app-server", daemon=True)
+        self._reader.start()
+
+    def _read_messages(self):
+        try:
+            for line in self.process.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    self._messages.put(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        finally:
+            self._messages.put(None)
+
+    def _write(self, message: dict):
+        self.process.stdin.write(json.dumps(message) + "\n")
+        self.process.stdin.flush()
+
+    def notify(self, method: str, params=None):
+        self._write({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def request(self, method: str, params, request_id: int):
+        self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        deadline = time.monotonic() + self.timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(method, self.timeout)
+            try:
+                message = self._messages.get(timeout=remaining)
+            except queue.Empty as exc:
+                raise subprocess.TimeoutExpired(method, self.timeout) from exc
+            if message is None:
+                raise ValueError(f"codex app-server exited before answering {method}")
+            if message.get("id") != request_id or ("result" not in message and "error" not in message):
+                continue
+            if "error" in message:
+                raise _JsonRpcError(message["error"])
+            return message.get("result")
+
+
+def iso_from_epoch_seconds(value) -> str | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+        return None
+    return datetime.fromtimestamp(value, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def codex_window_shape(minutes) -> tuple[str, str | None, str]:
+    if not isinstance(minutes, (int, float)) or isinstance(minutes, bool) or minutes <= 0:
+        return "unknown", None, "unknown"
+    minutes = int(minutes)
+    if minutes == 300:
+        return "rolling", "PT5H", "five_hour"
+    if minutes == 10080:
+        return "weekly", "P7D", "weekly"
+    if minutes % 1440 == 0:
+        return "rolling", f"P{minutes // 1440}D", f"window_{minutes}m"
+    if minutes % 60 == 0:
+        return "rolling", f"PT{minutes // 60}H", f"window_{minutes}m"
+    return "rolling", f"PT{minutes}M", f"window_{minutes}m"
+
+
+def find_codex_binary(options: dict) -> str | None:
+    explicit = options.get("codex_bin")
+    if explicit:
+        path = Path(explicit).expanduser()
+        return str(path) if path.is_file() and os.access(path, os.X_OK) else None
+    found = shutil.which("codex")
+    if found:
+        return found
+    for candidate in [Path("~/.local/bin/codex").expanduser(), Path("/usr/local/bin/codex")]:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def codex_environment(options: dict) -> dict:
+    env = os.environ.copy()
+    if options.get("codex_home"):
+        env["CODEX_HOME"] = str(Path(options["codex_home"]).expanduser())
+    env["CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"] = "1"
+    return env
+
+
+class CodexAppServerProbe(Probe):
+    name = "codex-appserver-probe"
+    version = "0.1.0"
+
+    def discover(self, options: dict) -> dict:
+        if options.get("codex_recorded_response"):
+            available = Path(options["codex_recorded_response"]).is_file()
+            return {"available": available, "detail": "recorded response fixture"}
+        binary = find_codex_binary(options)
+        if not binary:
+            return {"available": False, "detail": "codex CLI not found"}
+        try:
+            result = subprocess.run(
+                [binary, "app-server", "--help"],
+                text=True,
+                capture_output=True,
+                timeout=min(float(options.get("timeout", 10)), 3.0),
+                env=codex_environment(options),
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"available": False, "detail": f"cannot inspect codex app-server: {type(exc).__name__}"}
+        available = result.returncode == 0
+        detail = "codex app-server available" if available else "codex app-server unavailable; upgrade Codex CLI"
+        return {"available": available, "detail": detail}
+
+    def collect(self, options: dict) -> ProbeResult:
+        started = time.monotonic()
+        try:
+            if options.get("codex_recorded_response"):
+                payload = self._load_recorded(options)
+                method = "recorded-response"
+            else:
+                payload = self._read_live(options)
+                method = "app-server-json-rpc"
+            observations = self._map_payload(payload, options)
+            return ProbeResult(observations, "ok", None, method, elapsed_ms(started))
+        except CodexConfigurationError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "misconfigured", str(exc))],
+                "error",
+                "misconfigured",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except CodexAuthError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "auth_expired", str(exc))],
+                "error",
+                "auth_expired",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except CodexUnsupportedError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "misconfigured", str(exc))],
+                "error",
+                "misconfigured",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except subprocess.TimeoutExpired as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "aborted_or_timeout", str(exc))],
+                "error",
+                "aborted_or_timeout",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
+                "error",
+                "provider_error",
+                redact_text(str(exc)),
+                elapsed_ms(started),
+            )
+
+    def _load_recorded(self, options: dict) -> dict:
+        try:
+            payload = json.loads(Path(options["codex_recorded_response"]).read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise CodexConfigurationError(f"cannot load codex recorded response: {exc}") from exc
+        if isinstance(payload, dict) and "jsonrpc" in payload and "result" in payload:
+            return payload["result"]
+        return payload
+
+    def _read_live(self, options: dict) -> dict:
+        binary = find_codex_binary(options)
+        if not binary:
+            raise CodexConfigurationError("Codex CLI not found; install Codex CLI with app-server support")
+        timeout = float(options.get("timeout", 10))
+        process = subprocess.Popen(
+            [binary, "app-server", "--listen", "stdio://"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            env=codex_environment(options),
+        )
+        try:
+            session = _JsonRpcSession(process, timeout)
+            session.request(
+                "initialize",
+                {
+                    "clientInfo": {"name": "metewright", "version": self.version},
+                    "capabilities": {"experimentalApi": False},
+                },
+                1,
+            )
+            session.notify("initialized", {})
+            return session.request(
+                "account/rateLimits/read",
+                {"excludeResetCreditDetails": True},
+                2,
+            )
+        except _JsonRpcError as exc:
+            raise self._classify_rpc_error(exc) from exc
+        finally:
+            self._stop(process)
+
+    @staticmethod
+    def _stop(process: subprocess.Popen):
+        if process.poll() is not None:
+            return
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+
+    @staticmethod
+    def _classify_rpc_error(exc: _JsonRpcError) -> Exception:
+        message = redact_text(str(exc.message or "")).strip()
+        lowered = message.lower()
+        if exc.code == -32601 or "method not found" in lowered:
+            return CodexUnsupportedError("codex app-server does not support account/rateLimits/read; upgrade Codex CLI")
+        if re.search(r"login|log in|logged|auth|unauthorized|not signed in|expired|401", lowered):
+            return CodexAuthError("Codex CLI is not logged in or its session is expired")
+        return ValueError(f"codex app-server rate-limit read failed: {message[:200]}")
+
+    def _map_payload(self, payload: dict, options: dict) -> list[dict]:
+        if not isinstance(payload, dict):
+            raise ValueError("codex rate-limit response is not an object")
+        snapshots = self._snapshots(payload)
+        blocked = self._blocked_failure(payload, snapshots, options)
+        if blocked is not None:
+            return [blocked]
+        observations = []
+        multi_bucket = len(snapshots) > 1
+        for limit_id, snapshot in snapshots:
+            for slot in ("primary", "secondary"):
+                window = snapshot.get(slot)
+                if not isinstance(window, dict):
+                    continue
+                used = window.get("usedPercent")
+                if not isinstance(used, (int, float)) or isinstance(used, bool):
+                    continue
+                minutes = window.get("windowDurationMins")
+                kind, duration, base_kind = codex_window_shape(minutes)
+                limit_kind = f"{limit_id}:{base_kind}" if multi_bucket else base_kind
+                facts = {
+                    "used": float(used),
+                    "limit": 100.0,
+                    "reset_at": iso_from_epoch_seconds(window.get("resetsAt")),
+                    "limit_kind": limit_kind,
+                    "window_duration_mins": int(minutes)
+                    if isinstance(minutes, (int, float)) and not isinstance(minutes, bool)
+                    else None,
+                    "limit_id": limit_id,
+                    "plan_type": snapshot.get("planType"),
+                    "limit_name": snapshot.get("limitName"),
+                    "normal_model_slug": snapshot.get("normalModelSlug"),
+                }
+                observations.append(
+                    base_observation(
+                        options,
+                        {
+                            "type": "quota_usage",
+                            "unit": "percent",
+                            "window": {"kind": kind, "duration": duration},
+                            "facts": facts,
+                        },
+                        "probe",
+                        self.name,
+                    )
+                )
+        if observations:
+            return observations
+        return [
+            base_observation(
+                options,
+                {
+                    "type": "seat_state",
+                    "unit": None,
+                    "window": None,
+                    "facts": {
+                        "state": "unknown",
+                        "reset_at": None,
+                        "reason": "codex app-server returned no rate-limit windows",
+                    },
+                },
+                "probe",
+                self.name,
+            )
+        ]
+
+    @staticmethod
+    def _snapshots(payload: dict) -> list[tuple[str, dict]]:
+        snapshots = []
+        by_id = payload.get("rateLimitsByLimitId")
+        if isinstance(by_id, dict) and by_id:
+            for limit_id, snapshot in sorted(by_id.items()):
+                if isinstance(snapshot, dict):
+                    snapshots.append((str(snapshot.get("limitId") or limit_id), snapshot))
+            if snapshots:
+                return snapshots
+        snapshot = payload.get("rateLimits")
+        if not isinstance(snapshot, dict):
+            raise ValueError("codex rate-limit response did not contain rateLimits")
+        return [(str(snapshot.get("limitId") or "codex"), snapshot)]
+
+    def _blocked_failure(self, payload: dict, snapshots: list[tuple[str, dict]], options: dict) -> dict | None:
+        reasons = []
+        if payload.get("ordinaryUsageAllowed") is False:
+            reasons.append("ordinary usage is not allowed")
+        for limit_id, snapshot in snapshots:
+            reached = snapshot.get("rateLimitReachedType")
+            if isinstance(reached, str) and reached:
+                reasons.append(f"{limit_id}: {reached}")
+            if snapshot.get("spendControlReached") is True:
+                reasons.append(f"{limit_id}: spend control reached")
+        if not reasons:
+            return None
+        lowered = " ".join(reasons).lower()
+        if "credits_depleted" in lowered or "spend control" in lowered:
+            failure_class = "billing_or_credits"
+        else:
+            failure_class = "quota_exhausted"
+        reset_at = None
+        for _limit_id, snapshot in snapshots:
+            for slot in ("primary", "secondary"):
+                window = snapshot.get(slot)
+                if isinstance(window, dict):
+                    reset_at = reset_at or iso_from_epoch_seconds(window.get("resetsAt"))
+        detail = "codex app-server reports unusable capacity: " + "; ".join(reasons)
+        return failure_observation(
+            options,
+            self.name,
+            failure_class,
+            redact_text(detail),
+            reset_at=reset_at,
+            extra_facts={"reasons": reasons},
+        )
+
+
 class AuthError(ValueError):
     pass
 
@@ -493,6 +881,7 @@ def elapsed_ms(started: float) -> int:
 PROBES = {
     "fixture": FixtureProbe,
     "claude-code-usage-probe": ClaudeCodeUsageProbe,
+    "codex-appserver-probe": CodexAppServerProbe,
     "muse-usage-probe": MuseUsageProbe,
 }
 

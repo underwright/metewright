@@ -40,6 +40,9 @@ jobs:
       - name: Run collector validation harness
         run: python scripts/validate_collector.py
 
+      - name: Run Codex provider validation harness
+        run: python scripts/validate_codex.py
+
       - name: Run Muse provider validation harness
         run: python scripts/validate_muse.py
 

@@ -71,6 +71,7 @@ def main():
         probes_ok = probes.returncode == 0 and {item["name"] for item in json.loads(probes.stdout)} == {
             "fixture",
             "claude-code-usage-probe",
+            "codex-appserver-probe",
             "muse-usage-probe",
         }
         failures += not report("positive: probe registry reports discovery metadata", probes_ok, probes.stderr)
