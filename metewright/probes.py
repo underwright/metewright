@@ -74,7 +74,7 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
         },
         "provenance": {"kind": provenance_kind, "source": source},
         "observed_at": observed_at,
-        "stale_after": iso_after(int(options.get("stale_seconds", 900))),
+        "stale_after": options.get("stale_after") or iso_after(int(options.get("stale_seconds", 900))),
         "signal": signal,
     }
 
@@ -398,9 +398,13 @@ class MuseUsageProbe(Probe):
         allowance = payload.get("allowance")
         batch_options = dict(options)
         if isinstance(allowance, dict):
-            as_of = iso_from_epoch_ms(allowance.get("asOfMs"))
+            as_of_ms = allowance.get("asOfMs")
+            as_of = iso_from_epoch_ms(as_of_ms)
             if as_of:
                 batch_options["observed_at"] = as_of
+                batch_options["stale_after"] = iso_from_epoch_ms(
+                    as_of_ms + int(options.get("stale_seconds", 900)) * 1000
+                )
         if allowance is None:
             reason = payload.get("reason") or "unknown"
             detail = payload.get("hint") or f"Muse allowance unavailable: {reason}"

@@ -83,6 +83,7 @@ def main():
             and all(item["signal"]["facts"]["subscription_tier"] == "Muse Code Everyday Usage" for item in quota)
             and all(item["signal"]["facts"]["reset_at"] for item in quota)
             and all(item["observed_at"] == "2026-11-06T07:01:12.512Z" for item in quota)
+            and all(item["stale_after"] == "2026-11-06T07:16:12.512Z" for item in quota)
             and all(item["provenance"] == {"kind": "probe", "source": "muse-usage-probe"} for item in quota)
         )
         failures += not report(

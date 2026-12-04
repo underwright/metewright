@@ -77,7 +77,9 @@ The checked-in probe maps:
 - `weekly` to `quota_usage` with unit `percent`, weekly `P7D`, `limit_kind=weekly`;
 - `usedPercent` to `used` on the normalized 0–100 scale with `limit=100`;
 - `resetsAtMs` to ISO-8601 `reset_at`, or explicit null when absent;
-- `tier`, `source`, and `asOfMs` to sanitized fact/observation-time metadata.
+- `tier`, `source`, and `asOfMs` to sanitized fact/observation-time metadata;
+  `asOfMs` also anchors the emitter-assigned freshness deadline so a cached older
+  reading cannot pose as fresh.
 
 `allowance: null` with `reason` such as `api_key` or `no_allowance` is **not**
 treated as exhausted or expired: pay-as-you-go keys may have capacity, but not
