@@ -93,6 +93,55 @@ The answer should be fresh while the attestation is within its staleness window 
 `manual` provenance. For a real seat, prefer the replayable/live probe loop in
 [`docs/mvp-validation-runbook.md`](mvp-validation-runbook.md).
 
+## Monitor subscription quotas
+
+Configure one or more seats with probe definitions in `~/.metewright/config.json`:
+
+```json
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "claude",
+      "account": "work",
+      "seat": "primary",
+      "node": "my-machine",
+      "harness": "claude-code",
+      "probes": [{"name": "claude-code-usage-probe"}]
+    },
+    {
+      "provider": "codex",
+      "account": "work",
+      "seat": "primary",
+      "node": "my-machine",
+      "harness": "codex-cli",
+      "probes": [{"name": "codex-appserver-probe"}]
+    },
+    {
+      "provider": "github-copilot",
+      "account": "work",
+      "seat": "primary",
+      "node": "my-machine",
+      "harness": "copilot-cli",
+      "probes": [{"name": "copilot-internal-user-probe"}]
+    }
+  ]
+}
+```
+
+Then collect and view status:
+
+```bash
+metewright monitor --config ~/.metewright/config.json --db ~/.metewright/metewright.db
+# continuous polling:
+metewright monitor --config ~/.metewright/config.json --db ~/.metewright/metewright.db --iterations 0 --interval-seconds 300
+```
+
+Use `metewright collect --from-config ...` when you only want collection, or
+`metewright status` / `metewright serve` to inspect the derived availability,
+reset times, and exhaustion prediction. Probe options are allowlisted and
+secret-like keys fail fast.
+
 ## Security boundary
 
 Loopback is the default. Do not bind the service beyond loopback merely because agents run on multiple

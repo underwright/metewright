@@ -6,7 +6,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from metewright.api import availability_response, resolve_identity_key
-from metewright.config import load_config
+from metewright.config import load_config, normalize_probe_config
 from metewright.derive import utc_now
 from metewright.ingest import ingest_validated
 from metewright.mcp import serve_mcp
@@ -90,9 +90,22 @@ def build_parser():
     collect_parser = subparsers.add_parser("collect", help="run a probe and ingest sanitized observations")
     add_common_arguments(collect_parser)
     add_probe_arguments(collect_parser)
-    collect_parser.add_argument("--probe", choices=sorted(PROBES), required=True)
+    collect_parser.add_argument("--probe", choices=sorted(PROBES))
+    collect_parser.add_argument(
+        "--from-config", action="store_true", help="collect all probes configured in config seats"
+    )
     collect_parser.add_argument("--iterations", type=int, default=1)
     collect_parser.add_argument("--interval-seconds", type=float, default=0)
+
+    monitor_parser = subparsers.add_parser(
+        "monitor", help="collect configured subscription probes and print fleet status"
+    )
+    add_common_arguments(monitor_parser)
+    monitor_parser.add_argument("--iterations", type=int, default=1)
+    monitor_parser.add_argument("--interval-seconds", type=float, default=300)
+    monitor_parser.add_argument(
+        "--collect-only", action="store_true", help="print collection results instead of status"
+    )
 
     attest_parser = subparsers.add_parser("attest", help="record a manual operator seat-state attestation")
     add_common_arguments(attest_parser)
@@ -162,10 +175,29 @@ def probe_options(args) -> dict:
     }
 
 
-def run_collection(store, args) -> dict:
-    probe_class = PROBES[args.probe]
+def configured_collections(config: dict) -> list[dict]:
+    tasks = []
+    for seat in config.get("seats", []):
+        for probe in seat.get("probes", []):
+            options = {
+                "provider": seat["provider"],
+                "account": seat.get("account"),
+                "seat": seat["seat"],
+                "node": seat.get("node"),
+                "harness": seat.get("harness"),
+                "stale_seconds": probe.get("stale_seconds", 900),
+                "timeout": probe.get("timeout", 10),
+            }
+            options.update(normalize_probe_config(probe))
+            options.setdefault("node", seat.get("node"))
+            options.setdefault("harness", seat.get("harness"))
+            tasks.append({"probe": probe["name"], "options": options, "seat": seat})
+    return tasks
+
+
+def run_collection_task(store, probe_name: str, options: dict) -> dict:
+    probe_class = PROBES[probe_name]
     probe = probe_class()
-    options = probe_options(args)
     discovery = probe.discover(options)
     if not discovery["available"]:
         result = ProbeResult(
@@ -195,6 +227,9 @@ def run_collection(store, args) -> dict:
     return {
         "probe": probe.name,
         "probe_version": probe.version,
+        "provider": options.get("provider"),
+        "account": options.get("account"),
+        "seat": options.get("seat"),
         "discovery": safe_discovery,
         "status": result.status,
         "error_class": result.error_class,
@@ -202,6 +237,10 @@ def run_collection(store, args) -> dict:
         "observations_seen": len(result.observations),
         "ingest_outcomes": outcomes,
     }
+
+
+def run_collection(store, args) -> dict:
+    return run_collection_task(store, args.probe, probe_options(args))
 
 
 def write_starter_config(path, force=False):
@@ -287,7 +326,26 @@ def run(argv=None) -> int:
             )
             return 0
         if args.command == "collect":
-            iterations = max(1, args.iterations)
+            iterations = args.iterations if args.iterations > 0 else 10**9
+            if args.from_config:
+                tasks = configured_collections(config)
+                if not tasks:
+                    print("FAIL collect: no configured probes found in config", file=sys.stderr)
+                    return 2
+                summaries = []
+                for index in range(iterations):
+                    cycle = [run_collection_task(store, task["probe"], task["options"]) for task in tasks]
+                    summaries.append(cycle)
+                    if index + 1 < iterations and args.interval_seconds > 0:
+                        time.sleep(args.interval_seconds)
+                flat = [item for cycle in summaries for item in cycle]
+                print_json(cycle if len(summaries) == 1 else summaries)
+                ingest_ok = all(outcome["accepted"] for item in flat for outcome in item["ingest_outcomes"])
+                probes_ok = all(item["status"] == "ok" for item in flat)
+                return 0 if ingest_ok and probes_ok else 2
+            if not args.probe:
+                print("FAIL collect: --probe is required unless --from-config is set", file=sys.stderr)
+                return 2
             summaries = []
             for index in range(iterations):
                 summaries.append(run_collection(store, args))
@@ -296,6 +354,24 @@ def run(argv=None) -> int:
             print_json(summaries[0] if len(summaries) == 1 else summaries)
             ingest_ok = all(outcome["accepted"] for item in summaries for outcome in item["ingest_outcomes"])
             probes_ok = all(item["status"] == "ok" for item in summaries)
+            return 0 if ingest_ok and probes_ok else 2
+        if args.command == "monitor":
+            tasks = configured_collections(config)
+            if not tasks:
+                print("FAIL monitor: no configured probes found in config", file=sys.stderr)
+                return 2
+            iterations = args.iterations if args.iterations > 0 else 10**9
+            last_cycle = []
+            for index in range(iterations):
+                last_cycle = [run_collection_task(store, task["probe"], task["options"]) for task in tasks]
+                if index + 1 < iterations and args.interval_seconds > 0:
+                    time.sleep(args.interval_seconds)
+            if args.collect_only:
+                print_json(last_cycle)
+            else:
+                print_json({"collections": last_cycle, "status": status_document(store, config)})
+            ingest_ok = all(outcome["accepted"] for item in last_cycle for outcome in item["ingest_outcomes"])
+            probes_ok = all(item["status"] == "ok" for item in last_cycle)
             return 0 if ingest_ok and probes_ok else 2
         if args.command == "attest":
             options = {

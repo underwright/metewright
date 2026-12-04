@@ -164,6 +164,8 @@ rules are described in
 
 ```bash
 python scripts/validate_collector.py
+python scripts/validate_monitor.py
+python scripts/validate_monitor.py
 ```
 
 Codex CLI / ChatGPT subscription quota is read through the local
@@ -190,6 +192,23 @@ and validate it with:
 
 ```bash
 python scripts/validate_muse.py
+```
+
+For an MVP "monitor my subscription quotas" workflow, configure seats/probes in
+`~/.metewright/config.json` and run one command:
+
+```bash
+metewright collect --from-config --config ~/.metewright/config.json --db ~/.metewright/metewright.db
+metewright status --config ~/.metewright/config.json --db ~/.metewright/metewright.db
+# or one-shot collect + status:
+metewright monitor --config ~/.metewright/config.json --db ~/.metewright/metewright.db
+```
+
+Configured probe options are allowlisted and secret-like keys are rejected.
+Validate the config-driven monitoring flow with:
+
+```bash
+python scripts/validate_monitor.py
 ```
 
 The service security baseline is enforced in
@@ -356,6 +375,7 @@ python scripts/validate_observation.py
 python scripts/validate_service_scaffold.py
 python scripts/validate_collection_research.py
 python scripts/validate_collector.py
+python scripts/validate_monitor.py
 python scripts/validate_codex.py
 python scripts/validate_copilot.py
 python scripts/validate_muse.py
