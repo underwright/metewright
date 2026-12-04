@@ -55,6 +55,23 @@ write credential files. Expired/absent auth produces `auth_expired` failure
 evidence; timeouts produce `aborted_or_timeout`; other collection failures
 produce `provider_error` or `unknown`.
 
+### `codex-appserver-probe`
+
+Codex CLI / ChatGPT subscription probe. It spawns the harness-local
+`codex app-server` over stdio, performs the JSON-RPC `initialize` handshake,
+and calls the non-generative `account/rateLimits/read` method. Primary and
+secondary windows are classified by `windowDurationMins` (not slot names) into
+percent-unit `quota_usage` observations with ISO-8601 durations and reset
+timestamps. Multi-bucket `rateLimitsByLimitId` responses retain each bucket
+separately. `ordinaryUsageAllowed: false`, `rateLimitReachedType`, and
+`spendControlReached` become explicit failure evidence instead of inferred
+availability. Login/auth errors, unsupported methods, missing windows,
+malformed responses, and timeouts are mapped to the shared taxonomy. The probe
+never reads, copies, or persists the Codex credential; stderr is discarded and
+reset-credit details are excluded from the request. See
+[`docs/codex-provider.md`](codex-provider.md) and validate with
+`python scripts/validate_codex.py`.
+
 ### `muse-usage-probe`
 
 Muse Code provider probe. It runs Muse CLI 1.4.13+ `muse usage --json`, a

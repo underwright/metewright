@@ -120,6 +120,9 @@ def add_probe_arguments(parser):
     parser.add_argument("--claude-config-dir")
     parser.add_argument("--claude-recorded-response")
     parser.add_argument("--claude-usage-url", help=argparse.SUPPRESS)
+    parser.add_argument("--codex-bin")
+    parser.add_argument("--codex-home")
+    parser.add_argument("--codex-recorded-response")
     parser.add_argument("--muse-bin")
     parser.add_argument("--muse-recorded-response")
 
@@ -145,6 +148,9 @@ def probe_options(args) -> dict:
         "claude_config_dir": getattr(args, "claude_config_dir", None),
         "claude_recorded_response": getattr(args, "claude_recorded_response", None),
         "claude_usage_url": getattr(args, "claude_usage_url", None),
+        "codex_bin": getattr(args, "codex_bin", None),
+        "codex_home": getattr(args, "codex_home", None),
+        "codex_recorded_response": getattr(args, "codex_recorded_response", None),
         "muse_bin": getattr(args, "muse_bin", None),
         "muse_recorded_response": getattr(args, "muse_recorded_response", None),
     }
