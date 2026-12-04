@@ -55,6 +55,7 @@ python scripts/validate_observation.py
 python scripts/validate_service_scaffold.py
 python scripts/validate_collection_research.py
 python scripts/validate_collector.py
+python scripts/validate_muse.py
 python scripts/validate_security.py
 python scripts/validate_api.py
 python scripts/validate_prediction.py

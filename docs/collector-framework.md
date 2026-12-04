@@ -55,6 +55,19 @@ write credential files. Expired/absent auth produces `auth_expired` failure
 evidence; timeouts produce `aborted_or_timeout`; other collection failures
 produce `provider_error` or `unknown`.
 
+### `muse-usage-probe`
+
+Muse Code provider probe. It runs Muse CLI 1.4.13+ `muse usage --json`, a
+non-generative local allowance query, and maps five-hour plus weekly subscription
+windows to percent-unit `quota_usage` observations. The probe version/help-gates
+the CLI before invoking `usage` because older Muse builds may treat an unknown
+subcommand as a prompt. Live polls disable launcher update/login/install side
+effects through Muse environment variables and never read or persist credentials.
+`allowance: null` pay-as-you-go/no-subscription accounts become explicit
+`unknown` seat state rather than fake exhaustion. See
+[`docs/muse-code-provider.md`](muse-code-provider.md) and validate with
+`python scripts/validate_muse.py`.
+
 ## Manual attestation
 
 `metewright attest` is the lowest-tier collector fallback. It creates a

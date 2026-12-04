@@ -157,12 +157,20 @@ python scripts/validate_service_scaffold.py
 ```
 
 Collectors run beside each harness and emit sanitized observations. The initial
-probe framework, fixture probe, Claude Code usage probe, manual attestation,
-and security rules are described in
+probe framework, fixture probe, Claude Code usage probe, Muse usage probe,
+manual attestation, and security rules are described in
 [`docs/collector-framework.md`](docs/collector-framework.md). Validate them with:
 
 ```bash
 python scripts/validate_collector.py
+```
+
+Muse Code subscription allowance is supported through a version-gated, non-generative
+`muse usage --json` probe; see [`docs/muse-code-provider.md`](docs/muse-code-provider.md)
+and validate it with:
+
+```bash
+python scripts/validate_muse.py
 ```
 
 The service security baseline is enforced in
@@ -329,6 +337,7 @@ python scripts/validate_observation.py
 python scripts/validate_service_scaffold.py
 python scripts/validate_collection_research.py
 python scripts/validate_collector.py
+python scripts/validate_muse.py
 python scripts/validate_security.py
 python scripts/validate_api.py
 python scripts/validate_prediction.py
