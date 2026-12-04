@@ -863,6 +863,289 @@ class CodexAppServerProbe(Probe):
         )
 
 
+COPILOT_USER_URL = "https://api.github.com/copilot_internal/user"
+COPILOT_TOKEN_ENV_VARS = ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
+
+
+class CopilotConfigurationError(ValueError):
+    pass
+
+
+class CopilotAuthError(ValueError):
+    pass
+
+
+class CopilotRateLimitedError(ValueError):
+    pass
+
+
+def copilot_user_url(options: dict) -> str:
+    override = options.get("copilot_user_url")
+    if not override:
+        return COPILOT_USER_URL
+    host = urllib.parse.urlsplit(override).hostname
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise CopilotConfigurationError("Copilot user URL override is restricted to loopback test servers")
+    return override
+
+
+def find_copilot_token(options: dict) -> tuple[str | None, str | None]:
+    explicit_env = options.get("copilot_token_env")
+    if explicit_env:
+        token = os.environ.get(explicit_env)
+        return (token, f"env:{explicit_env}") if token else (None, None)
+    for name in COPILOT_TOKEN_ENV_VARS:
+        token = os.environ.get(name)
+        if token:
+            return token, f"env:{name}"
+    gh = shutil.which("gh")
+    if not gh:
+        return None, None
+    try:
+        result = subprocess.run(
+            [gh, "auth", "token"],
+            text=True,
+            capture_output=True,
+            timeout=min(float(options.get("timeout", 10)), 3.0),
+            env=os.environ.copy(),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None
+    token = result.stdout.strip()
+    if result.returncode == 0 and token:
+        return token, "gh auth token"
+    return None, None
+
+
+def copilot_reset_at(payload: dict, snapshot: dict | None = None) -> str | None:
+    if isinstance(snapshot, dict):
+        snapshot_reset = iso_from_epoch_seconds(snapshot.get("quota_reset_at"))
+        if snapshot_reset:
+            return snapshot_reset
+    value = payload.get("quota_reset_date_utc") or payload.get("quota_reset_date")
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        if len(value) != 10:
+            return None
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def copilot_percent_used(snapshot: dict) -> float | None:
+    percent_remaining = snapshot.get("percent_remaining")
+    if isinstance(percent_remaining, (int, float)) and not isinstance(percent_remaining, bool):
+        return max(0.0, min(100.0, 100.0 - float(percent_remaining)))
+    remaining = snapshot.get("quota_remaining", snapshot.get("remaining"))
+    entitlement = snapshot.get("entitlement")
+    if (
+        isinstance(remaining, (int, float))
+        and not isinstance(remaining, bool)
+        and isinstance(entitlement, (int, float))
+        and not isinstance(entitlement, bool)
+        and entitlement > 0
+    ):
+        return max(0.0, min(100.0, 100.0 * (entitlement - remaining) / entitlement))
+    return None
+
+
+class CopilotInternalUserProbe(Probe):
+    name = "copilot-internal-user-probe"
+    version = "0.1.0"
+
+    def discover(self, options: dict) -> dict:
+        if options.get("copilot_recorded_response"):
+            available = Path(options["copilot_recorded_response"]).is_file()
+            return {"available": available, "detail": "recorded response fixture"}
+        token, source = find_copilot_token(options)
+        if token:
+            return {"available": True, "detail": f"token source: {source}"}
+        explicit_env = options.get("copilot_token_env")
+        if explicit_env:
+            return {"available": False, "detail": f"{explicit_env} is not set"}
+        return {"available": False, "detail": "no GitHub token found for Copilot"}
+
+    def collect(self, options: dict) -> ProbeResult:
+        started = time.monotonic()
+        try:
+            if options.get("copilot_recorded_response"):
+                payload = json.loads(Path(options["copilot_recorded_response"]).read_text(encoding="utf-8"))
+                method = "recorded-response"
+            else:
+                payload = self._fetch_live(options)
+                method = "copilot-internal-user-endpoint"
+            observations = self._map_payload(payload, options)
+            return ProbeResult(observations, "ok", None, method, elapsed_ms(started))
+        except CopilotConfigurationError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "misconfigured", str(exc))],
+                "error",
+                "misconfigured",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except CopilotAuthError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "auth_expired", str(exc))],
+                "error",
+                "auth_expired",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except CopilotRateLimitedError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "rate_limited", str(exc))],
+                "error",
+                "rate_limited",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            failure_class = "aborted_or_timeout" if is_timeout(exc) else "provider_error"
+            detail = redact_text(str(exc))
+            return ProbeResult(
+                [failure_observation(options, self.name, failure_class, detail)],
+                "error",
+                failure_class,
+                detail,
+                elapsed_ms(started),
+            )
+
+    def _fetch_live(self, options: dict) -> dict:
+        token, source = find_copilot_token(options)
+        if not token:
+            raise CopilotAuthError(
+                "no GitHub token found; set COPILOT_GITHUB_TOKEN, GH_TOKEN, or GITHUB_TOKEN, or run gh auth login"
+            )
+        request = urllib.request.Request(
+            copilot_user_url(options),
+            headers={
+                "Authorization": f"token {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": f"metewright/{self.version}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=float(options.get("timeout", 10))) as response:
+                body = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            if exc.code in {401, 403}:
+                raise CopilotAuthError(f"GitHub rejected the Copilot token (HTTP {exc.code}) from {source}") from exc
+            if exc.code == 429:
+                raise CopilotRateLimitedError("GitHub rate-limited the Copilot user request") from exc
+            raise ValueError(f"Copilot user request failed with HTTP {exc.code}") from exc
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Copilot user endpoint returned invalid JSON") from exc
+
+    def _map_payload(self, payload: dict, options: dict) -> list[dict]:
+        if not isinstance(payload, dict):
+            raise ValueError("Copilot user response is not an object")
+        snapshots = payload.get("quota_snapshots")
+        if not isinstance(snapshots, dict) or not snapshots:
+            raise ValueError("Copilot user response did not contain quota_snapshots")
+        reset_at = copilot_reset_at(payload)
+        plan_type = payload.get("copilot_plan") if isinstance(payload.get("copilot_plan"), str) else None
+        sku = payload.get("access_type_sku") if isinstance(payload.get("access_type_sku"), str) else None
+        observations = []
+        unlimited_kinds = []
+        for name in sorted(snapshots):
+            snapshot = snapshots[name]
+            if not isinstance(snapshot, dict):
+                continue
+            if snapshot.get("has_quota") is False:
+                continue
+            if snapshot.get("unlimited") is True:
+                unlimited_kinds.append(name)
+                continue
+            used = copilot_percent_used(snapshot)
+            if used is None:
+                continue
+            facts = {
+                "used": used,
+                "limit": 100.0,
+                "reset_at": copilot_reset_at(payload, snapshot) or reset_at,
+                "limit_kind": name,
+                "plan_type": plan_type,
+                "access_type_sku": sku,
+                "quota_remaining": snapshot.get("quota_remaining", snapshot.get("remaining"))
+                if isinstance(snapshot.get("quota_remaining", snapshot.get("remaining")), (int, float))
+                and not isinstance(snapshot.get("quota_remaining", snapshot.get("remaining")), bool)
+                else None,
+                "entitlement": snapshot.get("entitlement")
+                if isinstance(snapshot.get("entitlement"), (int, float))
+                and not isinstance(snapshot.get("entitlement"), bool)
+                else None,
+                "overage_count": snapshot.get("overage_count")
+                if isinstance(snapshot.get("overage_count"), (int, float))
+                and not isinstance(snapshot.get("overage_count"), bool)
+                else None,
+                "overage_permitted": snapshot.get("overage_permitted")
+                if isinstance(snapshot.get("overage_permitted"), bool)
+                else None,
+            }
+            observations.append(
+                base_observation(
+                    options,
+                    {
+                        "type": "quota_usage",
+                        "unit": "percent",
+                        "window": {"kind": "monthly", "duration": "P1M"},
+                        "facts": facts,
+                    },
+                    "probe",
+                    self.name,
+                )
+            )
+        if observations:
+            return observations
+        if unlimited_kinds:
+            return [
+                base_observation(
+                    options,
+                    {
+                        "type": "seat_state",
+                        "unit": None,
+                        "window": None,
+                        "facts": {
+                            "state": "available",
+                            "reset_at": reset_at,
+                            "reason": "Copilot quotas are unlimited for this seat",
+                            "limit_kinds": unlimited_kinds,
+                            "plan_type": plan_type,
+                        },
+                    },
+                    "probe",
+                    self.name,
+                )
+            ]
+        return [
+            base_observation(
+                options,
+                {
+                    "type": "seat_state",
+                    "unit": None,
+                    "window": None,
+                    "facts": {
+                        "state": "unknown",
+                        "reset_at": reset_at,
+                        "reason": "Copilot user response contained no usable quota snapshots",
+                        "plan_type": plan_type,
+                    },
+                },
+                "probe",
+                self.name,
+            )
+        ]
+
+
 class AuthError(ValueError):
     pass
 
@@ -882,6 +1165,7 @@ PROBES = {
     "fixture": FixtureProbe,
     "claude-code-usage-probe": ClaudeCodeUsageProbe,
     "codex-appserver-probe": CodexAppServerProbe,
+    "copilot-internal-user-probe": CopilotInternalUserProbe,
     "muse-usage-probe": MuseUsageProbe,
 }
 

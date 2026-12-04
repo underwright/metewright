@@ -43,6 +43,9 @@ jobs:
       - name: Run Codex provider validation harness
         run: python scripts/validate_codex.py
 
+      - name: Run Copilot provider validation harness
+        run: python scripts/validate_copilot.py
+
       - name: Run Muse provider validation harness
         run: python scripts/validate_muse.py
 
