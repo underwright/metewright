@@ -1,0 +1,17 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "codex",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "codex-cli",
+      "probes": [
+        {
+          "name": "codex-appserver-probe"
+        }
+      ]
+    }
+  ]
+}

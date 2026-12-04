@@ -1,0 +1,12 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "command-code",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "command-code"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "grok",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "grok-build-cli"
+    }
+  ]
+}
