@@ -189,6 +189,37 @@ def main():
             live.stderr,
         )
 
+        denied_dir = tmp_path / "denied-muse"
+        denied_dir.mkdir()
+        denied_binary = write_fake_muse(
+            denied_dir,
+            "#!/bin/sh\necho 'private-provider-output-canary' >&2\nexit 1\n",
+        )
+        denied_db = tmp_path / "denied.db"
+        denied = collect(denied_db, "--muse-bin", str(denied_binary))
+        failures += not report(
+            "negative: failed CLI raw output is not exported or persisted",
+            denied.returncode != 0
+            and "private-provider-output-canary" not in denied.stdout + denied.stderr + json.dumps(journal(denied_db)),
+        )
+
+        help_dir = tmp_path / "help-muse"
+        help_dir.mkdir()
+        help_log = tmp_path / "help-invocations"
+        help_binary = write_fake_muse(
+            help_dir,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"
+            + str(help_log)
+            + "'\necho 'General usage information: muse [prompt]'\n",
+            version="unknown",
+        )
+        help_db = tmp_path / "help.db"
+        help_result = collect(help_db, "--muse-bin", str(help_binary))
+        failures += not report(
+            "negative: generic usage help text does not authorize an unsafe subcommand",
+            help_result.returncode != 0 and "usage --json" not in help_log.read_text(),
+        )
+
         timeout_dir = tmp_path / "timeout-muse"
         timeout_dir.mkdir()
         timeout_binary = write_fake_muse(

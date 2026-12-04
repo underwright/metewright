@@ -307,7 +307,7 @@ def muse_usage_supported(binary: str, timeout: float) -> tuple[bool, str]:
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, f"cannot inspect muse help safely: {exc}"
     help_text = f"{result.stdout}\n{result.stderr}"
-    if result.returncode == 0 and re.search(r"(^|\s)usage(\s|$)", help_text):
+    if result.returncode == 0 and re.search(r"(?m)^\s+usage(?:\s|$)", help_text):
         return True, "muse help lists usage"
     return False, "muse help does not advertise usage; refusing to risk treating it as a prompt"
 
@@ -389,11 +389,14 @@ class MuseUsageProbe(Probe):
         if result.returncode != 0:
             if re.search(r"not logged in|login required|unauthorized|authentication", combined, re.IGNORECASE):
                 raise MuseAuthError("Muse CLI is not logged in")
-            raise ValueError(f"muse usage --json failed with exit {result.returncode}: {combined[:240]}")
-        return json.loads(result.stdout)
+            raise ValueError(f"muse usage --json failed with exit {result.returncode}")
+        try:
+            return json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            raise ValueError("muse usage returned invalid JSON") from exc
 
     def _map_payload(self, payload: dict, options: dict) -> list[dict]:
-        if payload.get("schemaVersion") != 1:
+        if not isinstance(payload, dict) or payload.get("schemaVersion") != 1:
             raise ValueError("unsupported muse usage schemaVersion")
         allowance = payload.get("allowance")
         batch_options = dict(options)
@@ -407,7 +410,7 @@ class MuseUsageProbe(Probe):
                 )
         if allowance is None:
             reason = payload.get("reason") or "unknown"
-            detail = payload.get("hint") or f"Muse allowance unavailable: {reason}"
+            detail = f"Muse allowance unavailable: {reason}"
             if reason in {"api_key", "no_allowance", "no_subscription"}:
                 return [
                     base_observation(
@@ -425,8 +428,8 @@ class MuseUsageProbe(Probe):
             raise ValueError(detail)
         if not isinstance(allowance, dict):
             raise ValueError("muse usage allowance is not an object")
-        tier = allowance.get("tier")
-        source = allowance.get("source")
+        tier = allowance.get("tier") if isinstance(allowance.get("tier"), str) else None
+        source = allowance.get("source") if isinstance(allowance.get("source"), str) else None
         windows = []
         for field, limit_kind, duration in [("window", "five_hour", "PT5H"), ("weekly", "weekly", "P7D")]:
             item = allowance.get(field)
