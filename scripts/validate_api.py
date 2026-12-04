@@ -344,6 +344,46 @@ def main():
                 str(bad_pick),
             )
 
+            topology_pick = request_json(base + "/v1/pick", "POST", {"constraints": {"nodes": ["node-a"]}})
+            topology_ok = topology_pick[0] == 200
+            if topology_ok:
+                body = topology_pick[1]
+                primary = next(
+                    (item for item in body.get("candidates", []) if item["identity"]["seat"] == "primary"), None
+                )
+                topology_ok = (
+                    primary is not None
+                    and primary["facts"].get("topology_nodes") == ["node-a"]
+                    and "topology_node_attested" in primary["inference"]["reasons"]
+                )
+            failures += not report(
+                "positive: topology-constrained pick includes seats attested on a requested node",
+                topology_ok,
+                str(topology_pick),
+            )
+
+            topology_miss = request_json(base + "/v1/pick", "POST", {"constraints": {"nodes": ["node-z"]}})
+            topology_miss_ok = (
+                topology_miss[0] == 200
+                and topology_miss[1].get("candidates") == []
+                and bool(topology_miss[1].get("excluded"))
+                and all(
+                    "topology_node_not_attested" in item["reasons"] for item in topology_miss[1].get("excluded", [])
+                )
+            )
+            failures += not report(
+                "negative: topology-constrained pick excludes seats with no attestation on any requested node",
+                topology_miss_ok,
+                str(topology_miss),
+            )
+
+            bad_nodes = request_json(base + "/v1/pick", "POST", {"constraints": {"nodes": ["node-a", "node-a"]}})
+            failures += not report(
+                "negative: duplicate pick topology nodes are rejected",
+                bad_nodes[0] == 422 and bad_nodes[1].get("error") == "invalid_pick_request",
+                str(bad_nodes),
+            )
+
             invalid_observation = json.loads(json.dumps(observations[0]))
             invalid_observation.pop("provenance")
             invalid_observation["observation_id"] = "obs-api-invalid"

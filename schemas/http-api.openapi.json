@@ -125,6 +125,16 @@
               },
               "exclude_unknown": {
                 "type": "boolean"
+              },
+              "nodes": {
+                "type": "array",
+                "description": "Topology constraint. When present, a seat is eligible only when its derived snapshot topology attests it on at least one of these node labels. Seats with no matching attestation are excluded; absence of evidence never implies availability.",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1,
+                "uniqueItems": true
               }
             }
           },
