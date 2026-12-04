@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -59,14 +58,27 @@ def main():
         load_config(str(bad))
         failures += not report("negative: invalid secret-bearing config is rejected", False, "loaded unexpectedly")
     except Exception as exc:
-        failures += not report("negative: invalid secret-bearing config is rejected", "secret" in str(exc).lower(), str(exc))
+        failures += not report(
+            "negative: invalid secret-bearing config is rejected",
+            "secret" in str(exc).lower(),
+            str(exc),
+        )
 
     # smoke: monitor --from-config style config parses and can be used
     db = "/tmp/metewright-example-config-smoke.db"
     Path(db).unlink(missing_ok=True)
     # no probes in most agent configs, so just status works
     result = subprocess.run(
-        [sys.executable, "-m", "metewright", "status", "--config", str(ROOT / "examples/config/ai-subscriptions.json"), "--db", db],
+        [
+            sys.executable,
+            "-m",
+            "metewright",
+            "status",
+            "--config",
+            str(ROOT / "examples/config/ai-subscriptions.json"),
+            "--db",
+            db,
+        ],
         text=True,
         capture_output=True,
     )
