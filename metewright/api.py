@@ -230,7 +230,7 @@ def validate_pick_request(document):
     if not isinstance(constraints, dict):
         errors.append("constraints must be an object")
     else:
-        unknown_constraints = sorted(set(constraints) - {"providers", "exclude_unknown"})
+        unknown_constraints = sorted(set(constraints) - {"providers", "exclude_unknown", "nodes"})
         if unknown_constraints:
             errors.append("unknown constraints field(s): " + ",".join(unknown_constraints))
         if "providers" in constraints:
@@ -241,6 +241,12 @@ def validate_pick_request(document):
                 errors.append("constraints.providers must not contain duplicates")
         if "exclude_unknown" in constraints and not isinstance(constraints["exclude_unknown"], bool):
             errors.append("constraints.exclude_unknown must be a boolean")
+        if "nodes" in constraints:
+            nodes = constraints["nodes"]
+            if not isinstance(nodes, list) or not nodes or not all(isinstance(item, str) and item for item in nodes):
+                errors.append("constraints.nodes must be a non-empty list of non-empty strings")
+            elif len(set(nodes)) != len(nodes):
+                errors.append("constraints.nodes must not contain duplicates")
     return errors
 
 
@@ -306,6 +312,7 @@ def pick_document(store, config, request, now):
     constraints = request.get("constraints", {})
     lease_request = request.get("lease")
     providers = set(constraints.get("providers", []))
+    requested_nodes = set(constraints.get("nodes", []))
     candidates = []
     excluded = []
     for seat_config in config.get("seats", []):
@@ -321,6 +328,10 @@ def pick_document(store, config, request, now):
         derived = derive_state(seat_observations, now)
         snapshot = snapshot_document(key, seat_observations, now)
         freshness = freshness_document(snapshot, now)
+        attested_nodes = sorted({item["node"] for item in snapshot["identity"]["topology"]})
+        topology_match = bool(requested_nodes & set(attested_nodes))
+        if requested_nodes and not topology_match:
+            reasons.append("topology_node_not_attested")
         latest_quota = latest_fresh_quota(seat_observations, now)
         remaining = None
         cost_fit = "unknown"
@@ -380,6 +391,7 @@ def pick_document(store, config, request, now):
                         "model_tier": capabilities.get("model_tier"),
                         "features": sorted(capabilities.get("features", [])),
                     },
+                    "topology_nodes": attested_nodes,
                     "remaining_capacity": remaining,
                     "reserved_capacity": reservation["quantified"] if cost else None,
                     "active_lease_count": len(reservations),
@@ -391,7 +403,8 @@ def pick_document(store, config, request, now):
                     "confidence": confidence,
                     "model": "capability-freshness-v1",
                     "available_capacity": available_capacity,
-                    "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit],
+                    "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit]
+                    + (["topology_node_attested"] if topology_match else []),
                 },
             }
         )

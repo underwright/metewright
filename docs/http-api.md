@@ -13,9 +13,9 @@ The v1 surface is intentionally small and orchestrator-neutral:
 - `GET /v1/forecast?horizon=24h` — facts and `deterministic-burn-rate/v1` inference separated for every
   configured/observed seat, including reset/projected-exhaustion timeline events and burn-rate-per-hour inference.
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured
-  capability metadata, current state, freshness, active lease reservations, and estimated cost fit.
-  Without `lease`, the response is advisory only. With `lease`, the request is a write operation
-  that attempts to issue a short-lived capacity lease carrying a stable `allocation_id`.
+  capability metadata, current state, freshness, topology, active lease reservations, and estimated
+  cost fit. Without `lease`, the response is advisory only. With `lease`, the request is a write
+  operation that attempts to issue a short-lived capacity lease carrying a stable `allocation_id`.
 - `GET /v1/allocations/{allocation_id}` — query lease facts and consumption attribution by allocation ID.
 - `POST /v1/allocations/{allocation_id}/release` — idempotently release an active lease.
 - `POST /v1/allocations/{allocation_id}/consumption` — append actual incremental consumption, including zero.
@@ -51,6 +51,24 @@ Seat config may declare non-secret capability metadata directly or inherit it fr
 The example matrix covers Claude `sonnet`/`opus` and Codex `gpt` families. `model_tier` is ordered `light < medium < heavy`. A pick requirement excludes seats below the
 required context size or tier and seats missing required features. Cost fit is evaluated only
 when fresh quota evidence uses the same unit as `estimated_cost`; otherwise it is explicit unknown.
+
+## Topology constraints for pick
+
+A seat is a logical `(provider, account, seat)` identity, but it may be consumable from more
+than one node while a node may host more than one seat. Callers that dispatch on a specific
+node can pass `constraints.nodes` with the node labels they can use:
+
+```json
+{ "constraints": { "nodes": ["node-a", "node-b"] } }
+```
+
+When `nodes` is present, a candidate is eligible only if the seat's derived snapshot topology
+attests it on at least one requested node. Seats with no matching attestation are excluded with
+reason `topology_node_not_attested`; absence of topology evidence is never treated as
+availability. Candidate `facts.topology_nodes` lists the attested node labels so callers can see
+what the decision was based on. Omitting `nodes` preserves the previous, topology-agnostic
+behavior. Node labels are observer metadata, not capacity identity, and never include hostnames,
+credential paths, or secrets.
 
 ## Allocation leases
 
