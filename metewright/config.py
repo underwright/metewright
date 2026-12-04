@@ -102,6 +102,40 @@ def _validate_retention(config):
         raise ValueError("config retention.max_observation_age_days must be a positive integer or null")
 
 
+KNOWN_PROBES = {
+    "fixture",
+    "claude-code-usage-probe",
+    "codex-appserver-probe",
+    "copilot-internal-user-probe",
+    "muse-usage-probe",
+}
+COMMON_PROBE_OPTION_KEYS = {"node", "harness", "stale_seconds", "timeout"}
+PROBE_OPTION_KEYS = {
+    "fixture": {"fixture_file"},
+    "claude-code-usage-probe": {"claude_config_dir", "claude_recorded_response", "config_dir", "recorded_response"},
+    "codex-appserver-probe": {"codex_bin", "codex_home", "codex_recorded_response", "bin", "home", "recorded_response"},
+    "copilot-internal-user-probe": {
+        "copilot_recorded_response",
+        "auth_env",
+        "recorded_response",
+    },
+    "muse-usage-probe": {"muse_bin", "muse_recorded_response", "bin", "recorded_response"},
+}
+PROBE_OPTION_ALIASES = {
+    "claude-code-usage-probe": {"config_dir": "claude_config_dir", "recorded_response": "claude_recorded_response"},
+    "codex-appserver-probe": {
+        "bin": "codex_bin",
+        "home": "codex_home",
+        "recorded_response": "codex_recorded_response",
+    },
+    "copilot-internal-user-probe": {
+        "auth_env": "copilot_token_env",
+        "recorded_response": "copilot_recorded_response",
+    },
+    "muse-usage-probe": {"bin": "muse_bin", "recorded_response": "muse_recorded_response"},
+}
+
+
 def _validate_capabilities(capabilities, path):
     if not isinstance(capabilities, dict):
         raise ValueError(f"{path} must be an object")
@@ -115,6 +149,57 @@ def _validate_capabilities(capabilities, path):
         features = capabilities["features"]
         if not isinstance(features, list) or not all(isinstance(item, str) and item for item in features):
             raise ValueError(f"{path}.features must be a list of non-empty strings")
+
+
+def _validate_probe_options(name, options, path):
+    if not isinstance(options, dict):
+        raise ValueError(f"{path}.options must be an object")
+    allowed = COMMON_PROBE_OPTION_KEYS | PROBE_OPTION_KEYS[name]
+    for key, value in options.items():
+        if key not in allowed:
+            raise ValueError(f"{path}.options.{key} is not supported for probe {name}")
+        if key in {"stale_seconds", "timeout"}:
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+                raise ValueError(f"{path}.options.{key} must be a positive number")
+        elif not isinstance(value, str) or not value:
+            raise ValueError(f"{path}.options.{key} must be a non-empty string")
+    return options
+
+
+def normalize_probe_config(probe):
+    name = probe["name"]
+    options = dict(probe.get("options") or {})
+    aliases = PROBE_OPTION_ALIASES.get(name, {})
+    normalized = {}
+    for key, value in options.items():
+        normalized[aliases.get(key, key)] = value
+    if probe.get("config_ref") and "config_ref" not in normalized:
+        normalized["config_ref"] = probe["config_ref"]
+    return normalized
+
+
+def _validate_probes(seat, path):
+    if "probes" not in seat:
+        return
+    probes = seat["probes"]
+    if not isinstance(probes, list) or not probes:
+        raise ValueError(f"{path}.probes must be a non-empty list")
+    for index, probe in enumerate(probes):
+        probe_path = f"{path}.probes[{index}]"
+        if not isinstance(probe, dict):
+            raise ValueError(f"{probe_path} must be an object")
+        name = probe.get("name")
+        if name not in KNOWN_PROBES:
+            known = ", ".join(sorted(KNOWN_PROBES))
+            raise ValueError(f"{probe_path}.name must be one of: {known}")
+        if "config_ref" in probe and (not isinstance(probe["config_ref"], str) or not probe["config_ref"]):
+            raise ValueError(f"{probe_path}.config_ref must be a non-empty string")
+        _validate_probe_options(name, probe.get("options") or {}, probe_path)
+        for field in ("stale_seconds", "timeout"):
+            if field in probe and (
+                not isinstance(probe[field], (int, float)) or isinstance(probe[field], bool) or probe[field] <= 0
+            ):
+                raise ValueError(f"{probe_path}.{field} must be a positive number")
 
 
 def load_config(path: str | None) -> dict:
@@ -146,6 +231,10 @@ def load_config(path: str | None) -> dict:
                 raise ValueError(f"config seats[{index}].account must be a non-empty string or null")
         if "model_family" in seat and (not isinstance(seat["model_family"], str) or not seat["model_family"]):
             raise ValueError(f"config seats[{index}].model_family must be a non-empty string")
+        for field in ("node", "harness"):
+            if field in seat and (not isinstance(seat[field], str) or not seat[field]):
+                raise ValueError(f"config seats[{index}].{field} must be a non-empty string")
+        _validate_probes(seat, f"config seats[{index}]")
     matrix = config.get("capability_matrix", {})
     if not isinstance(matrix, dict):
         raise ValueError("config capability_matrix must be an object")
