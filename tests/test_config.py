@@ -108,3 +108,115 @@ def test_load_config_rejects_bad_probe_options_and_capabilities(tmp_path):
     }
     loaded = load_config(_write(tmp_path, ok))
     assert loaded["seats"][0]["capabilities"]["model_tier"] == "light"
+
+
+def test_load_config_more_validation_branches(tmp_path):
+    base = {"schema_version": "metewright.config.v1", "seats": []}
+    # auth validation
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, {**base, "service": {"auth": "nope"}}))
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, {**base, "service": {"auth": {"write_env": "bad-lower"}}}))
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, {**base, "service": {"auth": {"read_env": "READ_ONLY"}}}))
+    # bad seats shapes
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, {"schema_version": "metewright.config.v1", "seats": "nope"}))
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, {"schema_version": "metewright.config.v1", "seats": ["nope"]}))
+    with pytest.raises(ValueError):
+        load_config(
+            _write(
+                tmp_path,
+                {"schema_version": "metewright.config.v1", "seats": [{"provider": "p", "seat": "s", "account": ""}]},
+            )
+        )
+    with pytest.raises(ValueError):
+        load_config(
+            _write(
+                tmp_path,
+                {
+                    "schema_version": "metewright.config.v1",
+                    "seats": [{"provider": "p", "seat": "s", "model_family": ""}],
+                },
+            )
+        )
+    # bad probes
+    with pytest.raises(ValueError):
+        load_config(
+            _write(
+                tmp_path,
+                {"schema_version": "metewright.config.v1", "seats": [{"provider": "p", "seat": "s", "probes": []}]},
+            )
+        )
+    with pytest.raises(ValueError):
+        load_config(
+            _write(
+                tmp_path,
+                {
+                    "schema_version": "metewright.config.v1",
+                    "seats": [{"provider": "p", "seat": "s", "probes": ["nope"]}],
+                },
+            )
+        )
+    with pytest.raises(ValueError):
+        load_config(
+            _write(
+                tmp_path,
+                {
+                    "schema_version": "metewright.config.v1",
+                    "seats": [{"provider": "p", "seat": "s", "probes": [{"name": "fixture", "config_ref": ""}]}],
+                },
+            )
+        )
+    with pytest.raises(ValueError):
+        load_config(
+            _write(
+                tmp_path,
+                {
+                    "schema_version": "metewright.config.v1",
+                    "seats": [
+                        {
+                            "provider": "p",
+                            "seat": "s",
+                            "probes": [{"name": "fixture", "options": {"stale_seconds": -1}}],
+                        }
+                    ],
+                },
+            )
+        )
+    with pytest.raises(ValueError):
+        load_config(
+            _write(
+                tmp_path,
+                {
+                    "schema_version": "metewright.config.v1",
+                    "seats": [
+                        {"provider": "p", "seat": "s", "probes": [{"name": "fixture", "options": {"fixture_file": 1}}]}
+                    ],
+                },
+            )
+        )
+    # capabilities
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, {**base, "capability_matrix": "nope"}))
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, {**base, "capability_matrix": {"": {}}}))
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, {**base, "capability_matrix": {"p": {"m": {"context_tokens": 0}}}}))
+    with pytest.raises(ValueError):
+        load_config(_write(tmp_path, {**base, "capability_matrix": {"p": {"m": {"features": [1]}}}}))
+
+    # secretish key nested in list
+    bad = {
+        "schema_version": "metewright.config.v1",
+        "seats": [{"provider": "p", "seat": "s", "labels": [{"token": "x"}]}],
+    }
+    with pytest.raises(ValueError, match="secret-like"):
+        load_config(_write(tmp_path, bad))
+
+
+def test_normalize_probe_config_config_ref():
+    probe = {"name": "fixture", "config_ref": "examples/observations/valid-quota-usage.json", "options": {}}
+    opts = normalize_probe_config(probe)
+    assert opts["config_ref"] == "examples/observations/valid-quota-usage.json"

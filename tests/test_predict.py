@@ -73,3 +73,42 @@ def test_learn_reset_cadence():
     ]
     cadence = learn_reset_cadence(observations)
     assert cadence is None or isinstance(cadence, dict)
+
+
+def test_analyze_burn_rate_stale_and_exhaustion_prediction():
+    now = parse_time("2026-12-05T04:00:00Z")
+    # stale latest observation
+    stale = [
+        quota_obs(10, 100, "2026-12-05T00:00:00Z", reset_at="2026-12-05T05:00:00Z"),
+        quota_obs(30, 100, "2026-12-05T01:00:00Z", reset_at="2026-12-05T05:00:00Z"),
+        quota_obs(50, 100, "2026-12-05T02:00:00Z", reset_at="2026-12-05T05:00:00Z"),
+    ]
+    for o in stale:
+        o["stale_after"] = "2026-12-05T02:30:00Z"
+    res = analyze_burn_rate(stale, now)
+    assert res["prediction"] is None
+    assert "stale" in " ".join(res["assumptions"]).lower()
+
+    # strong burn => prediction
+    observations = [
+        quota_obs(10, 100, "2026-12-05T00:00:00Z", reset_at="2026-12-05T20:00:00Z"),
+        quota_obs(20, 100, "2026-12-05T01:00:00Z", reset_at="2026-12-05T20:00:00Z"),
+        quota_obs(30, 100, "2026-12-05T02:00:00Z", reset_at="2026-12-05T20:00:00Z"),
+        quota_obs(40, 100, "2026-12-05T03:00:00Z", reset_at="2026-12-05T20:00:00Z"),
+        quota_obs(50, 100, "2026-12-05T04:00:00Z", reset_at="2026-12-05T20:00:00Z"),
+    ]
+    good = analyze_burn_rate(observations, now)
+    assert good["burn_rate_per_second"] is not None
+    assert good["prediction"] is not None
+    assert good["prediction"]["exhausted_at"].endswith("Z")
+
+    # projected after reset => no prediction
+    soon_reset = [
+        quota_obs(10, 100, "2026-12-05T00:00:00Z", reset_at="2026-12-05T04:30:00Z"),
+        quota_obs(20, 100, "2026-12-05T01:00:00Z", reset_at="2026-12-05T04:30:00Z"),
+        quota_obs(30, 100, "2026-12-05T02:00:00Z", reset_at="2026-12-05T04:30:00Z"),
+        quota_obs(40, 100, "2026-12-05T03:00:00Z", reset_at="2026-12-05T04:30:00Z"),
+        quota_obs(45, 100, "2026-12-05T04:00:00Z", reset_at="2026-12-05T04:30:00Z"),
+    ]
+    after = analyze_burn_rate(soon_reset, now)
+    assert after["prediction"] is None
