@@ -401,6 +401,7 @@ python scripts/validate_allocation.py
 python scripts/validate_dashboard.py
 python scripts/validate_store_contract.py
 python scripts/validate_adr_rubric.py
+python scripts/validate_quotas_mvp.py
 python scripts/validate_mvp_e2e.py
 python scripts/validate_packaging.py
 python scripts/validate_repo_hygiene.py
