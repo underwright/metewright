@@ -1,0 +1,22 @@
+# Architecture Decision Records (ADRs)
+
+This directory memorializes Metewright's guiding principles and significant technical decisions.
+
+## Rules
+
+- Use ADRs for decisions that affect architecture, interfaces, storage, security, testing standards, or operator-visible behavior.
+- New significant work should either follow an existing ADR or propose a new one.
+- ADRs are small, dated, and specific: context, decision, consequences.
+- Superseded ADRs stay in the tree with a `Superseded` status.
+
+## Index
+
+| ADR | Status | Title |
+|---|---|---|
+| [0001](0001-engineering-principles-and-storage-contract.md) | Accepted | Engineering principles and storage contract |
+| [0002](0002-dor-dod-review-gates.md) | Accepted | DoR/DoD review gates give design principles teeth |
+
+## Enforcement
+
+- PR review rubric (merge/closure gate): [`../pr-review-rubric.md`](../pr-review-rubric.md)
+- DoR is required before implementation/review-ready; DoD is required before merge/closure.

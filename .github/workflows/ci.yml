@@ -85,6 +85,12 @@ jobs:
       - name: Run dashboard validation harness
         run: python scripts/validate_dashboard.py
 
+      - name: Run store contract validation harness
+        run: python scripts/validate_store_contract.py
+
+      - name: Run ADR/rubric governance validation harness
+        run: python scripts/validate_adr_rubric.py
+
       - name: Run MVP end-to-end validation harness
         run: python scripts/validate_mvp_e2e.py
 
@@ -93,6 +99,9 @@ jobs:
 
       - name: Run repository hygiene validation
         run: python scripts/validate_repo_hygiene.py
+
+      - name: Run unit tests (coverage gate)
+        run: python -m pytest --cov --cov-report=term-missing -q
 
       - name: Lint Python sources
         run: ruff check metewright scripts

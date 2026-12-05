@@ -13,6 +13,20 @@ always distinguished, and credentials never enter the service.
 4. Run local validation before pushing. Do not commit credentials, tokens,
    `.partyline/` configuration, or harness-local secret material.
 
+## Design principles and review gates (DoR/DoD)
+
+Design recommendations have teeth when they gate merge and closure. Follow the
+accepted ADRs in [`docs/adr/`](docs/adr/README.md) and the
+[PR review rubric](docs/pr-review-rubric.md).
+
+- **DoR (before implementation/review-ready):** define acceptance criteria,
+  name positive+negative test cases, name the validation command/script, identify
+  the DDD layer and ABC/interface impact, and note schema/security risks.
+- **DoD (before merge/closure):** provide passing validation evidence, coverage
+  evidence (>=85% target for changed/new `metewright/` code), updated docs/ADR
+  for significant decisions, and security/compatibility checks.
+- PRs must include the evidence block from the review rubric / PR template.
+
 ## Validation-script convention
 
 Every behavioral change should ship with a runnable validation script or update

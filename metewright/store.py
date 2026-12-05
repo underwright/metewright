@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import uuid
+from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,7 +20,81 @@ class LeaseUnavailableError(ValueError):
     pass
 
 
-class ObservationStore:
+class Store(ABC):
+    """Storage contract for Metewright.
+
+    Callers depend on this interface, not on SQLite details. Implementations may be
+    in-memory, SQLite, or another backend as long as they preserve the contract.
+    """
+
+    @abstractmethod
+    def initialize(self) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def ingest(self, observation: dict) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def identity_keys(self) -> set[tuple[str, str | None, str]]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def observations_for_identity(self, provider: str, account: str | None, seat: str) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def journal(self) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def observation_count(self) -> int:
+        raise NotImplementedError
+
+    @abstractmethod
+    def seat_observations(self) -> dict[tuple[str, str | None, str], dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def active_leases(self, now) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def active_lease_reservations(self, provider: str, account: str | None, seat: str, now) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def issue_lease(
+        self,
+        provider: str,
+        account: str | None,
+        seat: str,
+        harness: str | None,
+        estimated_cost: dict | None,
+        ttl_seconds: int,
+        now,
+        remaining_capacity: float | None,
+    ) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_allocation(self, allocation_id: str, now) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def release_lease(self, allocation_id: str, now) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def record_consumption(self, allocation_id: str, report: dict) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def close(self) -> None:
+        raise NotImplementedError
+
+
+class ObservationStore(Store):
     def __init__(self, path: str | Path):
         raw_path = str(path)
         self.path = raw_path if raw_path == ":memory:" else Path(path).expanduser()
@@ -364,3 +439,8 @@ class ObservationStore:
 
     def close(self):
         self.connection.close()
+
+
+# Naming parity with Underwright (IStore/SqliteStore). SqliteStore is the concrete
+# SQLite implementation of the Store ABC.
+SqliteStore = ObservationStore
