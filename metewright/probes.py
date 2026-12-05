@@ -129,6 +129,7 @@ def _float_option(options: dict, key: str, default: float) -> float:
 
 def base_observation(options: dict, signal: dict, provenance_kind: str, source: str) -> dict:
     observed_at = options.get("observed_at") or utc_now()
+    capture_nonce = options.get("capture_nonce") or uuid.uuid4().hex
     key_material = json.dumps(
         {
             "source": source,
@@ -136,6 +137,7 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
             "account": options.get("account") or "unknown",
             "seat": options.get("seat") or "unknown",
             "observed_at": observed_at,
+            "capture_nonce": capture_nonce,
             "signal": signal,
         },
         sort_keys=True,

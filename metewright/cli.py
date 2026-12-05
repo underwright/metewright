@@ -21,7 +21,7 @@ from metewright.registry import AGENT_BY_PROBE, CLI_FLAG_DESTS, CLI_FLAGS
 from metewright.security import redact_text, sanitize_observation, service_config, service_security_error
 from metewright.server import serve
 from metewright.service import status_document
-from metewright.store import IdempotencyConflictError, ObservationStore
+from metewright.store import IdempotencyConflictError, open_store
 from metewright.telemetry import configure_logging, init_telemetry, span_status
 from metewright.validation import validate_observation
 
@@ -46,6 +46,78 @@ def print_json(document):
     print(json.dumps(document, indent=2))
 
 
+def _window_label(signal):
+    window = signal.get("window") or {}
+    facts = signal.get("facts", {})
+    duration = window.get("duration") or window.get("kind") or "-"
+    kind = facts.get("limit_kind") or facts.get("model")
+    return f"{duration}/{kind}" if kind else str(duration)
+
+
+def _history_readings(store, provider=None, account=None, seat=None, signal_type="quota_usage", since=None, until=None):
+    from metewright.derive import parse_time
+
+    lower = parse_time(since, "since") if since else None
+    upper = parse_time(until, "until") if until else None
+    readings = []
+    for entry in store.journal():
+        observation = entry["observation"]
+        signal = observation.get("signal", {})
+        identity = observation.get("identity", {})
+        if signal_type and signal.get("type") != signal_type:
+            continue
+        if provider is not None and identity.get("provider") != provider:
+            continue
+        if account is not None and identity.get("account") != account:
+            continue
+        if seat is not None and identity.get("seat") != seat:
+            continue
+        captured_at = entry["ingested_at"]
+        if lower is not None or upper is not None:
+            captured = parse_time(captured_at, "captured_at")
+            if lower is not None and captured < lower:
+                continue
+            if upper is not None and captured > upper:
+                continue
+        facts = signal.get("facts", {})
+        readings.append(
+            {
+                "sequence": entry["sequence"],
+                "captured_at": captured_at,
+                "observed_at": observation["observed_at"],
+                "stale_after": observation["stale_after"],
+                "observation_id": observation["observation_id"],
+                "identity": {
+                    "provider": identity.get("provider"),
+                    "account": identity.get("account"),
+                    "seat": identity.get("seat"),
+                },
+                "provenance": observation.get("provenance"),
+                "unit": signal.get("unit"),
+                "window": signal.get("window"),
+                "window_label": _window_label(signal),
+                "used": facts.get("used"),
+                "limit": facts.get("limit"),
+                "reset_at": facts.get("reset_at"),
+                "facts": facts,
+            }
+        )
+    return {
+        "schema_version": "metewright.history.v1",
+        "generated_at": format_time(utc_now()),
+        "filters": {
+            "provider": provider,
+            "account": account,
+            "seat": seat,
+            "type": signal_type,
+            "since": since,
+            "until": until,
+        },
+        "count": len(readings),
+        "readings": readings,
+    }
+
+
 def _quota_lines(store, config):
     from metewright.derive import latest_capacity_signals
 
@@ -61,13 +133,6 @@ def _quota_lines(store, config):
         fresh = freshness.get("status", "unknown")
         availability = seat.get("availability") or {}
         avail = availability.get("at") or availability.get("basis") or "-"
-
-        def _window_label(signal):
-            window = signal["signal"].get("window") or {}
-            facts = signal["signal"].get("facts", {})
-            duration = window.get("duration") or window.get("kind") or "-"
-            kind = facts.get("limit_kind") or facts.get("model")
-            return f"{duration}/{kind}" if kind else str(duration)
 
         if quotas:
             for quota in quotas:
@@ -89,7 +154,7 @@ def _quota_lines(store, config):
                     {
                         "seat": label,
                         "state": seat.get("state"),
-                        "window": _window_label(quota),
+                        "window": _window_label(quota["signal"]),
                         "quota": quota_str,
                         "reset_at": reset,
                         "avail": avail,
@@ -134,7 +199,7 @@ def print_quotas(document):
 
 
 def add_common_arguments(parser):
-    parser.add_argument("--db", default=DEFAULT_DB, help=f"SQLite database path (default: {DEFAULT_DB})")
+    parser.add_argument("--db", default=None, help=f"Store database path (default: {DEFAULT_DB}; config store.db_path may override when omitted)")
     parser.add_argument(
         "--config",
         default=os.environ.get("MW_CONFIG") or DEFAULT_CONFIG,
@@ -229,6 +294,15 @@ def build_parser():
     add_common_arguments(quotas_parser)
     quotas_parser.add_argument("--no-collect", action="store_true", help="display from existing journal only")
     quotas_parser.add_argument("--json", action="store_true", help="emit JSON instead of human-readable summary")
+
+    history_parser = subparsers.add_parser("history", help="print each stored quota reading as a timestamped series")
+    add_common_arguments(history_parser)
+    history_parser.add_argument("--provider")
+    history_parser.add_argument("--account")
+    history_parser.add_argument("--seat")
+    history_parser.add_argument("--type", default="quota_usage", help="observation signal type (default: quota_usage)")
+    history_parser.add_argument("--since", help="ISO-8601 lower bound on capture time (inclusive)")
+    history_parser.add_argument("--until", help="ISO-8601 upper bound on capture time (inclusive)")
 
     attest_parser = subparsers.add_parser("attest", help="record a manual operator seat-state attestation")
     add_common_arguments(attest_parser)
@@ -505,7 +579,8 @@ def run(argv=None) -> int:
         print_json({"created": str(config_path), "schema_version": STARTER_CONFIG["schema_version"]})
         return 0
     config = load_config_or_exit(args.config)
-    store = ObservationStore(args.db)
+    # --db overrides config store.db_path; when omitted let config/default decide.
+    store = open_store(config, db_path=args.db)
     span = tracer.start_span(f"cli.{command}")
     try:
         if args.command == "serve":
@@ -766,6 +841,22 @@ def run(argv=None) -> int:
             ingest_ok = all(outcome["accepted"] for item in last_cycle for outcome in item["ingest_outcomes"])
             probes_ok = all(item["status"] == "ok" for item in last_cycle)
             return 0 if ingest_ok and probes_ok else 2
+        if args.command == "history":
+            try:
+                document = _history_readings(
+                    store,
+                    provider=args.provider,
+                    account=args.account,
+                    seat=args.seat,
+                    signal_type=args.type,
+                    since=args.since,
+                    until=args.until,
+                )
+            except ValueError as exc:
+                print(f"FAIL history: {exc}", file=sys.stderr)
+                return 2
+            print_json(document)
+            return 0
         if args.command == "attest":
             options = {
                 "provider": args.provider,

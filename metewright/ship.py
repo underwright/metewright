@@ -20,7 +20,9 @@ SHIP_SCHEMA = "metewright.observation-batch.v1"
 
 
 def _node_identity(store) -> str:
-    row = store.connection.execute("SELECT payload FROM observations ORDER BY sequence DESC LIMIT 1").fetchone()
+    row = store.connection.execute(
+        f"SELECT payload FROM {store._t('observations')} ORDER BY sequence DESC LIMIT 1"
+    ).fetchone()
     if not row:
         return "unknown"
     try:

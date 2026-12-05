@@ -55,7 +55,7 @@ def test_prune_deletes_and_rolls_up(tmp_path):
     assert summary["rollups_written"] == 1
     assert store.observation_count() == 2  # recent quota + recent health survive
     assert store.rollup_count() == 1
-    row = store.connection.execute("SELECT * FROM observation_rollups").fetchone()
+    row = store.connection.execute(f"SELECT * FROM {store._t('observation_rollups')}").fetchone()
     assert row["min_used"] == 50 and row["max_used"] == 60 and row["last_used"] == 60
     assert row["observation_count"] == 2
 
@@ -64,7 +64,7 @@ def test_prune_restores_append_only_trigger(tmp_path):
     store = _seeded_store(tmp_path)
     store.prune(health_days=5, observation_days=30, rollup_days=20)
     with pytest.raises(sqlite3.IntegrityError):
-        store.connection.execute("DELETE FROM observations")
+        store.connection.execute(f"DELETE FROM {store._t('observations')}")
 
 
 def test_prune_export_writes_jsonl(tmp_path):
@@ -90,7 +90,7 @@ def test_prune_rolls_up_non_percent_used(tmp_path):
     summary = store.prune(health_days=5, observation_days=30, rollup_days=20)
     assert summary["observations_deleted"] == 1
     assert summary["rollups_written"] == 1
-    row = store.connection.execute("SELECT * FROM observation_rollups").fetchone()
+    row = store.connection.execute(f"SELECT * FROM {store._t('observation_rollups')}").fetchone()
     assert row["unit"] == "requests" and row["max_used"] == 5000
 
 

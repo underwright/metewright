@@ -1,35 +1,71 @@
-def test_quota_lines_reports_every_window(tmp_path):
-    """gh-59: a seat with N quota windows emits N rows with window labels."""
-    import json
+from __future__ import annotations
 
-    from metewright.cli import _quota_lines
-    from metewright.store import ObservationStore
+import json
+from pathlib import Path
 
-    store = ObservationStore(tmp_path / "mw.db")
-    base = json.loads(open("examples/observations/valid-quota-usage.json").read())
-    obs1 = dict(base)
-    obs2 = json.loads(json.dumps(base))
-    obs2["observation_id"] = "obs-w2"
-    obs2["idempotency_key"] = "k2"
-    obs2["signal"] = dict(obs2["signal"])
-    obs2["signal"]["window"] = {"kind": "rolling", "duration": "P7D"}
-    obs2["signal"]["facts"] = {"used": 10, "limit": 100, "reset_at": "2026-12-14T00:00:00Z", "limit_kind": "weekly_all"}
-    obs1["signal"]["facts"] = dict(obs1["signal"]["facts"], limit_kind="session")
-    store.ingest(obs1)
-    store.ingest(obs2)
+from metewright.cli import _quota_lines, print_quotas
+from metewright.ingest import ingest_validated
+from metewright.store import SqliteStore
 
-    doc = _quota_lines(store, {"seats": []})
-    rows = [r for r in doc["seats"] if r["seat"].startswith("claude")]
-    assert len(rows) == 2
-    labels = sorted(r["window"] for r in rows)
-    assert labels == ["P7D/weekly_all", "PT5H/session"]
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = {"seats": [{"provider": "claude", "account": "work", "seat": "primary"}]}
 
 
-def test_quota_lines_fallback_single_row(tmp_path):
-    from metewright.cli import _quota_lines
-    from metewright.store import ObservationStore
+def _quota(window_duration, limit_kind, used, limit):
+    obs = json.loads((ROOT / "examples/observations/valid-quota-usage.json").read_text())
+    obs["observation_id"] = f"obs-{limit_kind}"
+    obs["idempotency_key"] = f"claude/work/primary/quota/{limit_kind}"
+    obs["signal"] = {
+        "type": "quota_usage",
+        "unit": "percent",
+        "window": {"kind": "rolling", "duration": window_duration},
+        "facts": {"used": used, "limit": limit, "limit_kind": limit_kind, "reset_at": "2026-12-05T12:00:00Z"},
+    }
+    return obs
 
-    store = ObservationStore(tmp_path / "mw.db")
-    doc = _quota_lines(store, {"seats": [{"provider": "ghost", "seat": "s"}]})
-    ghost = [r for r in doc["seats"] if r["seat"].startswith("ghost")]
-    assert len(ghost) == 1 and ghost[0]["window"] == "-" and ghost[0]["quota"] == "-"
+
+def _seat_state():
+    obs = json.loads((ROOT / "examples/observations/valid-quota-usage.json").read_text())
+    obs["observation_id"] = "obs-state"
+    obs["idempotency_key"] = "claude/work/primary/state"
+    obs["signal"] = {
+        "type": "seat_state",
+        "unit": None,
+        "window": None,
+        "facts": {"state": "available", "reset_at": None},
+    }
+    return obs
+
+
+def test_quota_lines_reports_every_window():
+    store = SqliteStore(":memory:")
+    try:
+        assert ingest_validated(store, _quota("PT5H", "session", 40, 100))["accepted"]
+        assert ingest_validated(store, _quota("P7D", "weekly_all", 90, 100))["accepted"]
+
+        document = _quota_lines(store, CONFIG)
+
+        assert len(document["seats"]) == 2
+        windows = {row["window"]: row for row in document["seats"]}
+        assert set(windows) == {"PT5H/session", "P7D/weekly_all"}
+        assert windows["PT5H/session"]["quota"].startswith("40/100 percent")
+        assert windows["P7D/weekly_all"]["quota"].startswith("90/100 percent")
+    finally:
+        store.close()
+
+
+def test_quota_lines_falls_back_when_no_quota_signal(capsys):
+    store = SqliteStore(":memory:")
+    try:
+        assert ingest_validated(store, _seat_state())["accepted"]
+
+        document = _quota_lines(store, CONFIG)
+        print_quotas(document)
+
+        assert len(document["seats"]) == 1
+        row = document["seats"][0]
+        assert row["window"] == "-"
+        assert row["quota"] == "-"
+        assert "WINDOW" in capsys.readouterr().out
+    finally:
+        store.close()
