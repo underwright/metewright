@@ -5,3 +5,7 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+.coverage
+htmlcov/
+.pytest_cache/

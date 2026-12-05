@@ -380,6 +380,7 @@ source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 python -m compileall -q scripts
 python -m compileall -q metewright
+python -m pytest --cov --cov-report=term-missing -q
 python scripts/validate_snapshot.py
 python scripts/validate_observation.py
 python scripts/validate_service_scaffold.py
@@ -398,6 +399,8 @@ python scripts/validate_reset_times.py
 python scripts/validate_mcp.py
 python scripts/validate_allocation.py
 python scripts/validate_dashboard.py
+python scripts/validate_store_contract.py
+python scripts/validate_adr_rubric.py
 python scripts/validate_mvp_e2e.py
 python scripts/validate_packaging.py
 python scripts/validate_repo_hygiene.py
@@ -406,7 +409,9 @@ ruff format --check metewright scripts
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the validation-script convention and
-security expectations.
+security expectations. Engineering principles and significant decisions are recorded
+as ADRs in [`docs/adr/`](docs/adr/README.md) (TDD, >=85% automated coverage target,
+DDD boundaries, ABC interfaces).
 
 ## Status
 

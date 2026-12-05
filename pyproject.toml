@@ -26,3 +26,25 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+branch = true
+# Ratchet gate: ADR-critical modules enforced at >=85% now.
+# Expand this list as tests are added (config/predict/reset_times/metrics/probes next).
+source = [
+  "metewright.store",
+  "metewright.security",
+  "metewright.validation",
+  "metewright.derive",
+  "metewright.ingest",
+  "metewright.service",
+]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = false
