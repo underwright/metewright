@@ -215,6 +215,32 @@ def _validate_probes(seat, path):
                 raise ValueError(f"{probe_path}.{field} must be a positive number")
 
 
+def _validate_store(config):
+    if "store" not in config:
+        return
+    store = config["store"]
+    if not isinstance(store, dict):
+        raise ValueError("config store must be an object")
+    backend = store.get("backend", "sqlite")
+    if backend not in {"sqlite", "postgres"}:
+        raise ValueError("config store.backend must be sqlite or postgres")
+    if "db_path" in store and (not isinstance(store["db_path"], str) or not store["db_path"]):
+        raise ValueError("config store.db_path must be a non-empty string")
+    if "dsn" in store and (not isinstance(store["dsn"], str) or not store["dsn"]):
+        raise ValueError("config store.dsn must be a non-empty string")
+    if backend == "postgres" and not store.get("dsn"):
+        raise ValueError("config store.dsn is required for postgres backend")
+    if "table_prefix" in store:
+        prefix = store["table_prefix"]
+        if (
+            not isinstance(prefix, str)
+            or not prefix
+            or not prefix.replace("_", "").isalnum()
+            or not prefix[0].isalpha()
+        ):
+            raise ValueError("config store.table_prefix must be alphanumeric/underscore and start with a letter")
+
+
 def load_config(path: str | None) -> dict:
     if path is None:
         return {"schema_version": "metewright.config.v1", "seats": []}
@@ -266,6 +292,7 @@ def load_config(path: str | None) -> dict:
             seat["capabilities"] = {**inherited, **seat.get("capabilities", {})}
     _validate_service(config)
     _validate_retention(config)
+    _validate_store(config)
     secret_error = _contains_secretish_key(config)
     if secret_error:
         raise ValueError(secret_error)

@@ -146,10 +146,16 @@ metewright journal --db /tmp/metewright.db
 metewright serve --db /tmp/metewright.db --host 127.0.0.1 --port 8780
 ```
 
-The SQLite observation journal is append-only at the database layer, enforces
+The observation journal is append-only at the database layer, enforces
 idempotency keys, validates observations against `metewright.observation.v1`,
 and never stores credentials. Optional seat configuration uses
 `metewright.config.v1`; see [`examples/config/basic.json`](examples/config/basic.json).
+
+Storage is interface-based (`Store` ABC): SQLite is the default (`SqliteStore`),
+and PostgreSQL is supported via `PgStore` (`pip install 'metewright[postgres]'`).
+Select with config `store.backend` (`sqlite` or `postgres`) plus `store.db_path`/`store.dsn`;
+`store.table_prefix` (default `metewright_`) namespaces all tables/indexes/triggers so
+Metewright can coexist in a shared database (e.g. alongside Underwright) without collisions.
 Validate the scaffold with:
 
 ```bash
@@ -219,6 +225,23 @@ Validate the config-driven monitoring flow with:
 
 ```bash
 python scripts/validate_monitor.py
+```
+
+Every collected reading is appended to the journal, including repeated polls
+whose source values are unchanged. Export the retained quota series for
+time-series or correlation work with:
+
+```bash
+metewright history --config ~/.metewright/config.json --db ~/.metewright/metewright.db
+metewright history --provider claude --seat primary --since 2026-12-01T00:00:00Z --db ~/.metewright/metewright.db
+```
+
+Each `metewright.history.v1` reading carries both `captured_at` (when the
+collector stored it) and `observed_at` (when the provider reported it true),
+plus the window label, usage facts, and provenance. Validate it with:
+
+```bash
+python scripts/validate_history.py
 ```
 
 The service security baseline is enforced in

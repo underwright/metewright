@@ -18,7 +18,7 @@ We also need consistent engineering standards for new work (including agent-auth
 ### 1. Follow a storage-contract pattern modeled on Underwright
 
 - Define a storage interface as a Python ABC (`metewright.store.Store`).
-- Keep `ObservationStore` as the SQLite implementation of that ABC (`SqliteStore` alias may be added when useful).
+- Provide concrete `SqliteStore` and `PgStore` implementations plus `open_store(config, db_path=...)` selection.
 - Callers (CLI/API/service/MCP/probes orchestration) should depend on the `Store` contract, not SQLite details.
 - New persistence backends must implement the ABC without changing callers.
 - Storage methods must preserve existing contracts: sanitized payloads, idempotent ingest, append-only observation journal, explicit domain errors (`IdempotencyConflictError`, `LeaseUnavailableError`), and deterministic reads.
