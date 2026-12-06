@@ -2721,20 +2721,7 @@ class AntigravityUsageProbe(Probe):
         binary = find_agy_binary(options)
         if not binary:
             return {"available": False, "detail": "agy CLI not found"}
-        try:
-            result = subprocess.run(
-                [binary, "usage", "--help"],
-                text=True,
-                capture_output=True,
-                timeout=min(_float_option(options, "timeout", 10), 3.0),
-                env=os.environ.copy(),
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return {"available": False, "detail": f"cannot inspect agy usage: {type(exc).__name__}"}
-        available = result.returncode == 0
-        detail = "agy usage available" if available else "agy usage unavailable"
-        return {"available": available, "detail": detail}
+        return {"available": True, "detail": f"binary={binary}"}
 
     def collect(self, options: dict) -> ProbeResult:
         started = time.monotonic()
