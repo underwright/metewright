@@ -88,11 +88,20 @@ jobs:
       - name: Run store contract validation harness
         run: python scripts/validate_store_contract.py
 
+      - name: Run store backend validation harness
+        run: python scripts/validate_store_backends.py
+
       - name: Run ADR/rubric governance validation harness
         run: python scripts/validate_adr_rubric.py
 
       - name: Run quota MVP validation harness
         run: python scripts/validate_quotas_mvp.py
+
+      - name: Run quota history validation harness
+        run: python scripts/validate_history.py
+
+      - name: Run required-agent status validation harness
+        run: python scripts/validate_agents_status.py
 
       - name: Run MVP end-to-end validation harness
         run: python scripts/validate_mvp_e2e.py

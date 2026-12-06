@@ -5,9 +5,15 @@ import time
 from importlib.metadata import version
 from pathlib import Path
 
+from metewright.agents import (
+    agents_status_document,
+    load_required_file,
+    parse_agent_arg,
+    print_agents_status,
+)
 from metewright.api import availability_response, resolve_identity_key
 from metewright.config import load_config, normalize_probe_config
-from metewright.derive import utc_now
+from metewright.derive import format_time, utc_now
 from metewright.ingest import ingest_validated
 from metewright.mcp import serve_mcp
 from metewright.metrics import compute_metrics, replay_from_journal
@@ -15,7 +21,7 @@ from metewright.probes import PROBES, ProbeResult, base_observation, failure_obs
 from metewright.security import redact_text, sanitize_observation, service_config, service_security_error
 from metewright.server import serve
 from metewright.service import status_document
-from metewright.store import IdempotencyConflictError, ObservationStore
+from metewright.store import IdempotencyConflictError, open_store
 from metewright.validation import validate_observation
 
 DEFAULT_DB = "~/.metewright/metewright.db"
@@ -37,6 +43,76 @@ def print_json(document):
     print(json.dumps(document, indent=2))
 
 
+def _window_label(signal):
+    facts = signal.get("facts", {})
+    window = signal.get("window") or {}
+    return str(facts.get("limit_kind") or facts.get("model") or window.get("duration") or window.get("kind") or "quota")
+
+
+def _history_readings(store, provider=None, account=None, seat=None, signal_type="quota_usage", since=None, until=None):
+    from metewright.derive import parse_time
+
+    lower = parse_time(since, "since") if since else None
+    upper = parse_time(until, "until") if until else None
+    readings = []
+    for entry in store.journal():
+        observation = entry["observation"]
+        signal = observation.get("signal", {})
+        identity = observation.get("identity", {})
+        if signal_type and signal.get("type") != signal_type:
+            continue
+        if provider is not None and identity.get("provider") != provider:
+            continue
+        if account is not None and identity.get("account") != account:
+            continue
+        if seat is not None and identity.get("seat") != seat:
+            continue
+        captured_at = entry["ingested_at"]
+        if lower is not None or upper is not None:
+            captured = parse_time(captured_at, "captured_at")
+            if lower is not None and captured < lower:
+                continue
+            if upper is not None and captured > upper:
+                continue
+        facts = signal.get("facts", {})
+        readings.append(
+            {
+                "sequence": entry["sequence"],
+                "captured_at": captured_at,
+                "observed_at": observation["observed_at"],
+                "stale_after": observation["stale_after"],
+                "observation_id": observation["observation_id"],
+                "identity": {
+                    "provider": identity.get("provider"),
+                    "account": identity.get("account"),
+                    "seat": identity.get("seat"),
+                },
+                "provenance": observation.get("provenance"),
+                "unit": signal.get("unit"),
+                "window": signal.get("window"),
+                "window_label": _window_label(signal),
+                "used": facts.get("used"),
+                "limit": facts.get("limit"),
+                "reset_at": facts.get("reset_at"),
+                "facts": facts,
+            }
+        )
+    return {
+        "schema_version": "metewright.history.v1",
+        "generated_at": format_time(utc_now()),
+        "filters": {
+            "provider": provider,
+            "account": account,
+            "seat": seat,
+            "type": signal_type,
+            "since": since,
+            "until": until,
+        },
+        "count": len(readings),
+        "readings": readings,
+    }
+
+
 def _quota_lines(store, config):
     from metewright.derive import latest_capacity_signals
 
@@ -47,32 +123,44 @@ def _quota_lines(store, config):
         label = "/".join([x for x in [ident.get("provider"), ident.get("account"), ident.get("seat")] if x])
         obs = store.observations_for_identity(ident["provider"], ident.get("account"), ident["seat"])
         signals = latest_capacity_signals(obs)
-        quota = next((s for s in signals if s["signal"]["type"] == "quota_usage"), None)
-        if quota:
-            facts = quota["signal"].get("facts", {})
-            used = facts.get("used")
-            limit = facts.get("limit")
-            unit = quota["signal"].get("unit") or facts.get("unit") or ""
-            pct = ""
-            if isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit:
-                pct = f" ({(used / limit) * 100:.0f}% used)"
-            quota_str = f"{used}/{limit} {unit}{pct}".strip()
-            reset = facts.get("reset_at") or seat.get("reset_at") or "-"
-        else:
-            quota_str = "-"
-            reset = seat.get("reset_at") or "-"
+        quotas = [s for s in signals if s["signal"]["type"] == "quota_usage"]
         freshness = seat.get("freshness", {})
-        fresh = freshness.get("status", "unknown")
-        lines.append(
-            {
-                "seat": label,
-                "state": seat.get("state"),
-                "quota": quota_str,
-                "reset_at": reset,
-                "freshness": fresh,
-                "observations": seat.get("observation_count", 0),
-            }
-        )
+        fresh = "fresh" if freshness.get("fresh") else ("stale" if freshness.get("stale") else "unknown")
+        if quotas:
+            for quota in quotas:
+                facts = quota["signal"].get("facts", {})
+                used = facts.get("used")
+                limit = facts.get("limit")
+                unit = quota["signal"].get("unit") or facts.get("unit") or ""
+                pct = ""
+                if isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit:
+                    pct = f" ({(used / limit) * 100:.0f}% used)"
+                quota_str = f"{used}/{limit} {unit}{pct}".strip()
+                reset = facts.get("reset_at") or seat.get("reset_at") or "-"
+                window_label = _window_label(quota["signal"])
+                lines.append(
+                    {
+                        "seat": label,
+                        "window": str(window_label),
+                        "state": seat.get("state"),
+                        "quota": quota_str,
+                        "reset_at": reset,
+                        "freshness": fresh,
+                        "observations": seat.get("observation_count", 0),
+                    }
+                )
+        else:
+            lines.append(
+                {
+                    "seat": label,
+                    "window": "-",
+                    "state": seat.get("state"),
+                    "quota": "-",
+                    "reset_at": seat.get("reset_at") or "-",
+                    "freshness": fresh,
+                    "observations": seat.get("observation_count", 0),
+                }
+            )
     return {
         "schema_version": "metewright.quotas.v1",
         "generated_at": status["generated_at"],
@@ -86,18 +174,22 @@ def print_quotas(document):
     if not document["seats"]:
         print("(no seats configured/observed)")
         return
-    header = f"{'SEAT':<40} {'STATE':<12} {'QUOTA':<28} {'RESET':<26} FRESH"
+    header = f"{'SEAT':<40} {'WINDOW':<16} {'STATE':<12} {'QUOTA':<28} {'RESET':<26} FRESH"
     print(header)
     print("-" * len(header))
     for row in document["seats"]:
         print(
-            f"{row['seat']:<40} {str(row['state']):<12} {str(row['quota']):<28} "
-            f"{str(row['reset_at']):<26} {row['freshness']}"
+            f"{row['seat']:<40} {str(row.get('window', '-')):<16} {str(row['state']):<12} "
+            f"{str(row['quota']):<28} {str(row['reset_at']):<26} {row['freshness']}"
         )
 
 
 def add_common_arguments(parser):
-    parser.add_argument("--db", default=DEFAULT_DB, help=f"SQLite database path (default: {DEFAULT_DB})")
+    parser.add_argument(
+        "--db",
+        default=None,
+        help=f"Store database path (default: {DEFAULT_DB}; config store.db_path may override when omitted)",
+    )
     parser.add_argument(
         "--config", default=DEFAULT_CONFIG, help=f"metewright.config.v1 JSON file (default: {DEFAULT_CONFIG})"
     )
@@ -170,6 +262,32 @@ def build_parser():
     add_common_arguments(quotas_parser)
     quotas_parser.add_argument("--no-collect", action="store_true", help="display from existing journal only")
     quotas_parser.add_argument("--json", action="store_true", help="emit JSON instead of human-readable summary")
+
+    history_parser = subparsers.add_parser("history", help="print each stored quota reading as a timestamped series")
+    add_common_arguments(history_parser)
+    history_parser.add_argument("--provider")
+    history_parser.add_argument("--account")
+    history_parser.add_argument("--seat")
+    history_parser.add_argument("--type", default="quota_usage", help="observation signal type (default: quota_usage)")
+    history_parser.add_argument("--since", help="ISO-8601 lower bound on capture time (inclusive)")
+    history_parser.add_argument("--until", help="ISO-8601 upper bound on capture time (inclusive)")
+
+    agents_parser = subparsers.add_parser(
+        "agents-status", help="report launch readiness for an explicit list of required harness@node agents"
+    )
+    add_common_arguments(agents_parser)
+    agents_parser.add_argument(
+        "--required-file", help="required-agent JSON document ({\"required\": [...]}); use '-' for stdin"
+    )
+    agents_parser.add_argument(
+        "--agent",
+        action="append",
+        default=[],
+        metavar="AGENT_ID=PROVIDER/SEAT",
+        help="required agent mapping AGENT_ID=PROVIDER/SEAT or AGENT_ID=PROVIDER/ACCOUNT/SEAT (repeatable)",
+    )
+    agents_parser.add_argument("--json", action="store_true", help="emit JSON instead of a human-readable table")
+    agents_parser.add_argument("--strict", action="store_true", help="exit 2 unless every required agent is launchable")
 
     attest_parser = subparsers.add_parser("attest", help="record a manual operator seat-state attestation")
     add_common_arguments(attest_parser)
@@ -336,7 +454,8 @@ def run(argv=None) -> int:
         print_json({"created": str(config_path), "schema_version": STARTER_CONFIG["schema_version"]})
         return 0
     config = load_config_or_exit(args.config)
-    store = ObservationStore(args.db)
+    # --db overrides config store.db_path; when omitted let config/default decide.
+    store = open_store(config, db_path=args.db)
     try:
         if args.command == "serve":
             service = service_config(config)
@@ -474,6 +593,61 @@ def run(argv=None) -> int:
             ingest_ok = all(outcome["accepted"] for item in last_cycle for outcome in item["ingest_outcomes"])
             probes_ok = all(item["status"] == "ok" for item in last_cycle)
             return 0 if ingest_ok and probes_ok else 2
+        if args.command == "history":
+            try:
+                document = _history_readings(
+                    store,
+                    provider=args.provider,
+                    account=args.account,
+                    seat=args.seat,
+                    signal_type=args.type,
+                    since=args.since,
+                    until=args.until,
+                )
+            except ValueError as exc:
+                print(f"FAIL history: {exc}", file=sys.stderr)
+                return 2
+            print_json(document)
+            return 0
+        if args.command == "agents-status":
+            items = []
+            if args.required_file:
+                try:
+                    loaded = load_required_file(args.required_file)
+                except (OSError, ValueError) as exc:
+                    print(f"FAIL agents-status: cannot load required file: {exc}", file=sys.stderr)
+                    return 2
+                if isinstance(loaded, list):
+                    items.extend(loaded)
+                elif isinstance(loaded, dict):
+                    value = loaded.get("required", loaded.get("agents", []))
+                    if not isinstance(value, list):
+                        print("FAIL agents-status: required file must contain a 'required' array", file=sys.stderr)
+                        return 2
+                    items.extend(value)
+                else:
+                    print("FAIL agents-status: required file must be an object or array", file=sys.stderr)
+                    return 2
+            try:
+                items.extend(parse_agent_arg(value) for value in args.agent)
+            except ValueError as exc:
+                print(f"FAIL agents-status: {exc}", file=sys.stderr)
+                return 2
+            if not items:
+                print("FAIL agents-status: provide --required-file and/or --agent", file=sys.stderr)
+                return 2
+            try:
+                document = agents_status_document(store, config, {"required": items})
+            except ValueError as exc:
+                print(f"FAIL agents-status: {exc}", file=sys.stderr)
+                return 2
+            if args.json:
+                print_json(document)
+            else:
+                print_agents_status(document)
+            if args.strict and not all(agent["launchable"] for agent in document["agents"]):
+                return 2
+            return 0
         if args.command == "attest":
             options = {
                 "provider": args.provider,

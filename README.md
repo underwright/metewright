@@ -55,6 +55,18 @@ Metewright is the missing layer: **distributed quota inventory + pre-flight
 allocation + reset/exhaustion prediction**, exposed as a service any
 orchestrator can consult.
 
+## Current capabilities
+
+- **Observation contract + local store**: validates and appends `metewright.observation.v1` records to an append-only journal (SQLite default; Postgres optional) with idempotency/conflict handling.
+- **Multi-window quota status**: `metewright quotas` shows every reported quota window per seat (e.g. session/weekly/model windows), with freshness, reset, and observation counts.
+- **Timeseries history**: `metewright history` returns `metewright.history.v1` readings (`captured_at`, `observed_at`, window/unit/used/limit/reset/facts) for correlation and time-series analysis; repeated polls retain distinct captures.
+- **Derived status/availability**: `status`/`availability` expose explicit state, freshness, provenance, and reset evidence; unknown/stale data is never silently promoted to usable.
+- **Required-agent status**: `metewright agents-status` maps an explicit `harness@node` list to seat identities and returns `metewright.agents-status.v1` (`status`, `launchable`, reasons, freshness, reset, every quota window); missing/stale/conflicting evidence is never launchable.
+- **Collection/probes**: config-driven probe collection (`collect`, `monitor`, `quotas`) with sanitized passive/active probe records.
+- **HTTP API + dashboard + MCP**: local `/v1` JSON API, standalone dashboard, and MCP stdio tools (`quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`).
+- **Allocation/prediction primitives**: advisory pick/lease/consumption endpoints and deterministic burn-rate/reset parsing utilities.
+- **Storage backends**: SQLite (`store.backend=sqlite`, default) or Postgres (`store.backend=postgres`, DSN) with table-prefix coexistence for shared databases.
+
 ## What it is (and is not)
 
 | It is | It is not |
@@ -146,10 +158,16 @@ metewright journal --db /tmp/metewright.db
 metewright serve --db /tmp/metewright.db --host 127.0.0.1 --port 8780
 ```
 
-The SQLite observation journal is append-only at the database layer, enforces
+The observation journal is append-only at the database layer, enforces
 idempotency keys, validates observations against `metewright.observation.v1`,
 and never stores credentials. Optional seat configuration uses
 `metewright.config.v1`; see [`examples/config/basic.json`](examples/config/basic.json).
+
+Storage is interface-based (`Store` ABC): SQLite is the default (`SqliteStore`),
+and PostgreSQL is supported via `PgStore` (`pip install 'metewright[postgres]'`).
+Select with config `store.backend` (`sqlite` or `postgres`) plus `store.db_path`/`store.dsn`;
+`store.table_prefix` (default `metewright_`) namespaces all tables/indexes/triggers so
+Metewright can coexist in a shared database (e.g. alongside Underwright) without collisions.
 Validate the scaffold with:
 
 ```bash
@@ -221,6 +239,23 @@ Validate the config-driven monitoring flow with:
 python scripts/validate_monitor.py
 ```
 
+Every collected reading is appended to the journal, including repeated polls
+whose source values are unchanged. Export the retained quota series for
+time-series or correlation work with:
+
+```bash
+metewright history --config ~/.metewright/config.json --db ~/.metewright/metewright.db
+metewright history --provider claude --seat primary --since 2026-12-01T00:00:00Z --db ~/.metewright/metewright.db
+```
+
+Each `metewright.history.v1` reading carries both `captured_at` (when the
+collector stored it) and `observed_at` (when the provider reported it true),
+plus the window label, usage facts, and provenance. Validate it with:
+
+```bash
+python scripts/validate_history.py
+```
+
 The service security baseline is enforced in
 [`docs/security-privacy-baseline.md`](docs/security-privacy-baseline.md): local
 loopback binding by default, explicit TLS/auth declarations for remote mode,
@@ -261,6 +296,40 @@ the replayable validation command is:
 ```bash
 python scripts/validate_mvp_e2e.py
 ```
+
+## Underwright integration
+
+Metewright is the capacity/quota evidence source; Underwright remains the orchestrator/launch gate. See [`docs/underwright-integration.md`](docs/underwright-integration.md) for the consumption path.
+
+`metewright agents-status` takes an explicit required list of `harness@node` agents, maps each to a Metewright seat, and returns `metewright.agents-status.v1`:
+
+- Canonical required-agent key: `harness@node` (Underwright dispatch/worker target). `provider` defaults to the harness, `seat` defaults to `default`, and `account` is optional.
+- Per agent: `status` (`ready|constrained|exhausted|blocked|stale|unknown|missing`), `launchable`, `reasons[]`, freshness/provenance, `reset_at`, and every quota window.
+- Conservative: missing/stale/conflicting evidence is never launchable; any exhausted window blocks (unless its reset already passed); `constrained` is launchable with a warning, matching Underwright's `quotaAllows` unless exhausted.
+
+Required-list shape:
+
+```json
+{
+  "required": [
+    {
+      "agent_id": "codex@dev-eastus2",
+      "node": "dev-eastus2",
+      "harness": "codex",
+      "provider": "codex",
+      "account": "work",
+      "seat": "primary"
+    }
+  ]
+}
+```
+
+```bash
+metewright agents-status --required-file required.json --json
+metewright agents-status --agent codex@dev-eastus2=codex/work/primary --strict
+```
+
+Also available as `POST /v1/agents/status` (body `{"required": [...]}`) and the MCP `agents_status` tool. Underwright should treat `launchable` as advisory capacity evidence and keep its existing node attestation/policy gate authoritative.
 
 ## Standalone dashboard
 

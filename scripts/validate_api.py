@@ -89,7 +89,14 @@ def openapi_contract_errors():
         errors.append("openapi version is not 3.1.0")
     if not document.get("info", {}).get("version"):
         errors.append("info.version is missing")
-    expected = {"/v1/availability", "/v1/observations", "/v1/forecast", "/v1/pick", "/v1/status"}
+    expected = {
+        "/v1/availability",
+        "/v1/observations",
+        "/v1/forecast",
+        "/v1/pick",
+        "/v1/status",
+        "/v1/agents/status",
+    }
     actual = set(document.get("paths", {}))
     if not expected <= actual:
         errors.append(f"missing paths: {sorted(expected - actual)}")
@@ -99,6 +106,7 @@ def openapi_contract_errors():
         "/v1/forecast": "get",
         "/v1/pick": "post",
         "/v1/status": "get",
+        "/v1/agents/status": "post",
     }
     for path_name, method in methods.items():
         if method not in document.get("paths", {}).get(path_name, {}):
@@ -382,6 +390,41 @@ def main():
                 "negative: duplicate pick topology nodes are rejected",
                 bad_nodes[0] == 422 and bad_nodes[1].get("error") == "invalid_pick_request",
                 str(bad_nodes),
+            )
+
+            agents_request = {
+                "required": [
+                    {
+                        "agent_id": "claude@node-a",
+                        "harness": "claude",
+                        "provider": "claude",
+                        "account": "work",
+                        "seat": "primary",
+                    }
+                ]
+            }
+            agents = request_full(base + "/v1/agents/status", "POST", agents_request)
+            agents_ok = agents[0] == 200
+            if agents_ok:
+                body = agents[1]
+                agent = (body.get("agents") or [{}])[0]
+                agents_ok = (
+                    body.get("schema_version") == "metewright.agents-status.v1"
+                    and agent.get("status") == "ready"
+                    and agent.get("launchable") is True
+                    and agents[2].get("Cache-Control") == "no-store"
+                )
+            failures += not report(
+                "positive: POST /v1/agents/status reports ready launchable required agents",
+                agents_ok,
+                str(agents),
+            )
+
+            bad_agents = request_json(base + "/v1/agents/status", "POST", {"required": []})
+            failures += not report(
+                "negative: POST /v1/agents/status rejects an empty required list",
+                bad_agents[0] == 422 and bad_agents[1].get("error") == "invalid_required_agents",
+                str(bad_agents),
             )
 
             invalid_observation = json.loads(json.dumps(observations[0]))

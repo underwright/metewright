@@ -53,6 +53,7 @@ class Probe:
 
 def base_observation(options: dict, signal: dict, provenance_kind: str, source: str) -> dict:
     observed_at = options.get("observed_at") or utc_now()
+    capture_nonce = options.get("capture_nonce") or uuid.uuid4().hex
     key_material = json.dumps(
         {
             "source": source,
@@ -60,6 +61,7 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
             "account": options["account"],
             "seat": options["seat"],
             "observed_at": observed_at,
+            "capture_nonce": capture_nonce,
             "signal": signal,
         },
         sort_keys=True,
@@ -142,7 +144,7 @@ class ClaudeCodeUsageProbe(Probe):
         if options.get("claude_recorded_response"):
             available = Path(options["claude_recorded_response"]).is_file()
             return {"available": available, "detail": "recorded response fixture"}
-        config_dir = Path(options.get("claude_config_dir", "~/.claude")).expanduser()
+        config_dir = Path(options.get("claude_config_dir") or "~/.claude").expanduser()
         return {"available": (config_dir / ".credentials.json").is_file(), "detail": f"config_dir={config_dir}"}
 
     def collect(self, options: dict) -> ProbeResult:
@@ -175,7 +177,7 @@ class ClaudeCodeUsageProbe(Probe):
             )
 
     def _fetch_live(self, options: dict) -> dict:
-        config_dir = Path(options.get("claude_config_dir", "~/.claude")).expanduser()
+        config_dir = Path(options.get("claude_config_dir") or "~/.claude").expanduser()
         credentials_path = config_dir / ".credentials.json"
         try:
             credentials = json.loads(credentials_path.read_text(encoding="utf-8"))
@@ -188,7 +190,7 @@ class ClaudeCodeUsageProbe(Probe):
             raise AuthError("Claude OAuth access token is absent; authenticate with Claude Code")
         if expires_at and float(expires_at) / 1000 <= time.time():
             raise AuthError("Claude OAuth access token is expired; refresh through Claude Code")
-        usage_url = options.get("claude_usage_url", CLAUDE_USAGE_URL)
+        usage_url = options.get("claude_usage_url") or CLAUDE_USAGE_URL
         if usage_url != CLAUDE_USAGE_URL:
             host = urllib.parse.urlsplit(usage_url).hostname
             if host not in {"127.0.0.1", "localhost", "::1"}:
@@ -1375,20 +1377,7 @@ class AntigravityUsageProbe(Probe):
         binary = find_agy_binary(options)
         if not binary:
             return {"available": False, "detail": "agy CLI not found"}
-        try:
-            result = subprocess.run(
-                [binary, "usage", "--help"],
-                text=True,
-                capture_output=True,
-                timeout=min(float(options.get("timeout", 10)), 3.0),
-                env=os.environ.copy(),
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return {"available": False, "detail": f"cannot inspect agy usage: {type(exc).__name__}"}
-        available = result.returncode == 0
-        detail = "agy usage available" if available else "agy usage unavailable"
-        return {"available": available, "detail": detail}
+        return {"available": True, "detail": f"binary={binary}"}
 
     def collect(self, options: dict) -> ProbeResult:
         started = time.monotonic()

@@ -60,6 +60,21 @@ async def exercise_mcp(db_path, config_path):
             valid_observation = observation(datetime.now(timezone.utc))
             valid = await session.call_tool("report_quota_observation", {"observation": valid_observation})
             duplicate = await session.call_tool("report_quota_observation", {"observation": valid_observation})
+            agents = await session.call_tool(
+                "agents_status",
+                {
+                    "required": [
+                        {
+                            "agent_id": "claude@node-a",
+                            "harness": "claude",
+                            "provider": "claude",
+                            "account": "work",
+                            "seat": "primary",
+                        }
+                    ]
+                },
+            )
+            invalid_agents = await session.call_tool("agents_status", {"required": []})
             availability = await session.call_tool(
                 "quota_status", {"provider": "claude", "account": "work", "seat": "primary"}
             )
@@ -78,6 +93,8 @@ async def exercise_mcp(db_path, config_path):
                 "fleet_before": fleet_before,
                 "valid": valid,
                 "duplicate": duplicate,
+                "agents": agents,
+                "invalid_agents": invalid_agents,
                 "availability": availability,
                 "forecast": forecast,
                 "pick": pick,
@@ -124,9 +141,9 @@ def main():
             print(f"FAIL MCP validation harness could not exercise stdio server: {exc}")
             return 1
 
-    expected_tools = ["pick_capacity", "quota_forecast", "quota_status", "report_quota_observation"]
+    expected_tools = ["agents_status", "pick_capacity", "quota_forecast", "quota_status", "report_quota_observation"]
     failures += not report(
-        "positive: MCP initialize and tools/list expose the four quota tools",
+        "positive: MCP initialize and tools/list expose the five quota tools",
         results["initialized"].server_info.name == "metewright" and results["tool_names"] == expected_tools,
         json.dumps(results["tool_names"]),
     )
@@ -157,6 +174,20 @@ def main():
         availability.get("schema_version") == "metewright.availability.v1"
         and availability.get("snapshot", {}).get("state", {}).get("value") == "available"
         and availability.get("freshness", {}).get("fresh") is True
+    )
+    failures += not report(
+        "positive: agents_status reports ready launchable evidence",
+        structured(results["agents"]).get("schema_version") == "metewright.agents-status.v1"
+        and structured(results["agents"]).get("agents", [{}])[0].get("status") == "ready"
+        and structured(results["agents"]).get("agents", [{}])[0].get("launchable") is True,
+        json.dumps(structured(results["agents"]).get("agents", [{}])[0].get("status")),
+    )
+    failures += not report(
+        "negative: agents_status rejects an empty required list",
+        bool(
+            structured(results["invalid_agents"]).get("error") or getattr(results["invalid_agents"], "is_error", False)
+        ),
+        json.dumps(structured(results["invalid_agents"]))[:200],
     )
     failures += not report(
         "positive: quota_status uses the shared availability derivation path",
