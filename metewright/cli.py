@@ -9,6 +9,12 @@ import time
 from importlib.metadata import version
 from pathlib import Path
 
+from metewright.agents import (
+    agents_status_document,
+    load_required_file,
+    parse_agent_arg,
+    print_agents_status,
+)
 from metewright.alerts import emit_alerts, resolve_alerts, retry_pending_alerts
 from metewright.api import availability_response, resolve_identity_key
 from metewright.config import load_config, normalize_probe_config
@@ -199,7 +205,11 @@ def print_quotas(document):
 
 
 def add_common_arguments(parser):
-    parser.add_argument("--db", default=None, help=f"Store database path (default: {DEFAULT_DB}; config store.db_path may override when omitted)")
+    parser.add_argument(
+        "--db",
+        default=None,
+        help=f"Store database path (default: {DEFAULT_DB}; config store.db_path may override when omitted)",
+    )
     parser.add_argument(
         "--config",
         default=os.environ.get("MW_CONFIG") or DEFAULT_CONFIG,
@@ -303,6 +313,23 @@ def build_parser():
     history_parser.add_argument("--type", default="quota_usage", help="observation signal type (default: quota_usage)")
     history_parser.add_argument("--since", help="ISO-8601 lower bound on capture time (inclusive)")
     history_parser.add_argument("--until", help="ISO-8601 upper bound on capture time (inclusive)")
+
+    agents_parser = subparsers.add_parser(
+        "agents-status", help="report launch readiness for an explicit list of required harness@node agents"
+    )
+    add_common_arguments(agents_parser)
+    agents_parser.add_argument(
+        "--required-file", help="required-agent JSON document ({\"required\": [...]}); use '-' for stdin"
+    )
+    agents_parser.add_argument(
+        "--agent",
+        action="append",
+        default=[],
+        metavar="AGENT_ID=PROVIDER/SEAT",
+        help="required agent mapping AGENT_ID=PROVIDER/SEAT or AGENT_ID=PROVIDER/ACCOUNT/SEAT (repeatable)",
+    )
+    agents_parser.add_argument("--json", action="store_true", help="emit JSON instead of a human-readable table")
+    agents_parser.add_argument("--strict", action="store_true", help="exit 2 unless every required agent is launchable")
 
     attest_parser = subparsers.add_parser("attest", help="record a manual operator seat-state attestation")
     add_common_arguments(attest_parser)
@@ -856,6 +883,45 @@ def run(argv=None) -> int:
                 print(f"FAIL history: {exc}", file=sys.stderr)
                 return 2
             print_json(document)
+            return 0
+        if args.command == "agents-status":
+            items = []
+            if args.required_file:
+                try:
+                    loaded = load_required_file(args.required_file)
+                except (OSError, ValueError) as exc:
+                    print(f"FAIL agents-status: cannot load required file: {exc}", file=sys.stderr)
+                    return 2
+                if isinstance(loaded, list):
+                    items.extend(loaded)
+                elif isinstance(loaded, dict):
+                    value = loaded.get("required", loaded.get("agents", []))
+                    if not isinstance(value, list):
+                        print("FAIL agents-status: required file must contain a 'required' array", file=sys.stderr)
+                        return 2
+                    items.extend(value)
+                else:
+                    print("FAIL agents-status: required file must be an object or array", file=sys.stderr)
+                    return 2
+            try:
+                items.extend(parse_agent_arg(value) for value in args.agent)
+            except ValueError as exc:
+                print(f"FAIL agents-status: {exc}", file=sys.stderr)
+                return 2
+            if not items:
+                print("FAIL agents-status: provide --required-file and/or --agent", file=sys.stderr)
+                return 2
+            try:
+                document = agents_status_document(store, config, {"required": items})
+            except ValueError as exc:
+                print(f"FAIL agents-status: {exc}", file=sys.stderr)
+                return 2
+            if args.json:
+                print_json(document)
+            else:
+                print_agents_status(document)
+            if args.strict and not all(agent["launchable"] for agent in document["agents"]):
+                return 2
             return 0
         if args.command == "attest":
             options = {
