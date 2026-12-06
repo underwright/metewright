@@ -1377,84 +1377,6 @@ class PerplexityUsageProbe(CliStatusProbe):
         }
 
 
-class AwesomicUsageProbe(Probe):
-    """Awesomic is a hosted/self-hosted AI workspace, not a terminal CLI. There
-    is no local quota surface; the seat is reported status-only with a reason
-    that records what was detected (self-host checkout vs hosted-only)."""
-
-    name = "awesomic-usage-probe"
-    version = "0.1.0"
-    provider_name = "Awesomic"
-    harness_name = "awesomic"
-    no_quota_reason = "Awesomic workspace exposes no machine-readable quota/reset endpoint"
-
-    def _self_host_dir(self, options: dict) -> Path | None:
-        explicit = options.get("awesomic_dir")
-        candidates = [Path(explicit).expanduser()] if explicit else [Path("~/awesomic").expanduser()]
-        for candidate in candidates:
-            if (candidate / "awesomic").is_file() or (candidate / "docker-compose.yml").is_file():
-                return candidate
-        return None
-
-    def discover(self, options: dict) -> dict:
-        if options.get("awesomic_recorded_response") or options.get("probe_recorded_response"):
-            recorded = options.get("awesomic_recorded_response") or options.get("probe_recorded_response")
-            return {"available": Path(recorded).is_file(), "detail": "recorded response fixture"}
-        directory = self._self_host_dir(options)
-        binary = shutil.which("awesomic")
-        if directory:
-            return {"available": True, "detail": f"self-host checkout={directory}"}
-        if binary:
-            return {"available": True, "detail": f"launcher={binary}"}
-        # Hosted-only seats have no local surface — still collectible.
-        return {"available": True, "detail": "no local install; hosted workspace assumed"}
-
-    def collect(self, options: dict) -> ProbeResult:
-        started = time.monotonic()
-        try:
-            recorded = options.get("awesomic_recorded_response") or options.get("probe_recorded_response")
-            if recorded:
-                payload = json.loads(Path(recorded).read_text(encoding="utf-8"))
-                method = "recorded-response"
-                parsed = (
-                    payload if isinstance(payload, dict) else {"state": "unknown", "reason": "invalid recorded payload"}
-                )
-            else:
-                method = "workspace-detect"
-                directory = self._self_host_dir(options)
-                if directory:
-                    parsed = {
-                        "state": "unknown",
-                        "reason": f"{self.no_quota_reason} (self-host checkout at {directory})",
-                    }
-                else:
-                    parsed = {"state": "unknown", "reason": f"{self.no_quota_reason} (hosted; no local install)"}
-            obs = base_observation(
-                options,
-                {
-                    "type": "seat_state",
-                    "unit": None,
-                    "window": None,
-                    "facts": {
-                        "state": parsed.get("state", "unknown"),
-                        "reset_at": parsed.get("reset_at"),
-                        "reason": redact_text(str(parsed.get("reason", self.no_quota_reason)))[:300],
-                    },
-                },
-                "probe",
-                self.name,
-            )
-            return ProbeResult([obs], "ok", None, method, elapsed_ms(started))
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            return ProbeResult(
-                [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
-                "error",
-                "provider_error",
-                redact_text(str(exc)),
-                elapsed_ms(started),
-            )
-
-
 class AntigravityConfigurationError(ValueError):
     pass
 
@@ -1655,7 +1577,6 @@ def elapsed_ms(started: float) -> int:
 PROBES = {
     "fixture": FixtureProbe,
     "antigravity-usage-probe": AntigravityUsageProbe,
-    "awesomic-usage-probe": AwesomicUsageProbe,
     "claude-code-usage-probe": ClaudeCodeUsageProbe,
     "cline-usage-probe": ClineUsageProbe,
     "codex-appserver-probe": CodexAppServerProbe,

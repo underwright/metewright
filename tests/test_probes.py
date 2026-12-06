@@ -1,8 +1,9 @@
-"""Status-probe unit tests for gh-61 additions (kilo, perplexity, awesomic)."""
+"""Status-probe unit tests for gh-61 additions (kilo, perplexity)."""
+
 import json
 import stat
 
-from metewright.probes import AwesomicUsageProbe, KiloUsageProbe, PerplexityUsageProbe
+from metewright.probes import KiloUsageProbe, PerplexityUsageProbe
 
 OPTS = {"provider": "p", "account": "a", "seat": "s", "timeout": 5}
 
@@ -25,6 +26,7 @@ def states(result):
 
 
 # ---- Kilo (CliStatusProbe, `kilo auth list` -> N credentials) ---------------
+
 
 def test_kilo_authed_credentials_is_status_only(tmp_path):
     binary = fake_binary(tmp_path, "kilo", '#!/usr/bin/env sh\necho "2 credentials"\n')
@@ -56,6 +58,7 @@ def test_kilo_recorded_response(tmp_path):
 
 
 # ---- Perplexity (pplx --version + credential-surface auth check) ------------
+
 
 def test_perplexity_env_key_is_status_only(tmp_path, monkeypatch):
     binary = fake_binary(tmp_path, "pplx", '#!/usr/bin/env sh\necho "pplx 2026.07.30"\n')
@@ -91,38 +94,3 @@ def test_perplexity_missing_binary_is_misconfigured(tmp_path):
     result = PerplexityUsageProbe().collect({**OPTS, "probe_bin": str(tmp_path / "nope")})
     assert result.status == "error"
     assert result.error_class == "misconfigured"
-
-
-# ---- Awesomic (hosted/self-host workspace, no binary) -----------------------
-
-def test_awesomic_self_host_checkout_detected(tmp_path):
-    checkout = tmp_path / "awesomic"
-    checkout.mkdir()
-    (checkout / "awesomic").write_text("#!/usr/bin/env sh\n")
-    result = AwesomicUsageProbe().collect({**OPTS, "awesomic_dir": str(checkout)})
-    assert result.status == "ok"
-    assert result.detail == "workspace-detect"
-    assert states(result) == ["unknown"]
-    assert "self-host" in result.observations[0]["signal"]["facts"]["reason"]
-
-
-def test_awesomic_hosted_only_is_status_only(tmp_path):
-    result = AwesomicUsageProbe().collect({**OPTS, "awesomic_dir": str(tmp_path / "absent")})
-    assert result.status == "ok"
-    assert states(result) == ["unknown"]
-    assert "hosted" in result.observations[0]["signal"]["facts"]["reason"]
-
-
-def test_awesomic_recorded_response(tmp_path):
-    rec = recorded(tmp_path, {"state": "unknown", "reason": "quota not exposed; status only"})
-    result = AwesomicUsageProbe().collect({**OPTS, "probe_recorded_response": rec})
-    assert result.status == "ok"
-    assert result.detail == "recorded-response"
-    assert states(result) == ["unknown"]
-
-
-def test_awesomic_malformed_recorded_is_provider_error(tmp_path):
-    rec = recorded(tmp_path, "{nope")
-    result = AwesomicUsageProbe().collect({**OPTS, "probe_recorded_response": rec})
-    assert result.status == "error"
-    assert result.error_class == "provider_error"

@@ -71,7 +71,6 @@ def main():
         probes_ok = probes.returncode == 0 and {item["name"] for item in json.loads(probes.stdout)} == {
             "fixture",
             "antigravity-usage-probe",
-            "awesomic-usage-probe",
             "claude-code-usage-probe",
             "cline-usage-probe",
             "codex-appserver-probe",

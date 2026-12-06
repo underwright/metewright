@@ -144,18 +144,6 @@
           "name": "perplexity-usage-probe"
         }
       ]
-    },
-    {
-      "provider": "awesomic",
-      "account": "default",
-      "seat": "primary",
-      "node": "local",
-      "harness": "awesomic",
-      "probes": [
-        {
-          "name": "awesomic-usage-probe"
-        }
-      ]
     }
   ]
 }

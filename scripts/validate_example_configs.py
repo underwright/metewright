@@ -31,7 +31,6 @@ def main():
         "qoder",
         "kilo",
         "perplexity",
-        "awesomic",
     }
     seen = set()
     for path in configs:
