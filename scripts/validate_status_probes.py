@@ -125,8 +125,14 @@ def main():
         rec = ROOT / "examples" / "probes" / "awesomic" / "recorded-status.json"
         db = tmp / "awesomic.db"
         result = collect(
-            db, "awesomic-usage-probe", "awesomic", "default", "primary", "awesomic",
-            "--probe-recorded-response", str(rec),
+            db,
+            "awesomic-usage-probe",
+            "awesomic",
+            "default",
+            "primary",
+            "awesomic",
+            "--probe-recorded-response",
+            str(rec),
         )
         states = signal_entries(db, "seat_state")
         failures += not report(
@@ -139,8 +145,14 @@ def main():
         )
         db2 = tmp / "awesomic-live.db"
         result = collect(
-            db2, "awesomic-usage-probe", "awesomic", "default", "primary", "awesomic",
-            "--awesomic-dir", str(tmp / "no-awesomic"),
+            db2,
+            "awesomic-usage-probe",
+            "awesomic",
+            "default",
+            "primary",
+            "awesomic",
+            "--awesomic-dir",
+            str(tmp / "no-awesomic"),
         )
         states = signal_entries(db2, "seat_state")
         failures += not report(
@@ -155,8 +167,14 @@ def main():
         bad.write_text("{nope", encoding="utf-8")
         db3 = tmp / "awesomic-bad.db"
         malformed = collect(
-            db3, "awesomic-usage-probe", "awesomic", "default", "primary", "awesomic",
-            "--probe-recorded-response", str(bad),
+            db3,
+            "awesomic-usage-probe",
+            "awesomic",
+            "default",
+            "primary",
+            "awesomic",
+            "--probe-recorded-response",
+            str(bad),
         )
         failures += not report(
             "negative: awesomic malformed recorded response is provider_error",
