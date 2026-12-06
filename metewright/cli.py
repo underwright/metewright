@@ -136,7 +136,7 @@ def _quota_lines(store, config):
         signals = latest_capacity_signals(obs)
         quotas = [s for s in signals if s["signal"]["type"] == "quota_usage"]
         freshness = seat.get("freshness", {})
-        fresh = freshness.get("status", "unknown")
+        fresh = "fresh" if freshness.get("fresh") else ("stale" if freshness.get("stale") else "unknown")
         availability = seat.get("availability") or {}
         avail = availability.get("at") or availability.get("basis") or "-"
 

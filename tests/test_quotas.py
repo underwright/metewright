@@ -69,3 +69,21 @@ def test_quota_lines_falls_back_when_no_quota_signal(capsys):
         assert "WINDOW" in capsys.readouterr().out
     finally:
         store.close()
+
+
+def test_quota_lines_labels_fresh_and_stale():
+    store = SqliteStore(":memory:")
+    try:
+        fresh_obs = _quota("PT5H", "session", 40, 100)
+        fresh_obs["stale_after"] = "2999-01-01T00:00:00Z"
+        assert ingest_validated(store, fresh_obs)["accepted"]
+        assert _quota_lines(store, CONFIG)["seats"][0]["freshness"] == "fresh"
+    finally:
+        store.close()
+
+    store = SqliteStore(":memory:")
+    try:
+        assert ingest_validated(store, _quota("PT5H", "session", 40, 100))["accepted"]
+        assert _quota_lines(store, CONFIG)["seats"][0]["freshness"] == "stale"
+    finally:
+        store.close()
