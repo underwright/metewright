@@ -100,6 +100,9 @@ jobs:
       - name: Run quota history validation harness
         run: python scripts/validate_history.py
 
+      - name: Run required-agent status validation harness
+        run: python scripts/validate_agents_status.py
+
       - name: Run MVP end-to-end validation harness
         run: python scripts/validate_mvp_e2e.py
 

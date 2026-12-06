@@ -4,6 +4,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from metewright import __version__
+from metewright.agents import agents_status_document, validate_required
 from metewright.api import (
     availability_response,
     forecast_document,
@@ -57,6 +58,18 @@ def create_mcp_server(store, config) -> MCPServer:
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         return forecast_document(store, config, horizon_seconds, utc_now())
+
+    @server.tool(
+        name="agents_status",
+        description="Report launch readiness for an explicit required list of harness@node agents, mapped to a seat.",
+        structured_output=True,
+    )
+    async def agents_status(required: list[dict[str, Any]]) -> dict[str, Any]:
+        document = {"required": required}
+        errors = validate_required(document)
+        if errors:
+            raise ToolError("invalid required agents: " + "; ".join(errors))
+        return agents_status_document(store, config, document, utc_now())
 
     @server.tool(
         name="report_quota_observation",

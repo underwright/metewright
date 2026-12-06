@@ -146,7 +146,7 @@ def main():
         conflict_path = tmp_path / "conflicting-observation.json"
         conflict_path.write_text(json.dumps(conflict_observation), encoding="utf-8")
         conflict = run_cli("ingest", "--db", str(db), str(conflict_path))
-        conflict_count = sqlite3.connect(db).execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+        conflict_count = sqlite3.connect(db).execute("SELECT COUNT(*) FROM metewright_observations").fetchone()[0]
         failures += not report(
             "negative: reused idempotency key with different payload is rejected",
             conflict.returncode != 0 and "idempotency" in conflict.stderr and conflict_count == 3,
@@ -166,16 +166,16 @@ def main():
         connection = sqlite3.connect(db)
         try:
             try:
-                connection.execute("UPDATE observations SET seat = 'changed' WHERE sequence = 1")
+                connection.execute("UPDATE metewright_observations SET seat = 'changed' WHERE sequence = 1")
                 update_rejected = False
             except sqlite3.DatabaseError:
                 update_rejected = True
             try:
-                connection.execute("DELETE FROM observations WHERE sequence = 1")
+                connection.execute("DELETE FROM metewright_observations WHERE sequence = 1")
                 delete_rejected = False
             except sqlite3.DatabaseError:
                 delete_rejected = True
-            remaining = connection.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+            remaining = connection.execute("SELECT COUNT(*) FROM metewright_observations").fetchone()[0]
             append_only_ok = update_rejected and delete_rejected and remaining == 3
         finally:
             connection.close()

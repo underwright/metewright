@@ -305,8 +305,6 @@ class SqliteStore(Store):
             for row in rows
         }
 
-
-
     def active_leases(self, now) -> list[dict]:
         now_iso = _format_time(now)
         rows = self.connection.execute(
@@ -480,7 +478,7 @@ class SqliteStore(Store):
         self.connection.close()
 
 
-class PgStore(Store):
+class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
     """PostgreSQL implementation of the Store ABC. Requires psycopg (v3).
 
     Uses a configurable table_prefix (default metewright_) so Metewright can

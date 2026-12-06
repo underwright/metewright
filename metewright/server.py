@@ -2,6 +2,7 @@ import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from metewright.agents import agents_status_document, validate_required
 from metewright.api import (
     availability_response,
     forecast_document,
@@ -132,8 +133,21 @@ def make_handler(store, config):
                 else None
             )
             allocation_post = allocation_action in {"release", "consumption"}
-            if parsed.path not in {"/v1/observations", "/v1/pick"} and not allocation_post:
+            if parsed.path not in {"/v1/observations", "/v1/pick", "/v1/agents/status"} and not allocation_post:
                 self._send_json(404, {"error": "not_found"})
+                return
+            if parsed.path == "/v1/agents/status":
+                if not self._read_allowed():
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                document = self._read_json_body()
+                if document is None:
+                    return
+                errors = validate_required(document)
+                if errors:
+                    self._send_json(422, {"error": "invalid_required_agents", "details": errors})
+                    return
+                self._send_json(200, agents_status_document(store, config, document, utc_now()), "no-store")
                 return
             if parsed.path == "/v1/pick":
                 document = self._read_json_body()
