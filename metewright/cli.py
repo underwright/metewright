@@ -196,6 +196,8 @@ def add_probe_arguments(parser):
     parser.add_argument("--fixture-file")
     parser.add_argument("--agy-bin")
     parser.add_argument("--agy-recorded-response")
+    parser.add_argument("--awesomic-dir")
+    parser.add_argument("--awesomic-recorded-response")
     parser.add_argument("--claude-config-dir")
     parser.add_argument("--claude-recorded-response")
     parser.add_argument("--claude-usage-url", help=argparse.SUPPRESS)
@@ -231,6 +233,8 @@ def probe_options(args) -> dict:
         "fixture_file": getattr(args, "fixture_file", None),
         "agy_bin": getattr(args, "agy_bin", None),
         "agy_recorded_response": getattr(args, "agy_recorded_response", None),
+        "awesomic_dir": getattr(args, "awesomic_dir", None),
+        "awesomic_recorded_response": getattr(args, "awesomic_recorded_response", None),
         "claude_config_dir": getattr(args, "claude_config_dir", None),
         "claude_recorded_response": getattr(args, "claude_recorded_response", None),
         "claude_usage_url": getattr(args, "claude_usage_url", None),

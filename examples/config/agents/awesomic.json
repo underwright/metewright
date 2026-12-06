@@ -1,0 +1,17 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "awesomic",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "awesomic",
+      "probes": [
+        {
+          "name": "awesomic-usage-probe"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "kilo",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "kilo",
+      "probes": [
+        {
+          "name": "kilo-usage-probe"
+        }
+      ]
+    }
+  ]
+}

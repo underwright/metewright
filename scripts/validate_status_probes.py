@@ -13,6 +13,8 @@ PROBES = [
     ("qoder-usage-probe", "qoder", "default", "primary", "qodercli", "qodercli-status"),
     ("command-code-usage-probe", "command-code", "default", "primary", "command-code", "cmdc-status"),
     ("kimi-usage-probe", "kimi", "default", "primary", "kimi-cli", "kimi-version"),
+    ("kilo-usage-probe", "kilo", "default", "primary", "kilo", "kilo-auth-list"),
+    ("perplexity-usage-probe", "perplexity", "default", "primary", "pplx", "pplx-version"),
     ("grok-usage-probe", "grok", "default", "primary", "grok-cli", "grok-version"),
     ("cline-usage-probe", "cline", "default", "primary", "cline-cli", "cline-version"),
     ("opencode-usage-probe", "opencode", "default", "primary", "opencode", "opencode-version"),
@@ -117,6 +119,55 @@ def main():
                 ),
                 malformed.stderr + malformed.stdout,
             )
+
+        # awesomic is a hosted/self-hosted workspace — no binary; verify both
+        # recorded and hosted-only detection still emit a status-only seat_state.
+        rec = ROOT / "examples" / "probes" / "awesomic" / "recorded-status.json"
+        db = tmp / "awesomic.db"
+        result = collect(
+            db, "awesomic-usage-probe", "awesomic", "default", "primary", "awesomic",
+            "--probe-recorded-response", str(rec),
+        )
+        states = signal_entries(db, "seat_state")
+        failures += not report(
+            "positive: awesomic recorded status maps to explicit seat_state",
+            result.returncode == 0
+            and len(states) == 1
+            and states[0]["signal"]["facts"]["state"]
+            in {"available", "constrained", "exhausted", "expired", "disabled", "unknown"},
+            result.stderr or result.stdout[:200],
+        )
+        db2 = tmp / "awesomic-live.db"
+        result = collect(
+            db2, "awesomic-usage-probe", "awesomic", "default", "primary", "awesomic",
+            "--awesomic-dir", str(tmp / "no-awesomic"),
+        )
+        states = signal_entries(db2, "seat_state")
+        failures += not report(
+            "positive: awesomic hosted-only detection emits status-only seat_state",
+            result.returncode == 0
+            and len(states) == 1
+            and states[0]["signal"]["facts"]["state"] == "unknown"
+            and "hosted" in states[0]["signal"]["facts"]["reason"].lower(),
+            result.stderr + result.stdout,
+        )
+        bad = tmp / "awesomic-bad.json"
+        bad.write_text("{nope", encoding="utf-8")
+        db3 = tmp / "awesomic-bad.db"
+        malformed = collect(
+            db3, "awesomic-usage-probe", "awesomic", "default", "primary", "awesomic",
+            "--probe-recorded-response", str(bad),
+        )
+        failures += not report(
+            "negative: awesomic malformed recorded response is provider_error",
+            malformed.returncode != 0
+            and any(
+                e["observation"]["signal"]["type"] == "failure_observation"
+                and e["observation"]["signal"]["facts"]["class"] == "provider_error"
+                for e in journal(db3)
+            ),
+            malformed.stderr + malformed.stdout,
+        )
 
         # one live fake binary smoke (cursor)
         fake = tmp / "cursor-agent"

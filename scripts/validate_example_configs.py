@@ -29,6 +29,9 @@ def main():
         "grok",
         "cursor",
         "qoder",
+        "kilo",
+        "perplexity",
+        "awesomic",
     }
     seen = set()
     for path in configs:
