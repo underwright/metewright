@@ -230,6 +230,14 @@ def build_parser():
     forecast_parser.add_argument(
         "--emit", action="store_true", help="journal quota_forecast observations for each computed forecast"
     )
+
+    ship_parser = subparsers.add_parser(
+        "ship", help="ship journaled observations to a central aggregation endpoint (outbox-style)"
+    )
+    add_common_arguments(ship_parser)
+    ship_parser.add_argument("--endpoint", help="sink URL (default: config ship.endpoint)")
+    ship_parser.add_argument("--batch-size", type=int, default=200)
+    ship_parser.add_argument("--timeout", type=float, default=15)
     return parser
 
 
@@ -810,6 +818,16 @@ def run(argv=None) -> int:
                         )
             print_json(forecasts)
             return 0
+        if args.command == "ship":
+            from metewright.ship import ship_observations
+
+            endpoint = args.endpoint or ((config.get("ship") or {}).get("endpoint"))
+            if not endpoint:
+                print("FAIL ship: no endpoint — pass --endpoint or set ship.endpoint in config", file=sys.stderr)
+                return 2
+            summary = ship_observations(store, endpoint, batch_size=args.batch_size, timeout=args.timeout)
+            print_json(summary)
+            return 0 if summary["status"] == "ok" else 2
         raise AssertionError(f"unhandled command {args.command}")
     except KeyboardInterrupt:
         log.info("interrupted")
