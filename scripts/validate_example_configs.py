@@ -18,20 +18,9 @@ def main():
     configs = sorted((ROOT / "examples" / "config").glob("*.json")) + sorted(
         (ROOT / "examples" / "config" / "agents").glob("*.json")
     )
-    expected_agents = {
-        "codex",
-        "claude",
-        "antigravity",
-        "kimi",
-        "opencode",
-        "command-code",
-        "cline",
-        "grok",
-        "cursor",
-        "qoder",
-        "kilo",
-        "perplexity",
-    }
+    from metewright.registry import expected_example_agents
+
+    expected_agents = expected_example_agents()
     seen = set()
     for path in configs:
         name = path.relative_to(ROOT)

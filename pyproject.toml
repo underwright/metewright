@@ -23,7 +23,7 @@ metewright = "metewright.cli:main"
 include = ["metewright*"]
 
 [tool.setuptools.package-data]
-metewright = ["schemas/*.json", "dashboard.html"]
+metewright = ["schemas/*.json", "dashboard.html", "agents.json"]
 
 [tool.ruff]
 target-version = "py310"

@@ -17,6 +17,7 @@ from metewright.ingest import ingest_validated
 from metewright.mcp import serve_mcp
 from metewright.metrics import compute_metrics, replay_from_journal
 from metewright.probes import PROBES, ProbeResult, base_observation, failure_observation, health_observation
+from metewright.registry import CLI_FLAG_DESTS, CLI_FLAGS
 from metewright.security import redact_text, sanitize_observation, service_config, service_security_error
 from metewright.server import serve
 from metewright.service import status_document
@@ -259,22 +260,12 @@ def add_probe_arguments(parser):
     parser.add_argument("--harness")
     parser.add_argument("--stale-seconds", type=int, default=900)
     parser.add_argument("--timeout", type=float, default=10)
-    parser.add_argument("--fixture-file")
-    parser.add_argument("--agy-bin")
-    parser.add_argument("--agy-recorded-response")
-    parser.add_argument("--claude-config-dir")
-    parser.add_argument("--claude-recorded-response")
-    parser.add_argument("--claude-usage-url", help=argparse.SUPPRESS)
-    parser.add_argument("--codex-bin")
-    parser.add_argument("--codex-home")
-    parser.add_argument("--codex-recorded-response")
-    parser.add_argument("--copilot-token-env")
-    parser.add_argument("--copilot-user-url", help=argparse.SUPPRESS)
-    parser.add_argument("--copilot-recorded-response")
-    parser.add_argument("--muse-bin")
-    parser.add_argument("--muse-recorded-response")
-    parser.add_argument("--probe-bin")
-    parser.add_argument("--probe-recorded-response")
+    # Per-agent flags are generated from the agents.json manifest (gh-65).
+    for flag in CLI_FLAGS:
+        parser.add_argument(
+            "--" + flag["name"].replace("_", "-"),
+            help=argparse.SUPPRESS if flag.get("suppress") else None,
+        )
 
 
 def load_config_or_exit(path):
@@ -286,7 +277,7 @@ def load_config_or_exit(path):
 
 
 def probe_options(args) -> dict:
-    return {
+    options = {
         "provider": args.provider,
         "account": args.account,
         "seat": args.seat,
@@ -294,23 +285,10 @@ def probe_options(args) -> dict:
         "harness": args.harness,
         "stale_seconds": args.stale_seconds,
         "timeout": args.timeout,
-        "fixture_file": getattr(args, "fixture_file", None),
-        "agy_bin": getattr(args, "agy_bin", None),
-        "agy_recorded_response": getattr(args, "agy_recorded_response", None),
-        "claude_config_dir": getattr(args, "claude_config_dir", None),
-        "claude_recorded_response": getattr(args, "claude_recorded_response", None),
-        "claude_usage_url": getattr(args, "claude_usage_url", None),
-        "codex_bin": getattr(args, "codex_bin", None),
-        "codex_home": getattr(args, "codex_home", None),
-        "codex_recorded_response": getattr(args, "codex_recorded_response", None),
-        "copilot_token_env": getattr(args, "copilot_token_env", None),
-        "copilot_user_url": getattr(args, "copilot_user_url", None),
-        "copilot_recorded_response": getattr(args, "copilot_recorded_response", None),
-        "muse_bin": getattr(args, "muse_bin", None),
-        "muse_recorded_response": getattr(args, "muse_recorded_response", None),
-        "probe_bin": getattr(args, "probe_bin", None),
-        "probe_recorded_response": getattr(args, "probe_recorded_response", None),
     }
+    for dest in CLI_FLAG_DESTS:
+        options[dest] = getattr(args, dest, None)
+    return options
 
 
 def configured_collections(config: dict) -> list[dict]:
