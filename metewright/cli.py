@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import sys
 import time
 from importlib.metadata import version
@@ -16,7 +17,10 @@ from metewright.security import redact_text, sanitize_observation, service_confi
 from metewright.server import serve
 from metewright.service import status_document
 from metewright.store import IdempotencyConflictError, ObservationStore
+from metewright.telemetry import configure_logging, init_telemetry, span_status
 from metewright.validation import validate_observation
+
+log = logging.getLogger(__name__)
 
 DEFAULT_DB = "~/.metewright/metewright.db"
 DEFAULT_CONFIG = "~/.metewright/config.json"
@@ -101,6 +105,7 @@ def add_common_arguments(parser):
     parser.add_argument(
         "--config", default=DEFAULT_CONFIG, help=f"metewright.config.v1 JSON file (default: {DEFAULT_CONFIG})"
     )
+    parser.add_argument("-v", "--verbose", action="store_true", help="DEBUG-level logs on stderr")
 
 
 def build_parser():
@@ -268,31 +273,79 @@ def configured_collections(config: dict) -> list[dict]:
 
 
 def run_collection_task(store, probe_name: str, options: dict) -> dict:
+    tracer = init_telemetry()
     probe_class = PROBES[probe_name]
     probe = probe_class()
-    discovery = probe.discover(options)
-    if not discovery["available"]:
-        result = ProbeResult(
-            [failure_observation(options, probe.name, "misconfigured", discovery["detail"])],
-            "error",
-            "misconfigured",
-            discovery["detail"],
-            0,
+    with tracer.start_as_current_span("probe.collect") as span:
+        span.set_attributes(
+            {
+                "probe.name": probe.name,
+                "provider": str(options.get("provider") or ""),
+                "account": str(options.get("account") or ""),
+                "seat": str(options.get("seat") or ""),
+                "node": str(options.get("node") or ""),
+            }
         )
-    else:
         try:
-            result = probe.collect(options)
+            discovery = probe.discover(options)
         except Exception as exc:
+            span.record_exception(exc)
+            log.exception("probe %s discover raised", probe.name)
+            discovery = {"available": False, "detail": f"discover crashed: {exc}"}
+        span.set_attribute("discovery.available", bool(discovery["available"]))
+        log.info(
+            "probe %s discovery available=%s detail=%s", probe.name, discovery["available"], discovery.get("detail")
+        )
+        if not discovery["available"]:
+            log.warning("probe %s unavailable: %s", probe.name, discovery["detail"])
             result = ProbeResult(
-                [failure_observation(options, probe.name, "unknown", str(exc))],
+                [failure_observation(options, probe.name, "misconfigured", discovery["detail"])],
                 "error",
-                "unknown",
-                str(exc),
+                "misconfigured",
+                discovery["detail"],
                 0,
             )
+        else:
+            try:
+                result = probe.collect(options)
+            except Exception as exc:
+                span.record_exception(exc)
+                log.exception("probe %s collect raised", probe.name)
+                result = ProbeResult(
+                    [failure_observation(options, probe.name, "unknown", str(exc))],
+                    "error",
+                    "unknown",
+                    str(exc),
+                    0,
+                )
+        span.set_attributes(
+            {
+                "probe.status": result.status,
+                "probe.error_class": result.error_class or "",
+                "observations.seen": len(result.observations),
+            }
+        )
+        span_status(span, result.status, result.error_class)
+        if result.status != "ok":
+            log.warning(
+                "probe %s finished status=%s error_class=%s detail=%s",
+                probe.name,
+                result.status,
+                result.error_class,
+                redact_text(str(result.detail))[:200] if result.detail else "",
+            )
+        else:
+            log.info("probe %s ok observations=%d method=%s", probe.name, len(result.observations), result.detail)
     outcomes = []
+    rejected = 0
     for observation in [*result.observations, health_observation(options, probe, result)]:
-        outcomes.append(ingest_validated(store, observation))
+        outcome = ingest_validated(store, observation)
+        if not outcome["accepted"]:
+            rejected += 1
+            log.warning("ingest rejected observation for probe %s: %s", probe.name, outcome)
+        outcomes.append(outcome)
+    if rejected:
+        log.warning("probe %s: %d observation(s) rejected on ingest", probe.name, rejected)
     safe_discovery = dict(discovery)
     if safe_discovery.get("detail"):
         safe_discovery["detail"] = redact_text(str(safe_discovery["detail"]))
@@ -327,6 +380,10 @@ def write_starter_config(path, force=False):
 
 def run(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    configure_logging("DEBUG" if getattr(args, "verbose", False) else None)
+    tracer = init_telemetry()
+    command = args.command or "none"
+    log.debug("command=%s db=%s config=%s", command, getattr(args, "db", None), getattr(args, "config", None))
     if args.command == "init":
         try:
             config_path = write_starter_config(args.config, args.force)
@@ -337,6 +394,7 @@ def run(argv=None) -> int:
         return 0
     config = load_config_or_exit(args.config)
     store = ObservationStore(args.db)
+    span = tracer.start_span(f"cli.{command}")
     try:
         if args.command == "serve":
             service = service_config(config)
@@ -519,8 +577,10 @@ def run(argv=None) -> int:
             return 0
         raise AssertionError(f"unhandled command {args.command}")
     except KeyboardInterrupt:
+        log.info("interrupted")
         return 130
     finally:
+        span.end()
         store.close()
 
 

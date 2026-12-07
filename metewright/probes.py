@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import os
 import queue
 import re
@@ -18,6 +19,8 @@ from pathlib import Path
 
 from metewright.reset_times import extract_reset_at
 from metewright.security import redact_text
+
+log = logging.getLogger(__name__)
 
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 
@@ -92,6 +95,7 @@ def failure_observation(
     extra_facts: dict | None = None,
 ) -> dict:
     extracted_reset = extract_reset_at(detail)
+    log.warning("%s failure class=%s: %s", source, failure_class, detail[:200])
     facts = {"class": failure_class, "reset_at": None, "redacted_excerpt": detail[:300]}
     if extracted_reset is not None:
         facts["reset_at"] = extracted_reset["reset_at"]
@@ -1209,16 +1213,20 @@ class CliStatusProbe(Probe):
                 binary = self._find_binary(options)
                 if not binary:
                     raise AntigravityConfigurationError(f"{self.provider_name} CLI not found")
+                timeout = float(options.get("timeout", 10))
+                log.debug("%s invoking %s timeout=%ss", self.name, [binary, *self.status_cmd], timeout)
                 result = subprocess.run(
                     [binary, *self.status_cmd],
                     text=True,
                     capture_output=True,
-                    timeout=float(options.get("timeout", 10)),
+                    timeout=timeout,
                     env=os.environ.copy(),
                     check=False,
                 )
+                log.debug("%s exited rc=%s in %dms", self.name, result.returncode, elapsed_ms(started))
                 method = "cli-status"
                 parsed = self._parse_status(result.stdout, result.stderr, result.returncode)
+                log.info("%s seat_state=%s (%s)", self.name, parsed.get("state"), method)
             obs = base_observation(
                 options,
                 {
