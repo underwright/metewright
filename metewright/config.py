@@ -105,6 +105,20 @@ def _validate_retention(config):
             raise ValueError(f"config retention.{key} must be a positive integer or null")
 
 
+def _validate_ship(config):
+    if "ship" not in config:
+        return
+    ship = config["ship"]
+    if not isinstance(ship, dict):
+        raise ValueError("config ship must be an object")
+    endpoint = ship.get("endpoint")
+    if endpoint is not None and (not isinstance(endpoint, str) or not endpoint.startswith(("http://", "https://"))):
+        raise ValueError("config ship.endpoint must be an http(s) URL")
+    batch_size = ship.get("batch_size")
+    if batch_size is not None and (not isinstance(batch_size, int) or batch_size < 1):
+        raise ValueError("config ship.batch_size must be a positive integer")
+
+
 COMMON_PROBE_OPTION_KEYS = {"node", "harness", "stale_seconds", "timeout", "canary", "canary_max_calls_per_day"}
 
 
@@ -270,6 +284,7 @@ def load_config(path: str | None) -> dict:
             _validate_alerts(seat["alerts"], f"config seats[{index}].alerts")
     _validate_service(config)
     _validate_retention(config)
+    _validate_ship(config)
     secret_error = _contains_secretish_key(config)
     if secret_error:
         raise ValueError(secret_error)

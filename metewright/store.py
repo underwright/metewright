@@ -192,6 +192,11 @@ class ObservationStore(Store):
             );
             CREATE INDEX IF NOT EXISTS observation_rollups_identity_idx
             ON observation_rollups(provider, account, seat, day);
+            CREATE TABLE IF NOT EXISTS ship_state (
+                sink TEXT PRIMARY KEY,
+                last_sequence INTEGER NOT NULL,
+                shipped_at TEXT NOT NULL
+            );
             """
         )
         self.connection.commit()
@@ -480,6 +485,28 @@ class ObservationStore(Store):
             self.connection.execute("VACUUM")
             self.connection.execute("ANALYZE")
         return summary
+
+    def ship_cursor(self, sink: str) -> int:
+        row = self.connection.execute("SELECT last_sequence FROM ship_state WHERE sink = ?", (sink,)).fetchone()
+        return row["last_sequence"] if row else 0
+
+    def advance_ship_cursor(self, sink: str, sequence: int) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO ship_state (sink, last_sequence, shipped_at) VALUES (?, ?, ?)
+            ON CONFLICT (sink) DO UPDATE SET last_sequence = excluded.last_sequence,
+                shipped_at = excluded.shipped_at
+            """,
+            (sink, sequence, utc_now()),
+        )
+        self.connection.commit()
+
+    def unshipped_observations(self, after_sequence: int, limit: int) -> list[dict]:
+        rows = self.connection.execute(
+            "SELECT sequence, payload FROM observations WHERE sequence > ? ORDER BY sequence LIMIT ?",
+            (after_sequence, limit),
+        ).fetchall()
+        return [{"sequence": row["sequence"], "payload": json.loads(row["payload"])} for row in rows]
 
     def count_canary_observations(self, provider: str, account: str | None, seat: str, hours: int = 24) -> int:
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
