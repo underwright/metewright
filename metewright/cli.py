@@ -262,8 +262,8 @@ def configured_collections(config: dict) -> list[dict]:
                 "seat": seat["seat"],
                 "node": seat.get("node"),
                 "harness": seat.get("harness"),
-                "stale_seconds": probe.get("stale_seconds", 900),
-                "timeout": probe.get("timeout", 10),
+                "stale_seconds": probe.get("stale_seconds") or 900,
+                "timeout": probe.get("timeout") or 10,
             }
             options.update(normalize_probe_config(probe))
             options.setdefault("node", seat.get("node"))
@@ -338,12 +338,17 @@ def run_collection_task(store, probe_name: str, options: dict) -> dict:
             log.info("probe %s ok observations=%d method=%s", probe.name, len(result.observations), result.detail)
     outcomes = []
     rejected = 0
-    for observation in [*result.observations, health_observation(options, probe, result)]:
-        outcome = ingest_validated(store, observation)
-        if not outcome["accepted"]:
-            rejected += 1
-            log.warning("ingest rejected observation for probe %s: %s", probe.name, outcome)
-        outcomes.append(outcome)
+    try:
+        for observation in [*result.observations, health_observation(options, probe, result)]:
+            outcome = ingest_validated(store, observation)
+            if not outcome["accepted"]:
+                rejected += 1
+                log.warning("ingest rejected observation for probe %s: %s", probe.name, outcome)
+            outcomes.append(outcome)
+    except Exception as exc:
+        log.exception("probe %s post-collect ingest/health path raised", probe.name)
+        outcomes.append({"accepted": False, "error": f"{type(exc).__name__}: {exc}"})
+        rejected += 1
     if rejected:
         log.warning("probe %s: %d observation(s) rejected on ingest", probe.name, rejected)
     safe_discovery = dict(discovery)

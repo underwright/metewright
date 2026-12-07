@@ -54,14 +54,25 @@ class Probe:
         raise NotImplementedError
 
 
+def _float_option(options: dict, key: str, default: float) -> float:
+    """Option read tolerant of missing/None/garbage values."""
+    value = options.get(key)
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def base_observation(options: dict, signal: dict, provenance_kind: str, source: str) -> dict:
     observed_at = options.get("observed_at") or utc_now()
     key_material = json.dumps(
         {
             "source": source,
-            "provider": options["provider"],
-            "account": options["account"],
-            "seat": options["seat"],
+            "provider": options.get("provider") or "unknown",
+            "account": options.get("account") or "unknown",
+            "seat": options.get("seat") or "unknown",
             "observed_at": observed_at,
             "signal": signal,
         },
@@ -73,14 +84,14 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
         "observation_id": f"obs-{uuid.uuid4()}",
         "idempotency_key": f"{source}/{key_hash}",
         "identity": {
-            "provider": options["provider"],
-            "account": options["account"],
-            "seat": options["seat"],
+            "provider": options.get("provider") or "unknown",
+            "account": options.get("account") or "unknown",
+            "seat": options.get("seat") or "unknown",
             "observer": {"node": options.get("node"), "harness": options.get("harness")},
         },
         "provenance": {"kind": provenance_kind, "source": source},
         "observed_at": observed_at,
-        "stale_after": options.get("stale_after") or iso_after(int(options.get("stale_seconds", 900))),
+        "stale_after": options.get("stale_after") or iso_after(int(_float_option(options, "stale_seconds", 900))),
         "signal": signal,
     }
 
@@ -146,7 +157,7 @@ class ClaudeCodeUsageProbe(Probe):
         if options.get("claude_recorded_response"):
             available = Path(options["claude_recorded_response"]).is_file()
             return {"available": available, "detail": "recorded response fixture"}
-        config_dir = Path(options.get("claude_config_dir", "~/.claude")).expanduser()
+        config_dir = Path(options.get("claude_config_dir") or "~/.claude").expanduser()
         return {"available": (config_dir / ".credentials.json").is_file(), "detail": f"config_dir={config_dir}"}
 
     def collect(self, options: dict) -> ProbeResult:
@@ -179,7 +190,7 @@ class ClaudeCodeUsageProbe(Probe):
             )
 
     def _fetch_live(self, options: dict) -> dict:
-        config_dir = Path(options.get("claude_config_dir", "~/.claude")).expanduser()
+        config_dir = Path(options.get("claude_config_dir") or "~/.claude").expanduser()
         credentials_path = config_dir / ".credentials.json"
         try:
             credentials = json.loads(credentials_path.read_text(encoding="utf-8"))
@@ -192,7 +203,7 @@ class ClaudeCodeUsageProbe(Probe):
             raise AuthError("Claude OAuth access token is absent; authenticate with Claude Code")
         if expires_at and float(expires_at) / 1000 <= time.time():
             raise AuthError("Claude OAuth access token is expired; refresh through Claude Code")
-        usage_url = options.get("claude_usage_url", CLAUDE_USAGE_URL)
+        usage_url = options.get("claude_usage_url") or CLAUDE_USAGE_URL
         if usage_url != CLAUDE_USAGE_URL:
             host = urllib.parse.urlsplit(usage_url).hostname
             if host not in {"127.0.0.1", "localhost", "::1"}:
@@ -205,7 +216,7 @@ class ClaudeCodeUsageProbe(Probe):
                 "Accept": "application/json",
             },
         )
-        with urllib.request.urlopen(request, timeout=float(options.get("timeout", 10))) as response:
+        with urllib.request.urlopen(request, timeout=_float_option(options, "timeout", 10)) as response:
             return json.loads(response.read().decode("utf-8"))
 
     def _map_payload(self, payload: dict, options: dict) -> list[dict]:
@@ -342,7 +353,7 @@ class MuseUsageProbe(Probe):
         binary = find_muse_binary(options)
         if not binary:
             return {"available": False, "detail": "muse CLI not found"}
-        supported, detail = muse_usage_supported(binary, float(options.get("timeout", 10)))
+        supported, detail = muse_usage_supported(binary, _float_option(options, "timeout", 10))
         return {"available": supported, "detail": detail}
 
     def collect(self, options: dict) -> ProbeResult:
@@ -393,14 +404,14 @@ class MuseUsageProbe(Probe):
         binary = find_muse_binary(options)
         if not binary:
             raise MuseConfigurationError("Muse CLI not found; install Muse Code 1.4.13 or newer")
-        supported, detail = muse_usage_supported(binary, float(options.get("timeout", 10)))
+        supported, detail = muse_usage_supported(binary, _float_option(options, "timeout", 10))
         if not supported:
             raise MuseConfigurationError(detail)
         result = subprocess.run(
             [binary, "usage", "--json"],
             text=True,
             capture_output=True,
-            timeout=float(options.get("timeout", 10)),
+            timeout=_float_option(options, "timeout", 10),
             env=muse_environment(),
             check=False,
         )
@@ -425,7 +436,7 @@ class MuseUsageProbe(Probe):
             if as_of:
                 batch_options["observed_at"] = as_of
                 batch_options["stale_after"] = iso_from_epoch_ms(
-                    as_of_ms + int(options.get("stale_seconds", 900)) * 1000
+                    as_of_ms + int(_float_option(options, "stale_seconds", 900)) * 1000
                 )
         if allowance is None:
             reason = payload.get("reason") or "unknown"
@@ -622,7 +633,7 @@ class CodexAppServerProbe(Probe):
                 [binary, "app-server", "--help"],
                 text=True,
                 capture_output=True,
-                timeout=min(float(options.get("timeout", 10)), 3.0),
+                timeout=min(_float_option(options, "timeout", 10), 3.0),
                 env=codex_environment(options),
                 check=False,
             )
@@ -697,7 +708,7 @@ class CodexAppServerProbe(Probe):
         binary = find_codex_binary(options)
         if not binary:
             raise CodexConfigurationError("Codex CLI not found; install Codex CLI with app-server support")
-        timeout = float(options.get("timeout", 10))
+        timeout = _float_option(options, "timeout", 10)
         process = subprocess.Popen(
             [binary, "app-server", "--listen", "stdio://"],
             stdin=subprocess.PIPE,
@@ -910,7 +921,7 @@ def find_copilot_token(options: dict) -> tuple[str | None, str | None]:
             [gh, "auth", "token"],
             text=True,
             capture_output=True,
-            timeout=min(float(options.get("timeout", 10)), 3.0),
+            timeout=min(_float_option(options, "timeout", 10), 3.0),
             env=os.environ.copy(),
             check=False,
         )
@@ -1036,7 +1047,7 @@ class CopilotInternalUserProbe(Probe):
             },
         )
         try:
-            with urllib.request.urlopen(request, timeout=float(options.get("timeout", 10))) as response:
+            with urllib.request.urlopen(request, timeout=_float_option(options, "timeout", 10)) as response:
                 body = response.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             if exc.code in {401, 403}:
@@ -1213,7 +1224,7 @@ class CliStatusProbe(Probe):
                 binary = self._find_binary(options)
                 if not binary:
                     raise AntigravityConfigurationError(f"{self.provider_name} CLI not found")
-                timeout = float(options.get("timeout", 10))
+                timeout = _float_option(options, "timeout", 10)
                 log.debug("%s invoking %s timeout=%ss", self.name, [binary, *self.status_cmd], timeout)
                 result = subprocess.run(
                     [binary, *self.status_cmd],
@@ -1430,7 +1441,7 @@ class AntigravityUsageProbe(Probe):
                 [binary, "usage", "--help"],
                 text=True,
                 capture_output=True,
-                timeout=min(float(options.get("timeout", 10)), 3.0),
+                timeout=min(_float_option(options, "timeout", 10), 3.0),
                 env=os.environ.copy(),
                 check=False,
             )
@@ -1484,7 +1495,7 @@ class AntigravityUsageProbe(Probe):
             [binary, "usage", "--json"],
             text=True,
             capture_output=True,
-            timeout=float(options.get("timeout", 10)),
+            timeout=_float_option(options, "timeout", 10),
             env=os.environ.copy(),
             check=False,
         )
