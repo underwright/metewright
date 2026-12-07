@@ -181,6 +181,15 @@ def build_parser():
         help="write a liveness JSON document (last cycle/success timestamps, consecutive failures) after every cycle",
     )
 
+    canary_parser = subparsers.add_parser(
+        "canary", help="run functional canary calls against configured seats (proves a seat actually works)"
+    )
+    add_common_arguments(canary_parser)
+    canary_parser.add_argument("--probe", help="canary only this configured probe")
+    canary_parser.add_argument(
+        "--max-per-day", type=int, default=3, help="max canary calls per seat per 24h (default: 3)"
+    )
+
     quotas_parser = subparsers.add_parser("quotas", help="collect configured probes and display quota summary (MVP)")
     add_common_arguments(quotas_parser)
     quotas_parser.add_argument("--no-collect", action="store_true", help="display from existing journal only")
@@ -298,7 +307,9 @@ def _emit_alert_observation(store, options: dict, signal: dict, source: str) -> 
         log.warning("alert_emit observation rejected: %s", outcome)
 
 
-def run_collection_task(store, probe_name: str, options: dict, alerts: dict | None = None) -> dict:
+def run_collection_task(
+    store, probe_name: str, options: dict, alerts: dict | None = None, method: str = "collect"
+) -> dict:
     tracer = init_telemetry()
     probe_class = PROBES[probe_name]
     probe = probe_class()
@@ -306,6 +317,7 @@ def run_collection_task(store, probe_name: str, options: dict, alerts: dict | No
         span.set_attributes(
             {
                 "probe.name": probe.name,
+                "probe.method": method,
                 "provider": str(options.get("provider") or ""),
                 "account": str(options.get("account") or ""),
                 "seat": str(options.get("seat") or ""),
@@ -333,7 +345,7 @@ def run_collection_task(store, probe_name: str, options: dict, alerts: dict | No
             )
         else:
             try:
-                result = probe.collect(options)
+                result = probe.canary(options) if method == "canary" else probe.collect(options)
             except Exception as exc:
                 span.record_exception(exc)
                 log.exception("probe %s collect raised", probe.name)
@@ -595,6 +607,54 @@ def run(argv=None) -> int:
                 log.info("monitor drained on signal after %d cycle(s)", index)
                 return 0
             return 0 if ingest_ok and probes_ok else 2
+        if args.command == "canary":
+            tasks = configured_collections(config)
+            if args.probe:
+                tasks = [task for task in tasks if task["probe"] == args.probe]
+            if not tasks:
+                print("FAIL canary: no configured probes found", file=sys.stderr)
+                return 2
+            results = []
+            any_error = False
+            for task in tasks:
+                probe = PROBES[task["probe"]]()
+                options = task["options"]
+                if probe.canary_args is None:
+                    results.append(
+                        {"probe": probe.name, "status": "skipped", "detail": probe.canary_unsupported_reason}
+                    )
+                    continue
+                if probe.canary_billing and not options.get("canary"):
+                    results.append(
+                        {
+                            "probe": probe.name,
+                            "status": "skipped",
+                            "detail": "per-request billing canary requires 'canary': true in probe options",
+                        }
+                    )
+                    continue
+                try:
+                    cap = int(options.get("canary_max_calls_per_day") or args.max_per_day)
+                except (TypeError, ValueError):
+                    cap = args.max_per_day
+                recent = store.count_canary_observations(
+                    options.get("provider"), options.get("account"), options.get("seat")
+                )
+                if recent >= cap:
+                    results.append(
+                        {
+                            "probe": probe.name,
+                            "status": "skipped",
+                            "detail": f"daily canary budget reached ({recent}/{cap} in 24h)",
+                        }
+                    )
+                    continue
+                outcome = run_collection_task(store, task["probe"], options, task.get("alerts"), method="canary")
+                any_error = any_error or outcome["status"] == "error"
+                results.append(outcome)
+            print_json(results)
+            return 2 if any_error else 0
+
         if args.command == "quotas":
             if not args.no_collect:
                 tasks = configured_collections(config)
