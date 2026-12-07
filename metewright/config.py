@@ -117,6 +117,9 @@ def _validate_ship(config):
     batch_size = ship.get("batch_size")
     if batch_size is not None and (not isinstance(batch_size, int) or batch_size < 1):
         raise ValueError("config ship.batch_size must be a positive integer")
+    token = ship.get("token")
+    if token is not None and not isinstance(token, str):
+        raise ValueError("config ship.token must be a string")
 
 
 COMMON_PROBE_OPTION_KEYS = {"node", "harness", "stale_seconds", "timeout", "canary", "canary_max_calls_per_day"}

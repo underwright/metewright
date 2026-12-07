@@ -825,7 +825,8 @@ def run(argv=None) -> int:
             if not endpoint:
                 print("FAIL ship: no endpoint — pass --endpoint or set ship.endpoint in config", file=sys.stderr)
                 return 2
-            summary = ship_observations(store, endpoint, batch_size=args.batch_size, timeout=args.timeout)
+            token = os.environ.get("MW_SHIP_TOKEN") or (config.get("ship") or {}).get("token")
+            summary = ship_observations(store, endpoint, batch_size=args.batch_size, timeout=args.timeout, token=token)
             print_json(summary)
             return 0 if summary["status"] == "ok" else 2
         raise AssertionError(f"unhandled command {args.command}")
