@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from metewright.canary import CANARY_PROMPT, CANARY_TIMEOUT_SECONDS, run_canary_call
+from metewright.derive import FAILURE_STATES
 from metewright.reset_times import extract_reset_at
 from metewright.security import redact_text
 
@@ -46,12 +48,70 @@ class Probe:
     name = "base"
     version = "0.1.0"
     cost_class = "non-generative"
+    canary_args: tuple[str, ...] | None = None  # "{prompt}" marks the prompt position; appended if absent
+    canary_billing = False  # per-request billing: requires explicit `canary: true` opt-in
+    canary_unsupported_reason = "no documented headless prompt mode"
 
     def discover(self, options: dict) -> dict:
         return {"available": True, "detail": "no discovery requirements"}
 
     def collect(self, options: dict) -> ProbeResult:
         raise NotImplementedError
+
+    def canary_binary(self, options: dict) -> str | None:
+        explicit = options.get("probe_bin")
+        if explicit:
+            path = Path(explicit).expanduser()
+            return str(path) if path.is_file() and os.access(path, os.X_OK) else None
+        return None
+
+    def canary(self, options: dict) -> ProbeResult:
+        started = time.monotonic()
+        if self.canary_args is None:
+            return ProbeResult([], "error", "misconfigured", self.canary_unsupported_reason, elapsed_ms(started))
+        binary = self.canary_binary(options)
+        if not binary:
+            obs = failure_observation(
+                options, self.name, "misconfigured", "canary binary not found", provenance="functional"
+            )
+            return ProbeResult([obs], "error", "misconfigured", "canary binary not found", elapsed_ms(started))
+        argv = [binary] + [CANARY_PROMPT if a == "{prompt}" else a for a in self.canary_args]
+        if "{prompt}" not in self.canary_args:
+            argv.append(CANARY_PROMPT)
+        log.info("%s functional canary: %s", self.name, binary)
+        failure_class, detail, _call_ms = run_canary_call(
+            argv, _float_option(options, "timeout", CANARY_TIMEOUT_SECONDS)
+        )
+        if failure_class is None:
+            obs = base_observation(
+                options,
+                {
+                    "type": "seat_state",
+                    "unit": None,
+                    "window": None,
+                    "facts": {"state": "available", "reset_at": None, "reason": f"functional canary: {detail}"},
+                },
+                "functional",
+                self.name,
+            )
+            return ProbeResult([obs], "ok", None, "functional-canary", elapsed_ms(started))
+        seat = base_observation(
+            options,
+            {
+                "type": "seat_state",
+                "unit": None,
+                "window": None,
+                "facts": {
+                    "state": FAILURE_STATES.get(failure_class, "unknown"),
+                    "reset_at": None,
+                    "reason": redact_text(str(detail))[:300],
+                },
+            },
+            "functional",
+            self.name,
+        )
+        failure = failure_observation(options, self.name, failure_class, detail, provenance="functional")
+        return ProbeResult([failure, seat], "error", failure_class, detail, elapsed_ms(started))
 
 
 def _float_option(options: dict, key: str, default: float) -> float:
@@ -104,6 +164,7 @@ def failure_observation(
     *,
     reset_at: str | None = None,
     extra_facts: dict | None = None,
+    provenance: str = "probe",
 ) -> dict:
     extracted_reset = extract_reset_at(detail)
     log.warning("%s failure class=%s: %s", source, failure_class, detail[:200])
@@ -126,13 +187,14 @@ def failure_observation(
             "window": None,
             "facts": facts,
         },
-        "probe",
+        provenance,
         source,
     )
 
 
 class FixtureProbe(Probe):
     name = "fixture"
+    canary_unsupported_reason = "fixture replays recorded observations; nothing to call"
     version = "0.1.0"
 
     def discover(self, options: dict) -> dict:
@@ -151,6 +213,16 @@ class FixtureProbe(Probe):
 
 class ClaudeCodeUsageProbe(Probe):
     name = "claude-code-usage-probe"
+    canary_args = ("-p",)
+
+    def canary_binary(self, options: dict) -> str | None:
+        explicit = options.get("claude_bin") or options.get("probe_bin")
+        if explicit:
+            path = Path(explicit).expanduser()
+            if path.is_file() and os.access(path, os.X_OK):
+                return str(path)
+        return shutil.which("claude")
+
     version = "0.1.0"
 
     def discover(self, options: dict) -> dict:
@@ -345,6 +417,15 @@ def muse_usage_supported(binary: str, timeout: float) -> tuple[bool, str]:
 class MuseUsageProbe(Probe):
     name = "muse-usage-probe"
     version = "0.1.0"
+    canary_args = ("exec",)
+
+    def canary_binary(self, options: dict) -> str | None:
+        explicit = options.get("muse_bin") or options.get("probe_bin")
+        if explicit:
+            path = Path(explicit).expanduser()
+            if path.is_file() and os.access(path, os.X_OK):
+                return str(path)
+        return find_muse_binary(options)
 
     def discover(self, options: dict) -> dict:
         if options.get("muse_recorded_response"):
@@ -619,6 +700,11 @@ def codex_environment(options: dict) -> dict:
 
 class CodexAppServerProbe(Probe):
     name = "codex-appserver-probe"
+    canary_args = ("exec",)
+
+    def canary_binary(self, options: dict) -> str | None:
+        return find_codex_binary(options)
+
     version = "0.1.0"
 
     def discover(self, options: dict) -> dict:
@@ -971,6 +1057,16 @@ def copilot_percent_used(snapshot: dict) -> float | None:
 
 class CopilotInternalUserProbe(Probe):
     name = "copilot-internal-user-probe"
+    canary_args = ("-p",)
+
+    def canary_binary(self, options: dict) -> str | None:
+        explicit = options.get("copilot_bin") or options.get("probe_bin")
+        if explicit:
+            path = Path(explicit).expanduser()
+            if path.is_file() and os.access(path, os.X_OK):
+                return str(path)
+        return shutil.which("copilot")
+
     version = "0.1.0"
 
     def discover(self, options: dict) -> dict:
@@ -1170,6 +1266,9 @@ class CliStatusProbe(Probe):
     harness_name = ""
     no_quota_reason = "CLI exposes no machine-readable quota; status only"
 
+    def canary_binary(self, options: dict) -> str | None:
+        return self._find_binary(options)
+
     def _find_binary(self, options: dict) -> str | None:
         key = self.name.replace("-", "_") + "_bin"
         explicit = options.get(key) or options.get("probe_bin")
@@ -1282,6 +1381,7 @@ class CliStatusProbe(Probe):
 
 class CursorUsageProbe(CliStatusProbe):
     name = "cursor-usage-probe"
+    canary_args = ("-p",)
     binary_names = ("cursor-agent", "agent")
     status_cmd = ["status", "--format", "json"]
     provider_name = "Cursor"
@@ -1302,6 +1402,7 @@ class CursorUsageProbe(CliStatusProbe):
 
 class QoderUsageProbe(CliStatusProbe):
     name = "qoder-usage-probe"
+    canary_args = ("-p",)
     binary_names = ("qodercli",)
     status_cmd = ["status"]
     provider_name = "Qoder"
@@ -1311,6 +1412,7 @@ class QoderUsageProbe(CliStatusProbe):
 
 class CommandCodeUsageProbe(CliStatusProbe):
     name = "command-code-usage-probe"
+    canary_unsupported_reason = "cmdc positional prompt is not verified headless"
     binary_names = ("cmdc", "command-code")
     status_cmd = ["status"]
     provider_name = "Command Code"
@@ -1320,6 +1422,7 @@ class CommandCodeUsageProbe(CliStatusProbe):
 
 class KimiUsageProbe(CliStatusProbe):
     name = "kimi-usage-probe"
+    canary_args = ("-p",)
     binary_names = ("kimi", "kimi-code")
     status_cmd = ["--version"]
     provider_name = "Kimi"
@@ -1329,6 +1432,7 @@ class KimiUsageProbe(CliStatusProbe):
 
 class GrokUsageProbe(CliStatusProbe):
     name = "grok-usage-probe"
+    canary_unsupported_reason = "grok [PROMPT] starts an interactive session, not a headless call"
     binary_names = ("grok",)
     status_cmd = ["--version"]
     provider_name = "Grok"
@@ -1338,6 +1442,7 @@ class GrokUsageProbe(CliStatusProbe):
 
 class ClineUsageProbe(CliStatusProbe):
     name = "cline-usage-probe"
+    canary_unsupported_reason = "cline exposes no documented headless prompt mode"
     binary_names = ("cline",)
     status_cmd = ["--version"]
     provider_name = "Cline"
@@ -1347,6 +1452,7 @@ class ClineUsageProbe(CliStatusProbe):
 
 class OpenCodeUsageProbe(CliStatusProbe):
     name = "opencode-usage-probe"
+    canary_args = ("run",)
     binary_names = ("opencode",)
     status_cmd = ["--version"]
     provider_name = "OpenCode"
@@ -1356,6 +1462,7 @@ class OpenCodeUsageProbe(CliStatusProbe):
 
 class KiloUsageProbe(CliStatusProbe):
     name = "kilo-usage-probe"
+    canary_args = ("run",)
     binary_names = ("kilo", "kilocode")
     status_cmd = ["auth", "list"]
     provider_name = "Kilo"
@@ -1375,6 +1482,8 @@ class KiloUsageProbe(CliStatusProbe):
 
 class PerplexityUsageProbe(CliStatusProbe):
     name = "perplexity-usage-probe"
+    canary_args = ("search", "web", "{prompt}", "-n", "1")
+    canary_billing = True
     binary_names = ("pplx",)
     status_cmd = ["--version"]
     provider_name = "Perplexity"
@@ -1427,6 +1536,11 @@ def agy_window_shape(window: str | None) -> tuple[str, str | None]:
 
 class AntigravityUsageProbe(Probe):
     name = "antigravity-usage-probe"
+    canary_args = ("-p",)
+
+    def canary_binary(self, options: dict) -> str | None:
+        return find_agy_binary(options)
+
     version = "0.1.0"
 
     def discover(self, options: dict) -> dict:

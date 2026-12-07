@@ -2,7 +2,7 @@ import json
 import sqlite3
 import uuid
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from metewright.security import sanitize_observation
@@ -296,6 +296,18 @@ class ObservationStore(Store):
     def delete_pending_alert(self, alert_key: str) -> None:
         self.connection.execute("DELETE FROM alert_pending WHERE alert_key = ?", (alert_key,))
         self.connection.commit()
+
+    def count_canary_observations(self, provider: str, account: str | None, seat: str, hours: int = 24) -> int:
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        row = self.connection.execute(
+            """
+            SELECT COUNT(*) AS n FROM observations
+            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
+              AND observed_at >= ? AND payload LIKE '%"kind":"functional"%'
+            """,
+            (provider, seat, account, account, since),
+        ).fetchone()
+        return row["n"]
 
     def journal(self) -> list[dict]:
         rows = self.connection.execute(

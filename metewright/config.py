@@ -119,7 +119,7 @@ KNOWN_PROBES = {
     "perplexity-usage-probe",
     "qoder-usage-probe",
 }
-COMMON_PROBE_OPTION_KEYS = {"node", "harness", "stale_seconds", "timeout"}
+COMMON_PROBE_OPTION_KEYS = {"node", "harness", "stale_seconds", "timeout", "canary", "canary_max_calls_per_day"}
 PROBE_OPTION_KEYS = {
     "fixture": {"fixture_file"},
     "antigravity-usage-probe": {"agy_bin", "agy_recorded_response", "bin", "recorded_response"},
@@ -180,6 +180,12 @@ def _validate_probe_options(name, options, path):
         if key in {"stale_seconds", "timeout"}:
             if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{path}.options.{key} must be a positive number")
+        elif key == "canary":
+            if not isinstance(value, bool):
+                raise ValueError(f"{path}.options.canary must be a boolean")
+        elif key == "canary_max_calls_per_day":
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{path}.options.canary_max_calls_per_day must be a positive integer")
         elif not isinstance(value, str) or not value:
             raise ValueError(f"{path}.options.{key} must be a non-empty string")
     return options

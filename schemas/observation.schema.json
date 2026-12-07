@@ -72,7 +72,7 @@
       "required": ["kind", "source"],
       "properties": {
         "kind": {
-          "enum": ["official-api", "probe", "observed-failure", "manual", "inferred"]
+          "enum": ["official-api", "probe", "observed-failure", "manual", "inferred", "functional"]
         },
         "source": {
           "type": "string",
