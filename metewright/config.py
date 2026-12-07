@@ -97,9 +97,10 @@ def _validate_retention(config):
     retention = config["retention"]
     if not isinstance(retention, dict):
         raise ValueError("config retention must be an object")
-    value = retention.get("max_observation_age_days")
-    if value is not None and (not isinstance(value, int) or value < 1):
-        raise ValueError("config retention.max_observation_age_days must be a positive integer or null")
+    for key in ("max_observation_age_days", "health_days", "rollup_days"):
+        value = retention.get(key)
+        if value is not None and (not isinstance(value, int) or value < 1):
+            raise ValueError(f"config retention.{key} must be a positive integer or null")
 
 
 KNOWN_PROBES = {

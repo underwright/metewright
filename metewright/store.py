@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 import uuid
@@ -173,6 +174,24 @@ class ObservationStore(Store):
                 attempts INTEGER NOT NULL DEFAULT 0,
                 last_attempt_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS observation_rollups (
+                rollup_id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                account TEXT,
+                seat TEXT NOT NULL,
+                unit TEXT,
+                window_kind TEXT,
+                day TEXT NOT NULL,
+                min_used REAL,
+                max_used REAL,
+                last_used REAL,
+                last_observed_at TEXT,
+                limit_value REAL,
+                observation_count INTEGER NOT NULL,
+                rolled_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS observation_rollups_identity_idx
+            ON observation_rollups(provider, account, seat, day);
             """
         )
         self.connection.commit()
@@ -296,6 +315,171 @@ class ObservationStore(Store):
     def delete_pending_alert(self, alert_key: str) -> None:
         self.connection.execute("DELETE FROM alert_pending WHERE alert_key = ?", (alert_key,))
         self.connection.commit()
+
+    def db_bytes(self) -> int:
+        if self.path == ":memory:":
+            return 0
+        try:
+            return Path(self.path).stat().st_size
+        except OSError:
+            return 0
+
+    def rollup_count(self) -> int:
+        return self.connection.execute("SELECT COUNT(*) AS n FROM observation_rollups").fetchone()["n"]
+
+    def prune(
+        self,
+        *,
+        health_days: int,
+        observation_days: int,
+        rollup_days: int,
+        dry_run: bool = False,
+        export_path: str | None = None,
+    ) -> dict:
+        now = datetime.now(timezone.utc)
+        health_cutoff = (now - timedelta(days=health_days)).isoformat()
+        obs_cutoff = (now - timedelta(days=observation_days)).isoformat()
+        rollup_cutoff = (now - timedelta(days=rollup_days)).isoformat()
+
+        health_old = self.connection.execute(
+            """
+            SELECT COUNT(*) AS n FROM observations
+            WHERE json_extract(payload, '$.signal.type') = 'collector_health' AND observed_at < ?
+            """,
+            (health_cutoff,),
+        ).fetchone()["n"]
+        old_rows = self.connection.execute(
+            "SELECT payload FROM observations WHERE observed_at < ?", (obs_cutoff,)
+        ).fetchall()
+        expired = [json.loads(row["payload"]) for row in old_rows]
+
+        rollup_sources = self.connection.execute(
+            """
+            SELECT payload FROM observations WHERE observed_at < ?
+            AND json_extract(payload, '$.signal.type') = 'quota_usage'
+            """,
+            (rollup_cutoff,),
+        ).fetchall()
+        groups = {}
+        for row in rollup_sources:
+            payload = json.loads(row["payload"])
+            facts = payload["signal"].get("facts") or {}
+            used = facts.get("used")
+            if not isinstance(used, (int, float)):
+                continue
+            identity = payload["identity"]
+            window = payload["signal"].get("window") or {}
+            day = payload["observed_at"][:10]
+            key = (
+                identity["provider"],
+                identity.get("account") or "",
+                identity["seat"],
+                str(payload["signal"].get("unit")),
+                str(window.get("kind")),
+                day,
+            )
+            group = groups.setdefault(
+                key,
+                {
+                    "count": 0,
+                    "min_used": None,
+                    "max_used": None,
+                    "last_used": None,
+                    "last_observed_at": "",
+                    "limit_value": facts.get("limit"),
+                },
+            )
+            group["count"] += 1
+            group["min_used"] = used if group["min_used"] is None else min(group["min_used"], used)
+            group["max_used"] = used if group["max_used"] is None else max(group["max_used"], used)
+            if payload["observed_at"] >= group["last_observed_at"]:
+                group["last_observed_at"] = payload["observed_at"]
+                group["last_used"] = used
+                group["limit_value"] = facts.get("limit")
+
+        summary = {
+            "dry_run": dry_run,
+            "health_rows_eligible": health_old,
+            "observations_eligible": len(expired),
+            "rollup_groups": len(groups),
+            "health_deleted": 0,
+            "observations_deleted": 0,
+            "rollups_written": 0,
+            "exported": 0,
+        }
+        if dry_run:
+            return summary
+
+        if export_path and expired:
+            with Path(export_path).expanduser().open("a", encoding="utf-8") as handle:
+                for observation in expired:
+                    handle.write(json.dumps(observation, sort_keys=True) + "\n")
+            summary["exported"] = len(expired)
+
+        rolled_at = utc_now()
+        self.connection.execute("DROP TRIGGER IF EXISTS observations_no_delete")
+        try:
+            for (provider, account, seat, unit, wkind, day), group in groups.items():
+                rollup_id = hashlib.sha256(
+                    json.dumps([provider, account, seat, unit, wkind, day]).encode()
+                ).hexdigest()[:24]
+                self.connection.execute(
+                    """
+                    INSERT INTO observation_rollups (
+                        rollup_id, provider, account, seat, unit, window_kind, day,
+                        min_used, max_used, last_used, last_observed_at, limit_value,
+                        observation_count, rolled_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (rollup_id) DO UPDATE SET
+                        min_used = excluded.min_used, max_used = excluded.max_used,
+                        last_used = excluded.last_used, last_observed_at = excluded.last_observed_at,
+                        limit_value = excluded.limit_value,
+                        observation_count = excluded.observation_count, rolled_at = excluded.rolled_at
+                    """,
+                    (
+                        rollup_id,
+                        provider,
+                        account or None,
+                        seat,
+                        unit,
+                        wkind,
+                        day,
+                        group["min_used"],
+                        group["max_used"],
+                        group["last_used"],
+                        group["last_observed_at"],
+                        group["limit_value"],
+                        group["count"],
+                        rolled_at,
+                    ),
+                )
+                summary["rollups_written"] += 1
+            cursor = self.connection.execute(
+                """
+                DELETE FROM observations
+                WHERE json_extract(payload, '$.signal.type') = 'collector_health' AND observed_at < ?
+                """,
+                (health_cutoff,),
+            )
+            summary["health_deleted"] = cursor.rowcount
+            cursor = self.connection.execute("DELETE FROM observations WHERE observed_at < ?", (obs_cutoff,))
+            summary["observations_deleted"] = max(cursor.rowcount, 0)
+            self.connection.commit()
+        finally:
+            self.connection.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS observations_no_delete
+                BEFORE DELETE ON observations
+                BEGIN
+                    SELECT RAISE(ABORT, 'observation journal is append-only');
+                END
+                """
+            )
+            self.connection.commit()
+        if summary["health_deleted"] + summary["observations_deleted"] > 100:
+            self.connection.execute("VACUUM")
+            self.connection.execute("ANALYZE")
+        return summary
 
     def count_canary_observations(self, provider: str, account: str | None, seat: str, hours: int = 24) -> int:
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
