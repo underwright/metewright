@@ -180,6 +180,12 @@ def build_parser():
         "--health-file",
         help="write a liveness JSON document (last cycle/success timestamps, consecutive failures) after every cycle",
     )
+    monitor_parser.add_argument(
+        "--prune-interval-seconds",
+        type=float,
+        default=86400,
+        help="auto-apply the retention policy at most once per this interval (default: 86400 = daily)",
+    )
 
     canary_parser = subparsers.add_parser(
         "canary", help="run functional canary calls against configured seats (proves a seat actually works)"
@@ -206,7 +212,35 @@ def build_parser():
     attest_parser.add_argument("--reset-at")
     attest_parser.add_argument("--stale-seconds", type=int, default=3600)
     attest_parser.add_argument("--reason", default="operator attestation")
+
+    prune_parser = subparsers.add_parser(
+        "prune", help="apply retention policy: roll up old quota series, delete expired rows"
+    )
+    add_common_arguments(prune_parser)
+    prune_parser.add_argument("--dry-run", action="store_true", help="report what would be pruned without deleting")
+    prune_parser.add_argument(
+        "--export-pruned", metavar="FILE", help="write pruned observations to JSONL before deleting"
+    )
     return parser
+
+
+def resolve_retention(config: dict) -> dict:
+    retention = config.get("retention") or {}
+    env_days = os.environ.get("MW_RETENTION_DAYS")
+    return {
+        "observation_days": int(env_days) if env_days else int(retention.get("max_observation_age_days") or 90),
+        "health_days": int(retention.get("health_days") or 7),
+        "rollup_days": int(retention.get("rollup_days") or 30),
+    }
+
+
+def prune_audit_observation(summary: dict, policy: dict) -> dict:
+    return base_observation(
+        {"provider": "metewright", "seat": "collector"},
+        {"type": "prune_run", "unit": None, "window": None, "facts": {"summary": summary, "policy": policy}},
+        "inferred",
+        "retention",
+    )
 
 
 def add_probe_arguments(parser):
@@ -556,6 +590,7 @@ def run(argv=None) -> int:
             last_success_at = None
             last_cycle = []
             index = 0
+            last_prune_at = None
             while index < iterations and not stop.is_set():
                 last_cycle = []
                 for task in tasks:
@@ -588,6 +623,24 @@ def run(argv=None) -> int:
                             "stopping": stop.is_set(),
                         },
                     )
+                if args.prune_interval_seconds > 0 and (
+                    last_prune_at is None or time.monotonic() - last_prune_at >= args.prune_interval_seconds
+                ):
+                    policy = resolve_retention(config)
+                    summary = store.prune(
+                        health_days=policy["health_days"],
+                        observation_days=policy["observation_days"],
+                        rollup_days=policy["rollup_days"],
+                    )
+                    last_prune_at = time.monotonic()
+                    if summary["health_deleted"] or summary["observations_deleted"] or summary["rollups_written"]:
+                        ingest_validated(store, prune_audit_observation(summary, policy))
+                        log.info(
+                            "monitor prune: %d health, %d observations deleted, %d rollups written",
+                            summary["health_deleted"],
+                            summary["observations_deleted"],
+                            summary["rollups_written"],
+                        )
                 if index < iterations and not stop.is_set() and args.interval_seconds > 0:
                     delay = args.interval_seconds * min(2**consecutive_failures, 16)
                     if consecutive_failures:
@@ -728,6 +781,22 @@ def run(argv=None) -> int:
                 print(f"FAIL ingest: {exc}", file=sys.stderr)
                 return 2
             print_json({"status": "duplicate" if result["duplicate"] else "ingested", **result})
+            return 0
+        if args.command == "prune":
+            policy = resolve_retention(config)
+            summary = store.prune(
+                health_days=policy["health_days"],
+                observation_days=policy["observation_days"],
+                rollup_days=policy["rollup_days"],
+                dry_run=args.dry_run,
+                export_path=args.export_pruned,
+            )
+            if not args.dry_run and (
+                summary["health_deleted"] or summary["observations_deleted"] or summary["rollups_written"]
+            ):
+                audit = ingest_validated(store, prune_audit_observation(summary, policy))
+                summary["audit"] = "journaled" if audit["accepted"] else "rejected"
+            print_json({"policy": policy, **summary})
             return 0
         raise AssertionError(f"unhandled command {args.command}")
     except KeyboardInterrupt:

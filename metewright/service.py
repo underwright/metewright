@@ -38,6 +38,7 @@ def status_document(store, config: dict) -> dict:
             "configured_seat_count": len(configured_keys),
             "observed_seat_count": len(observed),
             "observation_count": store.observation_count(),
+            "store": {"db_bytes": store.db_bytes(), "rollup_count": store.rollup_count()},
         },
         "seats": seats,
     }
