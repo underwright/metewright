@@ -221,6 +221,14 @@ def build_parser():
     prune_parser.add_argument(
         "--export-pruned", metavar="FILE", help="write pruned observations to JSONL before deleting"
     )
+
+    forecast_parser = subparsers.add_parser(
+        "forecast", help="project burn rate and time-to-exhaustion from journaled quota series"
+    )
+    add_common_arguments(forecast_parser)
+    forecast_parser.add_argument(
+        "--emit", action="store_true", help="journal quota_forecast observations for each computed forecast"
+    )
     return parser
 
 
@@ -797,6 +805,32 @@ def run(argv=None) -> int:
                 audit = ingest_validated(store, prune_audit_observation(summary, policy))
                 summary["audit"] = "journaled" if audit["accepted"] else "rejected"
             print_json({"policy": policy, **summary})
+            return 0
+        if args.command == "forecast":
+            from metewright.forecast import compute_forecast, forecast_observation, forecast_series, series_window_key
+
+            identities = sorted(store.seat_observations())
+            forecasts = []
+            for provider, account, seat in identities:
+                observations = store.observations_for_identity(provider, account, seat)
+                for series in forecast_series(observations):
+                    key = series_window_key(series)
+                    result = compute_forecast(series)
+                    forecasts.append(
+                        {
+                            "provider": provider,
+                            "account": account,
+                            "seat": seat,
+                            "window": {"unit": key[0], "kind": key[1], "duration": key[2]},
+                            **result,
+                        }
+                    )
+                    if args.emit:
+                        ingest_validated(
+                            store,
+                            forecast_observation({"provider": provider, "account": account, "seat": seat}, key, result),
+                        )
+            print_json(forecasts)
             return 0
         raise AssertionError(f"unhandled command {args.command}")
     except KeyboardInterrupt:
