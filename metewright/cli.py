@@ -9,6 +9,7 @@ import time
 from importlib.metadata import version
 from pathlib import Path
 
+from metewright.alerts import emit_alerts, resolve_alerts, retry_pending_alerts
 from metewright.api import availability_response, resolve_identity_key
 from metewright.config import load_config, normalize_probe_config
 from metewright.derive import format_time, utc_now
@@ -277,7 +278,9 @@ def configured_collections(config: dict) -> list[dict]:
             options.update(normalize_probe_config(probe))
             options.setdefault("node", seat.get("node"))
             options.setdefault("harness", seat.get("harness"))
-            tasks.append({"probe": probe["name"], "options": options, "seat": seat})
+            tasks.append(
+                {"probe": probe["name"], "options": options, "seat": seat, "alerts": resolve_alerts(config, seat)}
+            )
     return tasks
 
 
@@ -289,7 +292,13 @@ def _write_health_file(path: str, document: dict) -> None:
     tmp.replace(target)
 
 
-def run_collection_task(store, probe_name: str, options: dict) -> dict:
+def _emit_alert_observation(store, options: dict, signal: dict, source: str) -> None:
+    outcome = ingest_validated(store, base_observation(options, signal, "inferred", source))
+    if not outcome["accepted"]:
+        log.warning("alert_emit observation rejected: %s", outcome)
+
+
+def run_collection_task(store, probe_name: str, options: dict, alerts: dict | None = None) -> dict:
     tracer = init_telemetry()
     probe_class = PROBES[probe_name]
     probe = probe_class()
@@ -343,6 +352,9 @@ def run_collection_task(store, probe_name: str, options: dict) -> dict:
             }
         )
         span_status(span, result.status, result.error_class)
+        emitted_alerts = []
+        if alerts is not None:
+            emitted_alerts = emit_alerts(store, options, result.observations, alerts, _emit_alert_observation)
         if result.status != "ok":
             log.warning(
                 "probe %s finished status=%s error_class=%s detail=%s",
@@ -366,6 +378,10 @@ def run_collection_task(store, probe_name: str, options: dict) -> dict:
         log.exception("probe %s post-collect ingest/health path raised", probe.name)
         outcomes.append({"accepted": False, "error": f"{type(exc).__name__}: {exc}"})
         rejected += 1
+    if alerts is not None:
+        still_pending = retry_pending_alerts(store, alerts)
+        if still_pending:
+            log.warning("probe %s: %d alert delivery(ies) still pending", probe.name, still_pending)
     if rejected:
         log.warning("probe %s: %d observation(s) rejected on ingest", probe.name, rejected)
     safe_discovery = dict(discovery)
@@ -383,11 +399,12 @@ def run_collection_task(store, probe_name: str, options: dict) -> dict:
         "detail": redact_text(result.detail) if result.detail else result.detail,
         "observations_seen": len(result.observations),
         "ingest_outcomes": outcomes,
+        "alerts": emitted_alerts,
     }
 
 
 def run_collection(store, args) -> dict:
-    return run_collection_task(store, args.probe, probe_options(args))
+    return run_collection_task(store, args.probe, probe_options(args), resolve_alerts(load_config(args.config)))
 
 
 def write_starter_config(path, force=False):
@@ -486,7 +503,9 @@ def run(argv=None) -> int:
                     return 2
                 summaries = []
                 for index in range(iterations):
-                    cycle = [run_collection_task(store, task["probe"], task["options"]) for task in tasks]
+                    cycle = [
+                        run_collection_task(store, task["probe"], task["options"], task.get("alerts")) for task in tasks
+                    ]
                     summaries.append(cycle)
                     if index + 1 < iterations and args.interval_seconds > 0:
                         time.sleep(args.interval_seconds)
@@ -530,7 +549,7 @@ def run(argv=None) -> int:
                 for task in tasks:
                     if stop.is_set():
                         break
-                    last_cycle.append(run_collection_task(store, task["probe"], task["options"]))
+                    last_cycle.append(run_collection_task(store, task["probe"], task["options"], task.get("alerts")))
                 ok_count = sum(1 for item in last_cycle if item["status"] == "ok")
                 consecutive_failures = 0 if ok_count else consecutive_failures + 1
                 if ok_count:
@@ -586,7 +605,9 @@ def run(argv=None) -> int:
                         file=sys.stderr,
                     )
                     return 2
-                last_cycle = [run_collection_task(store, task["probe"], task["options"]) for task in tasks]
+                last_cycle = [
+                    run_collection_task(store, task["probe"], task["options"], task.get("alerts")) for task in tasks
+                ]
             else:
                 last_cycle = []
             document = _quota_lines(store, config)

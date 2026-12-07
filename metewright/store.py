@@ -158,6 +158,21 @@ class ObservationStore(Store):
             );
             CREATE INDEX IF NOT EXISTS allocation_consumption_allocation_idx
             ON allocation_consumption_reports(allocation_id, reported_at);
+            CREATE TABLE IF NOT EXISTS alert_markers (
+                provider TEXT NOT NULL,
+                account_key TEXT NOT NULL DEFAULT '',
+                seat TEXT NOT NULL,
+                to_state TEXT NOT NULL,
+                alerted_at TEXT NOT NULL,
+                PRIMARY KEY (provider, account_key, seat)
+            );
+            CREATE TABLE IF NOT EXISTS alert_pending (
+                alert_key TEXT PRIMARY KEY,
+                payload TEXT NOT NULL CHECK (json_valid(payload)),
+                sinks TEXT NOT NULL CHECK (json_valid(sinks)),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_attempt_at TEXT NOT NULL
+            );
             """
         )
         self.connection.commit()
@@ -217,6 +232,70 @@ class ObservationStore(Store):
             (provider, seat, account, account),
         ).fetchall()
         return [json.loads(row["payload"]) for row in rows]
+
+    def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
+        rows = self.connection.execute(
+            """
+            SELECT payload FROM observations
+            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
+            ORDER BY observed_at DESC, sequence DESC
+            """,
+            (provider, seat, account, account),
+        ).fetchall()
+        for row in rows:
+            payload = json.loads(row["payload"])
+            if payload["signal"].get("type") == "seat_state":
+                return payload
+        return None
+
+    def alert_marker(self, provider: str, account: str | None, seat: str) -> dict | None:
+        row = self.connection.execute(
+            "SELECT to_state, alerted_at FROM alert_markers WHERE provider = ? AND account_key = ? AND seat = ?",
+            (provider, account or "", seat),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_alert_marker(
+        self, provider: str, account: str | None, seat: str, to_state: str, alerted_at: str
+    ) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO alert_markers (provider, account_key, seat, to_state, alerted_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (provider, account_key, seat)
+            DO UPDATE SET to_state = excluded.to_state, alerted_at = excluded.alerted_at
+            """,
+            (provider, account or "", seat, to_state, alerted_at),
+        )
+        self.connection.commit()
+
+    def add_pending_alert(self, alert_key: str, payload: dict, sinks: list[str]) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO alert_pending (alert_key, payload, sinks, attempts, last_attempt_at)
+            VALUES (?, ?, ?, 0, ?)
+            ON CONFLICT (alert_key) DO UPDATE SET sinks = excluded.sinks
+            """,
+            (alert_key, json.dumps(payload, sort_keys=True), json.dumps(sinks), utc_now()),
+        )
+        self.connection.commit()
+
+    def pending_alerts(self) -> list[dict]:
+        rows = self.connection.execute(
+            "SELECT alert_key, payload, sinks, attempts, last_attempt_at FROM alert_pending"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_pending_alert(self, alert_key: str, sinks: list[str], attempts: int, last_attempt_at: str) -> None:
+        self.connection.execute(
+            "UPDATE alert_pending SET sinks = ?, attempts = ?, last_attempt_at = ? WHERE alert_key = ?",
+            (json.dumps(sinks), attempts, last_attempt_at, alert_key),
+        )
+        self.connection.commit()
+
+    def delete_pending_alert(self, alert_key: str) -> None:
+        self.connection.execute("DELETE FROM alert_pending WHERE alert_key = ?", (alert_key,))
+        self.connection.commit()
 
     def journal(self) -> list[dict]:
         rows = self.connection.execute(
