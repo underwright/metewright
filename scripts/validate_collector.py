@@ -78,9 +78,11 @@ def main():
             "copilot-internal-user-probe",
             "cursor-usage-probe",
             "grok-usage-probe",
+            "kilo-usage-probe",
             "kimi-usage-probe",
             "muse-usage-probe",
             "opencode-usage-probe",
+            "perplexity-usage-probe",
             "qoder-usage-probe",
         }
         failures += not report("positive: probe registry reports discovery metadata", probes_ok, probes.stderr)

@@ -1,0 +1,17 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "perplexity",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "pplx",
+      "probes": [
+        {
+          "name": "perplexity-usage-probe"
+        }
+      ]
+    }
+  ]
+}

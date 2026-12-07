@@ -13,6 +13,8 @@ PROBES = [
     ("qoder-usage-probe", "qoder", "default", "primary", "qodercli", "qodercli-status"),
     ("command-code-usage-probe", "command-code", "default", "primary", "command-code", "cmdc-status"),
     ("kimi-usage-probe", "kimi", "default", "primary", "kimi-cli", "kimi-version"),
+    ("kilo-usage-probe", "kilo", "default", "primary", "kilo", "kilo-auth-list"),
+    ("perplexity-usage-probe", "perplexity", "default", "primary", "pplx", "pplx-version"),
     ("grok-usage-probe", "grok", "default", "primary", "grok-cli", "grok-version"),
     ("cline-usage-probe", "cline", "default", "primary", "cline-cli", "cline-version"),
     ("opencode-usage-probe", "opencode", "default", "primary", "opencode", "opencode-version"),

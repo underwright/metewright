@@ -1335,6 +1335,48 @@ class OpenCodeUsageProbe(CliStatusProbe):
     no_quota_reason = "OpenCode CLI exposes local stats but no subscription quota/reset endpoint"
 
 
+class KiloUsageProbe(CliStatusProbe):
+    name = "kilo-usage-probe"
+    binary_names = ("kilo", "kilocode")
+    status_cmd = ["auth", "list"]
+    provider_name = "Kilo"
+    harness_name = "kilo"
+    no_quota_reason = "Kilo CLI exposes credential status but no machine-readable quota/reset endpoint"
+
+    def _parse_status(self, stdout: str, stderr: str, returncode: int) -> dict:
+        if returncode != 0:
+            return super()._parse_status(stdout, stderr, returncode)
+        match = re.search(r"(\d+)\s+credential", f"{stdout}\n{stderr}")
+        if match:
+            if int(match.group(1)) > 0:
+                return {"state": "unknown", "reason": self.no_quota_reason}
+            return {"state": "expired", "reason": "Kilo CLI has no configured credentials"}
+        return {"state": "unknown", "reason": self.no_quota_reason}
+
+
+class PerplexityUsageProbe(CliStatusProbe):
+    name = "perplexity-usage-probe"
+    binary_names = ("pplx",)
+    status_cmd = ["--version"]
+    provider_name = "Perplexity"
+    harness_name = "pplx"
+    no_quota_reason = "pplx CLI exposes no machine-readable quota/reset endpoint"
+
+    def _parse_status(self, stdout: str, stderr: str, returncode: int) -> dict:
+        parsed = super()._parse_status(stdout, stderr, returncode)
+        if returncode != 0:
+            return parsed
+        # pplx has no auth-status subcommand and `search` bills API calls, so
+        # auth state comes from the credential surface the CLI itself reads.
+        creds = Path(os.environ.get("XDG_CONFIG_HOME", "~/.config")).expanduser() / "perplexity" / "credentials.json"
+        if os.environ.get("PERPLEXITY_API_KEY") or creds.is_file():
+            return {"state": "unknown", "reason": self.no_quota_reason}
+        return {
+            "state": "expired",
+            "reason": "Perplexity CLI is not authenticated (no PERPLEXITY_API_KEY or stored key)",
+        }
+
+
 class AntigravityConfigurationError(ValueError):
     pass
 
@@ -1542,9 +1584,11 @@ PROBES = {
     "copilot-internal-user-probe": CopilotInternalUserProbe,
     "cursor-usage-probe": CursorUsageProbe,
     "grok-usage-probe": GrokUsageProbe,
+    "kilo-usage-probe": KiloUsageProbe,
     "kimi-usage-probe": KimiUsageProbe,
     "muse-usage-probe": MuseUsageProbe,
     "opencode-usage-probe": OpenCodeUsageProbe,
+    "perplexity-usage-probe": PerplexityUsageProbe,
     "qoder-usage-probe": QoderUsageProbe,
 }
 
