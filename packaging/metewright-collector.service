@@ -1,0 +1,25 @@
+# metewright collector — systemd user unit (template).
+# scripts/install-service.sh renders @METEWRIGHT@, @MW_CONFIG@, @MW_DB@,
+# @INTERVAL@ and @HEALTH_FILE@ then installs to ~/.config/systemd/user/.
+[Unit]
+Description=metewright subscription-quota collector
+Documentation=https://github.com/underwright/metewright
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=MW_CONFIG=@MW_CONFIG@
+ExecStart=@METEWRIGHT@ monitor --interval-seconds @INTERVAL@ --db @MW_DB@ --health-file @HEALTH_FILE@
+# Graceful drain: SIGTERM finishes the in-flight probe then exits.
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=30
+StartLimitIntervalSec=300
+StartLimitBurst=5
+# Least privilege: user unit, no elevated capabilities, private /tmp.
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

@@ -1,14 +1,17 @@
 import argparse
 import json
 import logging
+import os
+import signal
 import sys
+import threading
 import time
 from importlib.metadata import version
 from pathlib import Path
 
 from metewright.api import availability_response, resolve_identity_key
 from metewright.config import load_config, normalize_probe_config
-from metewright.derive import utc_now
+from metewright.derive import format_time, utc_now
 from metewright.ingest import ingest_validated
 from metewright.mcp import serve_mcp
 from metewright.metrics import compute_metrics, replay_from_journal
@@ -103,7 +106,9 @@ def print_quotas(document):
 def add_common_arguments(parser):
     parser.add_argument("--db", default=DEFAULT_DB, help=f"SQLite database path (default: {DEFAULT_DB})")
     parser.add_argument(
-        "--config", default=DEFAULT_CONFIG, help=f"metewright.config.v1 JSON file (default: {DEFAULT_CONFIG})"
+        "--config",
+        default=os.environ.get("MW_CONFIG") or DEFAULT_CONFIG,
+        help=f"metewright.config.v1 JSON file (default: $MW_CONFIG or {DEFAULT_CONFIG})",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="DEBUG-level logs on stderr")
 
@@ -169,6 +174,10 @@ def build_parser():
     monitor_parser.add_argument("--interval-seconds", type=float, default=300)
     monitor_parser.add_argument(
         "--collect-only", action="store_true", help="print collection results instead of status"
+    )
+    monitor_parser.add_argument(
+        "--health-file",
+        help="write a liveness JSON document (last cycle/success timestamps, consecutive failures) after every cycle",
     )
 
     quotas_parser = subparsers.add_parser("quotas", help="collect configured probes and display quota summary (MVP)")
@@ -270,6 +279,14 @@ def configured_collections(config: dict) -> list[dict]:
             options.setdefault("harness", seat.get("harness"))
             tasks.append({"probe": probe["name"], "options": options, "seat": seat})
     return tasks
+
+
+def _write_health_file(path: str, document: dict) -> None:
+    target = Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(target)
 
 
 def run_collection_task(store, probe_name: str, options: dict) -> dict:
@@ -496,17 +513,68 @@ def run(argv=None) -> int:
                 print("FAIL monitor: no configured probes found in config", file=sys.stderr)
                 return 2
             iterations = args.iterations if args.iterations > 0 else 10**9
+            stop = threading.Event()
+
+            def _request_stop(signum, _frame):
+                log.info("monitor received signal %d; finishing in-flight probe then exiting", signum)
+                stop.set()
+
+            signal.signal(signal.SIGTERM, _request_stop)
+            signal.signal(signal.SIGINT, _request_stop)
+            consecutive_failures = 0
+            last_success_at = None
             last_cycle = []
-            for index in range(iterations):
-                last_cycle = [run_collection_task(store, task["probe"], task["options"]) for task in tasks]
-                if index + 1 < iterations and args.interval_seconds > 0:
-                    time.sleep(args.interval_seconds)
+            index = 0
+            while index < iterations and not stop.is_set():
+                last_cycle = []
+                for task in tasks:
+                    if stop.is_set():
+                        break
+                    last_cycle.append(run_collection_task(store, task["probe"], task["options"]))
+                ok_count = sum(1 for item in last_cycle if item["status"] == "ok")
+                consecutive_failures = 0 if ok_count else consecutive_failures + 1
+                if ok_count:
+                    last_success_at = format_time(utc_now())
+                index += 1
+                log.info(
+                    "monitor cycle %d complete: %d ok, %d error, consecutive_failure_cycles=%d",
+                    index,
+                    ok_count,
+                    len(last_cycle) - ok_count,
+                    consecutive_failures,
+                )
+                if args.health_file:
+                    _write_health_file(
+                        args.health_file,
+                        {
+                            "schema_version": "metewright.monitor-health.v1",
+                            "cycles": index,
+                            "last_cycle_at": format_time(utc_now()),
+                            "last_success_at": last_success_at,
+                            "consecutive_failure_cycles": consecutive_failures,
+                            "probes_ok": ok_count,
+                            "probes_error": len(last_cycle) - ok_count,
+                            "stopping": stop.is_set(),
+                        },
+                    )
+                if index < iterations and not stop.is_set() and args.interval_seconds > 0:
+                    delay = args.interval_seconds * min(2**consecutive_failures, 16)
+                    if consecutive_failures:
+                        log.warning(
+                            "monitor backing off %.0fs after %d consecutive failed cycle(s)",
+                            delay,
+                            consecutive_failures,
+                        )
+                    stop.wait(delay)
             if args.collect_only:
                 print_json(last_cycle)
             else:
                 print_json({"collections": last_cycle, "status": status_document(store, config)})
             ingest_ok = all(outcome["accepted"] for item in last_cycle for outcome in item["ingest_outcomes"])
             probes_ok = all(item["status"] == "ok" for item in last_cycle)
+            if stop.is_set():
+                log.info("monitor drained on signal after %d cycle(s)", index)
+                return 0
             return 0 if ingest_ok and probes_ok else 2
         if args.command == "quotas":
             if not args.no_collect:
