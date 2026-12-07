@@ -68,23 +68,9 @@ def main():
             "--claude-recorded-response",
             "examples/probes/claude/recorded-usage-response.json",
         )
-        probes_ok = probes.returncode == 0 and {item["name"] for item in json.loads(probes.stdout)} == {
-            "fixture",
-            "antigravity-usage-probe",
-            "claude-code-usage-probe",
-            "cline-usage-probe",
-            "codex-appserver-probe",
-            "command-code-usage-probe",
-            "copilot-internal-user-probe",
-            "cursor-usage-probe",
-            "grok-usage-probe",
-            "kilo-usage-probe",
-            "kimi-usage-probe",
-            "muse-usage-probe",
-            "opencode-usage-probe",
-            "perplexity-usage-probe",
-            "qoder-usage-probe",
-        }
+        from metewright.registry import KNOWN_PROBES
+
+        probes_ok = probes.returncode == 0 and {item["name"] for item in json.loads(probes.stdout)} == set(KNOWN_PROBES)
         failures += not report("positive: probe registry reports discovery metadata", probes_ok, probes.stderr)
 
         db = tmp_path / "fixture.db"

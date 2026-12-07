@@ -19,6 +19,7 @@ from pathlib import Path
 
 from metewright.canary import CANARY_PROMPT, CANARY_TIMEOUT_SECONDS, run_canary_call
 from metewright.derive import FAILURE_STATES
+from metewright.registry import PROBE_CLASSES
 from metewright.reset_times import extract_reset_at
 from metewright.security import redact_text
 
@@ -1707,23 +1708,9 @@ def elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-PROBES = {
-    "fixture": FixtureProbe,
-    "antigravity-usage-probe": AntigravityUsageProbe,
-    "claude-code-usage-probe": ClaudeCodeUsageProbe,
-    "cline-usage-probe": ClineUsageProbe,
-    "codex-appserver-probe": CodexAppServerProbe,
-    "command-code-usage-probe": CommandCodeUsageProbe,
-    "copilot-internal-user-probe": CopilotInternalUserProbe,
-    "cursor-usage-probe": CursorUsageProbe,
-    "grok-usage-probe": GrokUsageProbe,
-    "kilo-usage-probe": KiloUsageProbe,
-    "kimi-usage-probe": KimiUsageProbe,
-    "muse-usage-probe": MuseUsageProbe,
-    "opencode-usage-probe": OpenCodeUsageProbe,
-    "perplexity-usage-probe": PerplexityUsageProbe,
-    "qoder-usage-probe": QoderUsageProbe,
-}
+# The probe registry is generated from metewright/agents.json (gh-65): a manifest
+# entry naming a missing class fails loudly here at import time.
+PROBES = {name: globals()[class_name] for name, class_name in PROBE_CLASSES.items()}
 
 
 def health_observation(options: dict, probe: Probe, result: ProbeResult) -> dict:
