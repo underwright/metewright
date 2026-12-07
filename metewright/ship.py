@@ -27,11 +27,14 @@ def _node_identity(store) -> str:
         return "unknown"
 
 
-def _post_batch(endpoint: str, document: dict, timeout: float) -> tuple[bool, str]:
+def _post_batch(endpoint: str, document: dict, timeout: float, token: str | None = None) -> tuple[bool, str]:
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(
         endpoint,
         data=json.dumps(document).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -50,7 +53,9 @@ def _post_batch(endpoint: str, document: dict, timeout: float) -> tuple[bool, st
     return False, f"HTTP {status}"
 
 
-def ship_observations(store, endpoint: str, *, batch_size: int = 200, timeout: float = 15) -> dict:
+def ship_observations(
+    store, endpoint: str, *, batch_size: int = 200, timeout: float = 15, token: str | None = None
+) -> dict:
     """Ship all observations newer than the sink cursor. Returns a summary."""
     cursor = store.ship_cursor(endpoint)
     node = _node_identity(store)
@@ -68,7 +73,7 @@ def ship_observations(store, endpoint: str, *, batch_size: int = 200, timeout: f
             "shipped_at": datetime.now(timezone.utc).isoformat(),
             "observations": [row["payload"] for row in batch],
         }
-        ok, detail = _post_batch(endpoint, document, timeout)
+        ok, detail = _post_batch(endpoint, document, timeout, token)
         if not ok:
             log.warning("ship to %s failed after %d observations: %s", endpoint, shipped, detail)
             return {

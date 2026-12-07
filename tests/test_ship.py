@@ -71,3 +71,41 @@ def test_ship_config_validation(tmp_path):
 
     with pytest.raises(ValueError, match="ship.endpoint"):
         load_config(str(bad))
+
+    bad_token = tmp_path / "bad_token.json"
+    bad_token.write_text(json.dumps({"schema_version": "metewright.config.v1", "seats": [], "ship": {"token": 123}}))
+    with pytest.raises(ValueError, match="ship.token"):
+        load_config(str(bad_token))
+
+
+def test_ship_sends_bearer_token(tmp_path):
+    """ship token (config ship.token / MW_SHIP_TOKEN) rides as Authorization."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from metewright.ship import ship_observations
+
+    seen = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen["authorization"] = self.headers.get("Authorization")
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    store = ObservationStore(tmp_path / "mw.db")
+    store.ingest(_obs())
+    try:
+        summary = ship_observations(store, f"http://127.0.0.1:{server.server_port}/v1/observations", token="sekrit")
+    finally:
+        server.shutdown()
+    assert summary["status"] == "ok"
+    assert seen["authorization"] == "Bearer sekrit"
