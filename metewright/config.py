@@ -221,6 +221,41 @@ def _validate_probes(seat, path):
                 raise ValueError(f"{probe_path}.{field} must be a positive number")
 
 
+def _validate_alerts(alerts, path):
+    if alerts is None:
+        return
+    if not isinstance(alerts, dict):
+        raise ValueError(f"{path} must be an object")
+    if "sinks" in alerts:
+        sinks = alerts["sinks"]
+        known = {"log", "stdout", "webhook"}
+        if not isinstance(sinks, list) or not all(isinstance(s, str) and s in known for s in sinks):
+            raise ValueError(f"{path}.sinks must be a list of: log, stdout, webhook")
+    if "webhook" in alerts:
+        webhook = alerts["webhook"]
+        if not isinstance(webhook, dict):
+            raise ValueError(f"{path}.webhook must be an object")
+        if "url" in webhook and (
+            not isinstance(webhook["url"], str) or not webhook["url"].startswith(("http://", "https://"))
+        ):
+            raise ValueError(f"{path}.webhook.url must be an http(s) URL")
+        if "timeout_seconds" in webhook and (
+            not isinstance(webhook["timeout_seconds"], (int, float)) or webhook["timeout_seconds"] <= 0
+        ):
+            raise ValueError(f"{path}.webhook.timeout_seconds must be a positive number")
+    if "transitions" in alerts:
+        transitions = alerts["transitions"]
+        known = {"expired", "exhausted", "disabled", "recovered"}
+        if not isinstance(transitions, list) or not all(isinstance(t, str) and t in known for t in transitions):
+            raise ValueError(f"{path}.transitions must be a list of: expired, exhausted, disabled, recovered")
+    if "cooldown_seconds" in alerts and (
+        not isinstance(alerts["cooldown_seconds"], (int, float))
+        or isinstance(alerts["cooldown_seconds"], bool)
+        or alerts["cooldown_seconds"] < 0
+    ):
+        raise ValueError(f"{path}.cooldown_seconds must be a non-negative number")
+
+
 def load_config(path: str | None) -> dict:
     if path is None:
         return {"schema_version": "metewright.config.v1", "seats": []}
@@ -270,6 +305,10 @@ def load_config(path: str | None) -> dict:
         inherited = matrix.get(seat["provider"], {}).get(seat.get("model_family"), {})
         if inherited:
             seat["capabilities"] = {**inherited, **seat.get("capabilities", {})}
+    _validate_alerts(config.get("alerts"), "config.alerts")
+    for index, seat in enumerate(seats):
+        if "alerts" in seat:
+            _validate_alerts(seat["alerts"], f"config seats[{index}].alerts")
     _validate_service(config)
     _validate_retention(config)
     secret_error = _contains_secretish_key(config)
