@@ -523,7 +523,7 @@ class MuseUsageProbe(Probe):
         if allowance is None:
             reason = payload.get("reason") or "unknown"
             detail = f"Muse allowance unavailable: {reason}"
-            if reason in {"api_key", "no_allowance", "no_subscription"}:
+            if reason in {"api_key", "no_allowance", "no_subscription", "server_sent_no_usage"}:
                 return [
                     base_observation(
                         batch_options,
