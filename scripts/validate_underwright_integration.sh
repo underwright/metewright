@@ -75,6 +75,9 @@ row=$(python3 -c "import sqlite3;c=sqlite3.connect('$DIR/uw.db');print(c.execute
 echo "$row" | grep -q "claude" && pass "shipped observations journaled under claude ($row)" || fail "journal" "no claude row"
 win=$(python3 -c "import sqlite3;c=sqlite3.connect('$DIR/uw.db');print(c.execute(\"SELECT COUNT(*) FROM seat_quota_windows WHERE provider='claude'\").fetchone()[0])")
 [ "$win" != "0" ] && pass "quota_usage folded into seat_quota_windows ($win rows)" || fail "quota windows" "0 claude rows"
+python3 -c "import sqlite3;c=sqlite3.connect('$DIR/uw.db');
+for w,p,r in c.execute(\"SELECT window_key,percent_used,reset_at FROM seat_quota_windows WHERE provider='claude' ORDER BY window_key\"):
+    print(f'  quota window={w} used={p}% resets_at={r}')"
 
 [ "$(gate_has_claude)" = "open" ] && pass "gate open with fresh live quota evidence" || fail "gate after ship" "$(gate_has_claude)"
 
