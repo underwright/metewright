@@ -331,6 +331,54 @@ def test_cursor_api_team_spend(tmp_path):
     assert seat(result) == "available"
 
 
+def test_kimi_token_refresh(tmp_path, monkeypatch):
+    # Access tokens live ~15min; the probe refreshes the rotating
+    # refresh_token via auth.kimi.ai and persists the rotated pair.
+    from metewright import probes
+    from metewright.probes import KimiUsageProbe
+
+    creds = tmp_path / "creds"
+    creds.mkdir()
+    (creds / "kimi-code-env-x.json").write_text(
+        json.dumps({"access_token": "old-at", "refresh_token": "old-rt", "expires_at": 1}),
+        encoding="utf-8",
+    )
+    calls = []
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps(
+                {"access_token": "new-at", "refresh_token": "new-rt", "expires_in": 900}
+            ).encode()
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        assert "kimi-code" in req.headers.get("User-agent", "")
+        return Resp()
+
+    monkeypatch.setattr(probes.urllib.request, "urlopen", fake_urlopen)
+    options = {"kimi_credentials_dir": str(creds), "timeout": 5}
+    token = KimiUsageProbe()._api_token(options)
+    assert token == "new-at"
+    assert calls == [KimiUsageProbe._KIMI_TOKEN_URL]
+    persisted = json.loads((creds / "kimi-code-env-x.json").read_text())
+    assert persisted["refresh_token"] == "new-rt" and persisted["expires_at"] > 1
+
+    # Negative: no refresh_token and no env key → stale token returned so the
+    # API 401 still produces a truthful `expired` seat_state.
+    (creds / "kimi-code-env-x.json").write_text(
+        json.dumps({"access_token": "stale-at", "expires_at": 1}),
+        encoding="utf-8",
+    )
+    assert KimiUsageProbe()._api_token(options) == "stale-at"
+
+
 def test_cursor_cli_usage_text(tmp_path):
     # `cursor-agent usage` prints plan quota as text (the binary is being
     # rebranded `grok build` — output shape verified live on both).

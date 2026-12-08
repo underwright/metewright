@@ -1815,21 +1815,67 @@ class KimiUsageProbe(ApiQuotaCliProbe):
     def _api_url(self, options: dict) -> str:
         return options.get("kimi_usage_url") or "https://api.kimi.ai/coding/v1/usages"
 
+    # Access tokens live ~15 min (expires_in 900); the credential file carries
+    # a rotating refresh_token. Refresh via the CLI's own grant — POST
+    # https://auth.kimi.ai/api/oauth/token, form-encoded, public client id
+    # 17e5f671-d194-4dfb-9706-5516cb48c098 — and write the rotated tokens back.
+    _KIMI_CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098"
+    _KIMI_TOKEN_URL = "https://auth.kimi.ai/api/oauth/token"
+
     def _api_token(self, options: dict) -> str | None:
         token = os.environ.get("KIMI_API_KEY") or options.get("kimi_api_key")
         if token:
             return token
-        creds = Path("~/.kimi-code/credentials").expanduser()
+        creds = Path(options.get("kimi_credentials_dir") or "~/.kimi-code/credentials").expanduser()
         try:
             # env-scoped credential files carry the live session token first
             candidates = sorted(creds.glob("kimi-code-env-*.json")) + sorted(creds.glob("kimi-code.json"))
             for candidate in candidates:
-                token = json.loads(candidate.read_text(encoding="utf-8")).get("access_token")
-                if isinstance(token, str) and token:
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+                token = data.get("access_token")
+                if not isinstance(token, str) or not token:
+                    continue
+                expires_at = data.get("expires_at")
+                if isinstance(expires_at, (int, float)) and expires_at > time.time() + 60:
                     return token
+                return self._refresh_kimi_token(candidate, data, token, options)
         except (OSError, ValueError):
             pass
         return None
+
+    def _refresh_kimi_token(self, path: Path, data: dict, stale_token: str, options: dict) -> str | None:
+        refresh = data.get("refresh_token")
+        if not isinstance(refresh, str) or not refresh:
+            return stale_token  # let the API 401 report the real expired state
+        try:
+            body = urllib.parse.urlencode(
+                {
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh,
+                    "client_id": self._KIMI_CLIENT_ID,
+                }
+            ).encode()
+            req = urllib.request.Request(
+                self._KIMI_TOKEN_URL,
+                data=body,
+                method="POST",
+                headers={"User-Agent": "kimi-code/2.9.0"},  # auth host 403s urllib's default UA
+            )
+            with urllib.request.urlopen(req, timeout=_float_option(options, "timeout", 10)) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            log.warning("%s token refresh failed: %s", self.name, exc)
+            return stale_token
+        token = payload.get("access_token")
+        if not isinstance(token, str) or not token:
+            return stale_token
+        data.update(payload)
+        data["expires_at"] = time.time() + float(payload.get("expires_in") or 900)
+        try:
+            path.write_text(json.dumps(data), encoding="utf-8")
+        except OSError as exc:
+            log.warning("%s could not persist refreshed token: %s", self.name, exc)
+        return token
 
     def _api_map(self, payload, options: dict):
         obs = []
