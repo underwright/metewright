@@ -1325,7 +1325,11 @@ class CliStatusProbe(Probe):
             if options.get(self.name.replace("-", "_") + "_api_recorded_response"):
                 return ProbeResult(
                     [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
-                    "error", "provider_error", redact_text(str(exc)), elapsed_ms(started))
+                    "error",
+                    "provider_error",
+                    redact_text(str(exc)),
+                    elapsed_ms(started),
+                )
             log.warning("%s api quota path failed; falling back to cli status: %s", self.name, exc)
         try:
             recorded_key = self.name.replace("-", "_") + "_recorded_response"
@@ -1417,8 +1421,12 @@ def _api_get_json(url: str, token: str | None, timeout: float, extra_headers: di
 
 
 def _api_post_json(url: str, body: dict, timeout: float, headers: dict) -> dict:
-    merged = {"Accept": "application/json", "Content-Type": "application/json",
-              "User-Agent": "metewright-probe/0.2", **headers}
+    merged = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "metewright-probe/0.2",
+        **headers,
+    }
     request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=merged, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -1435,16 +1443,29 @@ def _iso_from_epoch_ms(ms) -> str | None:
     return iso_from_epoch_ms(ms)
 
 
-def _quota_window_obs(options: dict, probe_name: str, *, duration: str, limit_kind: str,
-                      used: float, limit: float, reset_at, unit: str = "percent") -> dict:
+def _quota_window_obs(
+    options: dict,
+    probe_name: str,
+    *,
+    duration: str,
+    limit_kind: str,
+    used: float,
+    limit: float,
+    reset_at,
+    unit: str = "percent",
+) -> dict:
     return base_observation(
         options,
         {
             "type": "quota_usage",
             "unit": unit,
             "window": {"kind": "rolling", "duration": duration},
-            "facts": {"used": round(float(used), 3), "limit": round(float(limit), 3),
-                      "limit_kind": limit_kind, "reset_at": reset_at},
+            "facts": {
+                "used": round(float(used), 3),
+                "limit": round(float(limit), 3),
+                "limit_kind": limit_kind,
+                "reset_at": reset_at,
+            },
         },
         "probe",
         probe_name,
@@ -1454,16 +1475,23 @@ def _quota_window_obs(options: dict, probe_name: str, *, duration: str, limit_ki
 def _seat_state_obs(options: dict, probe_name: str, state: str, reason: str) -> dict:
     return base_observation(
         options,
-        {"type": "seat_state", "unit": None, "window": None,
-         "facts": {"state": state, "reset_at": None, "reason": redact_text(str(reason))[:300]}},
+        {
+            "type": "seat_state",
+            "unit": None,
+            "window": None,
+            "facts": {"state": state, "reset_at": None, "reason": redact_text(str(reason))[:300]},
+        },
         "probe",
         probe_name,
     )
 
 
 def _derived_seat_state(exhausted: bool, provider_label: str) -> tuple[str, str]:
-    return ("exhausted", f"{provider_label} quota window exhausted (provider API)") if exhausted else (
-        "available", f"{provider_label} quota within limits (provider API)")
+    return (
+        ("exhausted", f"{provider_label} quota window exhausted (provider API)")
+        if exhausted
+        else ("available", f"{provider_label} quota within limits (provider API)")
+    )
 
 
 class ApiQuotaCliProbe(CliStatusProbe):
@@ -1562,9 +1590,14 @@ class CursorUsageProbe(ApiQuotaCliProbe):
                 continue
             obs.append(
                 _quota_window_obs(
-                    options, self.name, duration="P1M", limit_kind="cycle_spend",
-                    used=spend / 100.0, limit=float(limit_d),
-                    reset_at=None, unit="usd",
+                    options,
+                    self.name,
+                    duration="P1M",
+                    limit_kind="cycle_spend",
+                    used=spend / 100.0,
+                    limit=float(limit_d),
+                    reset_at=None,
+                    unit="usd",
                 )
             )
             if spend / 100.0 >= float(limit_d):
@@ -1609,8 +1642,13 @@ class QoderUsageProbe(ApiQuotaCliProbe):
         exhausted = bool(payload.get("isQuotaExceeded")) or percent >= 100.0
         obs = [
             _quota_window_obs(
-                options, self.name, duration="P1M", limit_kind="plan_credits",
-                used=float(percent), limit=100.0, reset_at=None,
+                options,
+                self.name,
+                duration="P1M",
+                limit_kind="plan_credits",
+                used=float(percent),
+                limit=100.0,
+                reset_at=None,
             )
         ]
         state, reason = _derived_seat_state(exhausted, "Qoder")
@@ -1656,8 +1694,14 @@ class CommandCodeUsageProbe(ApiQuotaCliProbe):
                 continue
             obs.append(
                 _quota_window_obs(
-                    options, self.name, duration=duration, limit_kind=limit_kind,
-                    used=used, limit=cap, reset_at=_iso_from_epoch_ms(window.get("resetAt")), unit="credits",
+                    options,
+                    self.name,
+                    duration=duration,
+                    limit_kind=limit_kind,
+                    used=used,
+                    limit=cap,
+                    reset_at=_iso_from_epoch_ms(window.get("resetAt")),
+                    unit="credits",
                 )
             )
             if window.get("exceeded") is True:
@@ -1706,8 +1750,13 @@ class KimiUsageProbe(ApiQuotaCliProbe):
             duration = window.get("duration") or window.get("period") or "P7D"
             obs.append(
                 _quota_window_obs(
-                    options, self.name, duration=str(duration), limit_kind=str(window.get("kind") or "usage"),
-                    used=float(percent), limit=100.0, reset_at=reset_at,
+                    options,
+                    self.name,
+                    duration=str(duration),
+                    limit_kind=str(window.get("kind") or "usage"),
+                    used=float(percent),
+                    limit=100.0,
+                    reset_at=reset_at,
                 )
             )
             if float(percent) >= 100.0 or window.get("exceeded") is True:
@@ -1757,8 +1806,13 @@ class GrokUsageProbe(ApiQuotaCliProbe):
         exhausted = float(percent) >= 100.0
         obs = [
             _quota_window_obs(
-                options, self.name, duration=duration, limit_kind="credit_pool",
-                used=float(percent), limit=100.0, reset_at=period.get("end"),
+                options,
+                self.name,
+                duration=duration,
+                limit_kind="credit_pool",
+                used=float(percent),
+                limit=100.0,
+                reset_at=period.get("end"),
             )
         ]
         state, reason = _derived_seat_state(exhausted, "Grok")
@@ -1797,7 +1851,7 @@ class ClineUsageProbe(ApiQuotaCliProbe):
         if not token:
             return None
         base, timeout = self._api_base(options), _float_option(options, "timeout", 10)
-        me = (_api_get_json(f"{base}/users/me", token, timeout).get("data") or {})
+        me = _api_get_json(f"{base}/users/me", token, timeout).get("data") or {}
         payload = {"me": me}
         uid = me.get("id") or me.get("uid")
         if uid:
@@ -1824,8 +1878,14 @@ class ClineUsageProbe(ApiQuotaCliProbe):
         if isinstance(amount, (int, float)):
             obs.append(
                 _quota_window_obs(
-                    options, self.name, duration="P1M", limit_kind="credit_balance",
-                    used=0.0, limit=float(amount), reset_at=None, unit="usd",
+                    options,
+                    self.name,
+                    duration="P1M",
+                    limit_kind="credit_balance",
+                    used=0.0,
+                    limit=float(amount),
+                    reset_at=None,
+                    unit="usd",
                 )
             )
             exhausted = amount <= 0.0
@@ -1861,9 +1921,11 @@ class OpenCodeUsageProbe(ApiQuotaCliProbe):
         try:
             import sqlite3
 
-            row = sqlite3.connect(str(db)).execute(
-                "SELECT value FROM credential WHERE active=1 ORDER BY time_updated DESC LIMIT 1"
-            ).fetchone()
+            row = (
+                sqlite3.connect(str(db))
+                .execute("SELECT value FROM credential WHERE active=1 ORDER BY time_updated DESC LIMIT 1")
+                .fetchone()
+            )
             if not row:
                 return None
             value = json.loads(row[0])
@@ -1876,7 +1938,9 @@ class OpenCodeUsageProbe(ApiQuotaCliProbe):
         obs = []
         exhausted = False
         for key, duration, limit_kind in [
-            ("rolling", "PT5H", "five_hour"), ("weekly", "P7D", "weekly"), ("monthly", "P1M", "monthly")
+            ("rolling", "PT5H", "five_hour"),
+            ("weekly", "P7D", "weekly"),
+            ("monthly", "P1M", "monthly"),
         ]:
             window = usage.get(key)
             if not isinstance(window, dict):
@@ -1886,8 +1950,13 @@ class OpenCodeUsageProbe(ApiQuotaCliProbe):
                 continue
             obs.append(
                 _quota_window_obs(
-                    options, self.name, duration=duration, limit_kind=limit_kind,
-                    used=float(percent), limit=100.0, reset_at=window.get("resetsAt"),
+                    options,
+                    self.name,
+                    duration=duration,
+                    limit_kind=limit_kind,
+                    used=float(percent),
+                    limit=100.0,
+                    reset_at=window.get("resetsAt"),
                 )
             )
             if window.get("status") == "rate-limited" or float(percent) >= 100.0:
