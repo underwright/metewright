@@ -1,5 +1,6 @@
 """Status-probe unit tests for gh-61 additions (kilo, perplexity)."""
 
+import base64
 import json
 import stat
 
@@ -331,6 +332,63 @@ def test_cursor_api_team_spend(tmp_path):
     assert seat(result) == "available"
 
 
+def test_cline_token_refresh(tmp_path, monkeypatch):
+    # WorkOS access tokens live ~60min; the probe refreshes via
+    # user_management/authenticate and persists the rotated pair with the
+    # `workos:` bearer prefix the account API requires.
+    from metewright import probes
+    from metewright.probes import ClineUsageProbe
+
+    settings = tmp_path / "providers.json"
+    settings.write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "cline": {
+                        "settings": {"auth": {"accessToken": "workos:old-at", "refreshToken": "old-rt", "expiresAt": 1}}
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    payload_b64 = base64.urlsafe_b64encode(json.dumps({"exp": 9999999999}).encode()).decode().rstrip("=")
+    new_jwt = f"h.{payload_b64}.s"
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps({"access_token": new_jwt, "refresh_token": "new-rt"}).encode()
+
+    calls = []
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        return Resp()
+
+    monkeypatch.setattr(probes.urllib.request, "urlopen", fake_urlopen)
+    options = {"cline_settings_path": str(settings), "timeout": 5}
+    token = ClineUsageProbe()._api_token(options)
+    assert token == f"workos:{new_jwt}"
+    assert calls == [ClineUsageProbe._CLINE_TOKEN_URL]
+    auth = json.loads(settings.read_text())["providers"]["cline"]["settings"]["auth"]
+    assert auth["refreshToken"] == "new-rt"
+    assert auth["expiresAt"] == 9999999999000
+
+    # Negative: no refreshToken → stale token returned so the API 401 still
+    # produces a truthful `expired` seat_state.
+    settings.write_text(
+        json.dumps({"providers": {"cline": {"settings": {"auth": {"accessToken": "workos:stale", "expiresAt": 1}}}}}),
+        encoding="utf-8",
+    )
+    assert ClineUsageProbe()._api_token(options) == "workos:stale"
+
+
 def test_kimi_token_refresh(tmp_path, monkeypatch):
     # Access tokens live ~15min; the probe refreshes the rotating
     # refresh_token via auth.kimi.ai and persists the rotated pair.
@@ -353,9 +411,7 @@ def test_kimi_token_refresh(tmp_path, monkeypatch):
             return False
 
         def read(self):
-            return json.dumps(
-                {"access_token": "new-at", "refresh_token": "new-rt", "expires_in": 900}
-            ).encode()
+            return json.dumps({"access_token": "new-at", "refresh_token": "new-rt", "expires_in": 900}).encode()
 
     def fake_urlopen(req, timeout=0):
         calls.append(req.full_url)

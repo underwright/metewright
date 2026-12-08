@@ -93,7 +93,8 @@
         "api_recorded_response",
         "cline_usage_probe_api_recorded_response",
         "cline_auth_token",
-        "cline_api_base"
+        "cline_api_base",
+        "cline_settings_path"
       ],
       "option_aliases": {
         "bin": "probe_bin",
