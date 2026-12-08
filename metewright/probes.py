@@ -364,6 +364,21 @@ def iso_from_epoch_ms(value) -> str | None:
     return datetime.fromtimestamp(value / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _parse_short_reset(text: str) -> str | None:
+    # "January 6, 08:00" — no year, no zone: resolve as the next UTC occurrence.
+    for fmt in ("%B %d, %H:%M", "%b %d, %H:%M"):
+        try:
+            parsed = datetime.strptime(text.strip(), fmt)
+        except ValueError:
+            continue
+        now = datetime.now(UTC)
+        candidate = parsed.replace(year=now.year, tzinfo=UTC)
+        if candidate <= now:
+            candidate = candidate.replace(year=now.year + 1)
+        return candidate.isoformat(timespec="seconds").replace("+00:00", "Z")
+    return None
+
+
 def find_muse_binary(options: dict) -> str | None:
     explicit = options.get("muse_bin")
     if explicit:
@@ -1312,6 +1327,12 @@ class CliStatusProbe(Probe):
     def _api_quota(self, options: dict):
         return None
 
+    def _cli_quota(self, options: dict):
+        # Optional per-probe hook: some CLIs do print plan quota as text
+        # (e.g. `cursor-agent usage`) even though they lack a JSON status
+        # surface. Runs between the API path and the CLI-status fallback.
+        return None
+
     def collect(self, options: dict) -> ProbeResult:
         started = time.monotonic()
         try:
@@ -1331,6 +1352,12 @@ class CliStatusProbe(Probe):
                     elapsed_ms(started),
                 )
             log.warning("%s api quota path failed; falling back to cli status: %s", self.name, exc)
+        try:
+            cli_obs = self._cli_quota(options)
+            if cli_obs:
+                return ProbeResult(cli_obs, "ok", None, "cli-quota", elapsed_ms(started))
+        except Exception as exc:
+            log.warning("%s cli quota path failed; falling back to cli status: %s", self.name, exc)
         try:
             recorded_key = self.name.replace("-", "_") + "_recorded_response"
             recorded = options.get(recorded_key) or options.get("probe_recorded_response")
@@ -1543,6 +1570,66 @@ class CursorUsageProbe(ApiQuotaCliProbe):
     provider_name = "Cursor"
     harness_name = "cursor-agent"
     no_quota_reason = "Cursor CLI exposes auth status but no machine-readable quota/reset endpoint"
+
+    # The agent CLI prints plan quota as text — `cursor-agent usage` (the
+    # binary is being rebranded `grok build`, so alternates are tried too):
+    #   Plan: Pro
+    #   Monthly limit: 0%
+    #   Next reset: January 6, 08:00
+    def _cli_quota(self, options: dict):
+        recorded = options.get("cursor_usage_probe_cli_recorded_response")
+        if recorded:
+            return self._map_usage_output(Path(recorded).read_text(encoding="utf-8"), options)
+        commands = []
+        binary = self._find_binary(options)
+        if binary:
+            commands.append([binary, "usage"])
+        commands.extend((["grok-build", "usage"], ["grok", "build", "usage"]))
+        timeout = max(_float_option(options, "timeout", 10), 20)
+        for cmd in commands:
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if proc.returncode != 0:
+                continue
+            obs = self._map_usage_output(proc.stdout, options)
+            if obs:
+                return obs
+        return None
+
+    def _map_usage_output(self, text: str, options: dict):
+        used = reset_at = plan = None
+        for line in text.splitlines():
+            match = re.match(r"\s*([A-Za-z ]+):\s*(.+?)\s*$", line)
+            if not match:
+                continue
+            label, value = match.group(1).lower(), match.group(2)
+            if label == "monthly limit":
+                percent = re.match(r"([\d.]+)\s*%", value)
+                if percent:
+                    used = float(percent.group(1))
+            elif label == "next reset":
+                reset_at = _parse_short_reset(value)
+            elif label == "plan":
+                plan = value
+        if used is None:
+            return None
+        obs = [
+            _quota_window_obs(
+                options,
+                self.name,
+                duration="P1M",
+                limit_kind="monthly_plan" if not plan else f"monthly_plan/{plan.lower()}",
+                used=used,
+                limit=100.0,
+                reset_at=reset_at,
+            )
+        ]
+        state = "exhausted" if used >= 100.0 else "available"
+        reason = f"{self.provider_name} plan {plan or '?'} monthly limit {used}% used"
+        obs.append(_seat_state_obs(options, self.name, state, reason))
+        return obs
 
     def _parse_status(self, stdout: str, stderr: str, returncode: int) -> dict:
         if returncode != 0:

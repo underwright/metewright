@@ -331,6 +331,35 @@ def test_cursor_api_team_spend(tmp_path):
     assert seat(result) == "available"
 
 
+def test_cursor_cli_usage_text(tmp_path):
+    # `cursor-agent usage` prints plan quota as text (the binary is being
+    # rebranded `grok build` — output shape verified live on both).
+    from metewright.probes import CursorUsageProbe
+
+    path = tmp_path / "usage.txt"
+    path.write_text(
+        "Plan: Pro\nMonthly limit: 0%\nNext reset: January 6, 08:00\n",
+        encoding="utf-8",
+    )
+    options = {
+        "provider": "p",
+        "account": "a",
+        "seat": "s",
+        "timeout": 5,
+        "cursor_usage_probe_cli_recorded_response": str(path),
+    }
+    result = CursorUsageProbe().collect(options)
+    assert result.detail == "cli-quota"
+    facts = quota_windows(result)
+    assert len(facts) == 1 and facts[0]["used"] == 0.0 and facts[0]["limit"] == 100.0
+    assert facts[0]["reset_at"] and facts[0]["limit_kind"] == "monthly_plan/pro"
+    assert seat(result) == "available"
+
+    path.write_text("Plan: Pro\nMonthly limit: 100%\n", encoding="utf-8")
+    result = CursorUsageProbe().collect(options)
+    assert seat(result) == "exhausted"
+
+
 def test_cline_api_balance(tmp_path):
     from metewright.probes import ClineUsageProbe
 
