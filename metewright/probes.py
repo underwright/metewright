@@ -1309,8 +1309,24 @@ class CliStatusProbe(Probe):
             return {"state": "unknown", "reason": self.no_quota_reason}
         return {"state": "unknown", "reason": self.no_quota_reason}
 
+    def _api_quota(self, options: dict):
+        return None
+
     def collect(self, options: dict) -> ProbeResult:
         started = time.monotonic()
+        try:
+            api_obs = self._api_quota(options)
+            if api_obs:
+                return ProbeResult(api_obs, "ok", None, "api-quota", elapsed_ms(started))
+        except ApiAuthError as exc:
+            obs = _seat_state_obs(options, self.name, "expired", str(exc))
+            return ProbeResult([obs], "ok", None, "api-quota", elapsed_ms(started))
+        except Exception as exc:
+            if options.get(self.name.replace("-", "_") + "_api_recorded_response"):
+                return ProbeResult(
+                    [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
+                    "error", "provider_error", redact_text(str(exc)), elapsed_ms(started))
+            log.warning("%s api quota path failed; falling back to cli status: %s", self.name, exc)
         try:
             recorded_key = self.name.replace("-", "_") + "_recorded_response"
             recorded = options.get(recorded_key) or options.get("probe_recorded_response")
@@ -1380,7 +1396,118 @@ class CliStatusProbe(Probe):
             )
 
 
-class CursorUsageProbe(CliStatusProbe):
+class ApiAuthError(Exception):
+    """Provider quota API rejected the credential (401/403)."""
+
+
+def _api_get_json(url: str, token: str | None, timeout: float, extra_headers: dict | None = None) -> dict:
+    headers = {"Accept": "application/json", "User-Agent": "metewright-probe/0.2"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if extra_headers:
+        headers.update(extra_headers)
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403}:
+            raise ApiAuthError(f"quota API rejected credentials (HTTP {exc.code})") from exc
+        raise ValueError(f"quota API returned HTTP {exc.code}") from exc
+
+
+def _api_post_json(url: str, body: dict, timeout: float, headers: dict) -> dict:
+    merged = {"Accept": "application/json", "Content-Type": "application/json",
+              "User-Agent": "metewright-probe/0.2", **headers}
+    request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=merged, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403}:
+            raise ApiAuthError(f"quota API rejected credentials (HTTP {exc.code})") from exc
+        raise ValueError(f"quota API returned HTTP {exc.code}") from exc
+
+
+def _iso_from_epoch_ms(ms) -> str | None:
+    if not isinstance(ms, (int, float)) or ms <= 0:
+        return None
+    return iso_from_epoch_ms(ms)
+
+
+def _quota_window_obs(options: dict, probe_name: str, *, duration: str, limit_kind: str,
+                      used: float, limit: float, reset_at, unit: str = "percent") -> dict:
+    return base_observation(
+        options,
+        {
+            "type": "quota_usage",
+            "unit": unit,
+            "window": {"kind": "rolling", "duration": duration},
+            "facts": {"used": round(float(used), 3), "limit": round(float(limit), 3),
+                      "limit_kind": limit_kind, "reset_at": reset_at},
+        },
+        "probe",
+        probe_name,
+    )
+
+
+def _seat_state_obs(options: dict, probe_name: str, state: str, reason: str) -> dict:
+    return base_observation(
+        options,
+        {"type": "seat_state", "unit": None, "window": None,
+         "facts": {"state": state, "reset_at": None, "reason": redact_text(str(reason))[:300]}},
+        "probe",
+        probe_name,
+    )
+
+
+def _derived_seat_state(exhausted: bool, provider_label: str) -> tuple[str, str]:
+    return ("exhausted", f"{provider_label} quota window exhausted (provider API)") if exhausted else (
+        "available", f"{provider_label} quota within limits (provider API)")
+
+
+class ApiQuotaCliProbe(CliStatusProbe):
+    """CliStatusProbe upgraded with a direct provider-API quota path (gh-86).
+
+    The CLIs these probes wrap mostly expose auth status only; the billing
+    APIs behind them do publish quota windows. Resolution order:
+    <name>_api_recorded_response fixture → _api_fetch_live (returns None when
+    no credential/endpoint is configured → fall back to the CLI status path).
+    API 401/403 → seat_state=expired; transport/parse failures log and fall
+    back so availability is still reported."""
+
+    def _api_recorded_key(self) -> str:
+        return self.name.replace("-", "_") + "_api_recorded_response"
+
+    def _api_token(self, options: dict) -> str | None:
+        return None
+
+    def _api_url(self, options: dict) -> str | None:
+        return None
+
+    def _api_headers(self, options: dict) -> dict:
+        return {}
+
+    def _api_fetch_live(self, options: dict):
+        token = self._api_token(options)
+        url = self._api_url(options)
+        if not token or not url:
+            return None
+        payload = _api_get_json(url, token, _float_option(options, "timeout", 10), self._api_headers(options))
+        return self._api_map(payload, options)
+
+    def _api_map(self, payload, options: dict):
+        raise NotImplementedError
+
+    def _api_quota(self, options: dict):
+        recorded = options.get(self._api_recorded_key())
+        if recorded:
+            payload = json.loads(Path(recorded).read_text(encoding="utf-8"))
+            return self._api_map(payload, options)
+        return self._api_fetch_live(options)
+
+
+class CursorUsageProbe(ApiQuotaCliProbe):
     name = "cursor-usage-probe"
     canary_args = ("-p",)
     binary_names = ("cursor-agent", "agent")
@@ -1400,8 +1527,56 @@ class CursorUsageProbe(CliStatusProbe):
             return {"state": "unknown", "reason": self.no_quota_reason}
         return {"state": "expired", "reason": "Cursor CLI is not authenticated"}
 
+    # Team Admin API — POST /teams/spend (Basic auth: admin key as username).
+    # Requires CURSOR_ADMIN_API_KEY or cursor_admin_api_key option; personal
+    # CLI tokens are rejected, so without an admin key this probe falls back.
+    def _api_token(self, options: dict) -> str | None:
+        return os.environ.get("CURSOR_ADMIN_API_KEY") or options.get("cursor_admin_api_key")
 
-class QoderUsageProbe(CliStatusProbe):
+    def _api_fetch_live(self, options: dict):
+        key = self._api_token(options)
+        if not key:
+            return None
+        import base64
+
+        payload = _api_post_json(
+            "https://api.cursor.com/teams/spend",
+            {},
+            _float_option(options, "timeout", 10),
+            {"Authorization": "Basic " + base64.b64encode(f"{key}:".encode()).decode()},
+        )
+        return self._api_map(payload, options)
+
+    def _api_map(self, payload, options: dict):
+        members = (payload or {}).get("teamMemberSpend") or []
+        target = options.get("cursor_member_email") or os.environ.get("CURSOR_MEMBER_EMAIL")
+        rows = [m for m in members if not target or str(m.get("email", "")).lower() == str(target).lower()]
+        if not rows:
+            return None
+        obs = []
+        exhausted = False
+        for member in rows:
+            spend = member.get("overallSpendCents")
+            limit_d = member.get("effectivePerUserLimitDollars") or member.get("monthlyLimitDollars")
+            if not isinstance(spend, (int, float)) or not isinstance(limit_d, (int, float)) or limit_d <= 0:
+                continue
+            obs.append(
+                _quota_window_obs(
+                    options, self.name, duration="P1M", limit_kind="cycle_spend",
+                    used=spend / 100.0, limit=float(limit_d),
+                    reset_at=None, unit="usd",
+                )
+            )
+            if spend / 100.0 >= float(limit_d):
+                exhausted = True
+        if not obs:
+            return None
+        state, reason = _derived_seat_state(exhausted, "Cursor")
+        obs.append(_seat_state_obs(options, self.name, state, reason))
+        return obs
+
+
+class QoderUsageProbe(ApiQuotaCliProbe):
     name = "qoder-usage-probe"
     canary_args = ("-p",)
     binary_names = ("qodercli",)
@@ -1410,8 +1585,35 @@ class QoderUsageProbe(CliStatusProbe):
     harness_name = "qodercli"
     no_quota_reason = "Qoder CLI exposes account status but no machine-readable quota/reset endpoint"
 
+    # No documented personal REST usage endpoint; the SDK's getUsageInfo shape
+    # is mapped when an endpoint is supplied via qoder_usage_url + token.
+    def _api_url(self, options: dict) -> str | None:
+        return options.get("qoder_usage_url") or os.environ.get("QODER_USAGE_URL")
 
-class CommandCodeUsageProbe(CliStatusProbe):
+    def _api_token(self, options: dict) -> str | None:
+        return os.environ.get("QODER_API_KEY") or options.get("qoder_api_token")
+
+    def _api_map(self, payload, options: dict):
+        quota = (payload or {}).get("userQuota") or {}
+        total, used = quota.get("total"), quota.get("used")
+        percent = quota.get("percentage")
+        if not isinstance(percent, (int, float)) and isinstance(used, (int, float)) and isinstance(total, (int, float)) and total:
+            percent = used / total * 100.0
+        if not isinstance(percent, (int, float)):
+            return None
+        exhausted = bool(payload.get("isQuotaExceeded")) or percent >= 100.0
+        obs = [
+            _quota_window_obs(
+                options, self.name, duration="P1M", limit_kind="plan_credits",
+                used=float(percent), limit=100.0, reset_at=None,
+            )
+        ]
+        state, reason = _derived_seat_state(exhausted, "Qoder")
+        obs.append(_seat_state_obs(options, self.name, state, reason))
+        return obs
+
+
+class CommandCodeUsageProbe(ApiQuotaCliProbe):
     name = "command-code-usage-probe"
     canary_unsupported_reason = "cmdc positional prompt is not verified headless"
     binary_names = ("cmdc", "command-code")
@@ -1420,8 +1622,49 @@ class CommandCodeUsageProbe(CliStatusProbe):
     harness_name = "command-code"
     no_quota_reason = "Command Code CLI exposes auth status but no machine-readable quota/reset endpoint"
 
+    # Undocumented but stable billing surface used by the CLI's own /usage:
+    # GET https://api.commandcode.ai/alpha/billing/credits
+    def _api_url(self, options: dict) -> str:
+        return options.get("command_code_usage_url") or "https://api.commandcode.ai/alpha/billing/credits"
 
-class KimiUsageProbe(CliStatusProbe):
+    def _api_token(self, options: dict) -> str | None:
+        token = os.environ.get("COMMAND_CODE_API_KEY") or options.get("command_code_api_key")
+        if token:
+            return token
+        auth_file = Path("~/.commandcode/auth.json").expanduser()
+        try:
+            key = json.loads(auth_file.read_text(encoding="utf-8")).get("apiKey")
+            return key if isinstance(key, str) and key else None
+        except (OSError, ValueError):
+            return None
+
+    def _api_map(self, payload, options: dict):
+        windows = (payload or {}).get("windowLimits") or {}
+        obs = []
+        exhausted = windows.get("exceeded") in {"fiveHour", "weekly"}
+        for key, duration, limit_kind in [("fiveHour", "PT5H", "five_hour"), ("weekly", "P7D", "weekly")]:
+            window = windows.get(key)
+            if not isinstance(window, dict):
+                continue
+            used, cap = window.get("used"), window.get("cap")
+            if not isinstance(used, (int, float)) or not isinstance(cap, (int, float)) or cap <= 0:
+                continue
+            obs.append(
+                _quota_window_obs(
+                    options, self.name, duration=duration, limit_kind=limit_kind,
+                    used=used, limit=cap, reset_at=_iso_from_epoch_ms(window.get("resetAt")), unit="credits",
+                )
+            )
+            if window.get("exceeded") is True:
+                exhausted = True
+        if not obs:
+            return None
+        state, reason = _derived_seat_state(exhausted, "Command Code")
+        obs.append(_seat_state_obs(options, self.name, state, reason))
+        return obs
+
+
+class KimiUsageProbe(ApiQuotaCliProbe):
     name = "kimi-usage-probe"
     canary_args = ("-p",)
     binary_names = ("kimi", "kimi-code")
@@ -1430,8 +1673,48 @@ class KimiUsageProbe(CliStatusProbe):
     harness_name = "kimi-cli"
     no_quota_reason = "Kimi CLI exposes no machine-readable quota/reset endpoint"
 
+    # Subscription quota: GET https://api.kimi.com/coding/v1/usages (Bearer
+    # KIMI_API_KEY / sk-kimi-* platform key — the CLI's oauth token is a
+    # different audience and is rejected). Undocumented but confirmed via
+    # kimi-cli's /usage implementation.
+    def _api_url(self, options: dict) -> str:
+        return options.get("kimi_usage_url") or "https://api.kimi.com/coding/v1/usages"
 
-class GrokUsageProbe(CliStatusProbe):
+    def _api_token(self, options: dict) -> str | None:
+        return os.environ.get("KIMI_API_KEY") or options.get("kimi_api_key")
+
+    def _api_map(self, payload, options: dict):
+        obs = []
+        exhausted = False
+        windows = (payload or {}).get("usages") or (payload or {}).get("limits") or payload or {}
+        if isinstance(windows, dict):
+            windows = [v for v in windows.values() if isinstance(v, dict)]
+        for window in windows:
+            if not isinstance(window, dict):
+                continue
+            percent = window.get("percent", window.get("utilization", window.get("usedPercent")))
+            reset_at = window.get("reset_at") or window.get("resetAt") or window.get("resetsAt")
+            if reset_at is None and isinstance(window.get("resetsAtMs"), (int, float)):
+                reset_at = iso_from_epoch_ms(window["resetsAtMs"])
+            if not isinstance(percent, (int, float)):
+                continue
+            duration = window.get("duration") or window.get("period") or "P7D"
+            obs.append(
+                _quota_window_obs(
+                    options, self.name, duration=str(duration), limit_kind=str(window.get("kind") or "usage"),
+                    used=float(percent), limit=100.0, reset_at=reset_at,
+                )
+            )
+            if float(percent) >= 100.0 or window.get("exceeded") is True:
+                exhausted = True
+        if not obs:
+            return None
+        state, reason = _derived_seat_state(exhausted, "Kimi")
+        obs.append(_seat_state_obs(options, self.name, state, reason))
+        return obs
+
+
+class GrokUsageProbe(ApiQuotaCliProbe):
     name = "grok-usage-probe"
     canary_unsupported_reason = "grok [PROMPT] starts an interactive session, not a headless call"
     binary_names = ("grok",)
@@ -1440,8 +1723,45 @@ class GrokUsageProbe(CliStatusProbe):
     harness_name = "grok-cli"
     no_quota_reason = "Grok Build CLI exposes no machine-readable quota/reset endpoint"
 
+    # Same billing surface the CLI's /usage reads:
+    # GET https://cli-chat-proxy.grok.com/v1/billing?format=credits
+    def _api_url(self, options: dict) -> str:
+        return options.get("grok_usage_url") or "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
 
-class ClineUsageProbe(CliStatusProbe):
+    def _api_token(self, options: dict) -> str | None:
+        token = os.environ.get("GROK_API_KEY") or options.get("grok_api_key")
+        if token:
+            return token
+        auth_file = Path("~/.grok/auth.json").expanduser()
+        try:
+            entries = json.loads(auth_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        for entry in entries.values():
+            if isinstance(entry, dict) and isinstance(entry.get("key"), str) and entry["key"]:
+                return entry["key"]
+        return None
+
+    def _api_map(self, payload, options: dict):
+        config = (payload or {}).get("config") or {}
+        percent = config.get("creditUsagePercent")
+        if not isinstance(percent, (int, float)):
+            return None
+        period = config.get("currentPeriod") or {}
+        duration = "P7D" if "WEEKLY" in str(period.get("type", "")) else "P1M"
+        exhausted = float(percent) >= 100.0
+        obs = [
+            _quota_window_obs(
+                options, self.name, duration=duration, limit_kind="credit_pool",
+                used=float(percent), limit=100.0, reset_at=period.get("end"),
+            )
+        ]
+        state, reason = _derived_seat_state(exhausted, "Grok")
+        obs.append(_seat_state_obs(options, self.name, state, reason))
+        return obs
+
+
+class ClineUsageProbe(ApiQuotaCliProbe):
     name = "cline-usage-probe"
     canary_unsupported_reason = "cline exposes no documented headless prompt mode"
     binary_names = ("cline",)
@@ -1450,8 +1770,69 @@ class ClineUsageProbe(CliStatusProbe):
     harness_name = "cline-cli"
     no_quota_reason = "Cline CLI exposes no machine-readable quota/reset endpoint"
 
+    # Cline Account API: api.cline.bot/api/v1/users/{id}/balance + /users/me/plan.
+    # Token: the CLI's stored WorkOS bearer or CLINE_API_KEY / cline_auth_token.
+    def _api_token(self, options: dict) -> str | None:
+        token = os.environ.get("CLINE_API_KEY") or options.get("cline_auth_token")
+        if token:
+            return token
+        settings = Path("~/.cline/data/settings/providers.json").expanduser()
+        try:
+            auth = json.loads(settings.read_text(encoding="utf-8"))["providers"]["cline"]["settings"]["auth"]
+            token = auth.get("accessToken")
+            return token if isinstance(token, str) and token else None
+        except (OSError, ValueError, KeyError):
+            return None
 
-class OpenCodeUsageProbe(CliStatusProbe):
+    def _api_base(self, options: dict) -> str:
+        return options.get("cline_api_base") or "https://api.cline.bot/api/v1"
+
+    def _api_fetch_live(self, options: dict):
+        token = self._api_token(options)
+        if not token:
+            return None
+        base, timeout = self._api_base(options), _float_option(options, "timeout", 10)
+        me = (_api_get_json(f"{base}/users/me", token, timeout).get("data") or {})
+        payload = {"me": me}
+        uid = me.get("id") or me.get("uid")
+        if uid:
+            try:
+                payload["balance"] = _api_get_json(f"{base}/users/{uid}/balance", token, timeout).get("data")
+            except (ValueError, ApiAuthError):
+                payload["balance"] = None
+        try:
+            payload["plan"] = _api_get_json(f"{base}/users/me/plan", token, timeout).get("data")
+        except (ValueError, ApiAuthError):
+            payload["plan"] = None
+        return self._api_map(payload, options)
+
+    def _api_map(self, payload, options: dict):
+        balance = (payload or {}).get("balance") or {}
+        plan = (payload or {}).get("plan") or {}
+        obs = []
+        exhausted = False
+        amount = balance.get("balance") if isinstance(balance, dict) else None
+        if amount is None and isinstance(balance, dict):
+            amount = balance.get("creditBalanceMicrocents", balance.get("credit_balance"))
+            if isinstance(amount, (int, float)) and amount > 10_000:
+                amount = amount / 1_000_000.0
+        if isinstance(amount, (int, float)):
+            obs.append(
+                _quota_window_obs(
+                    options, self.name, duration="P1M", limit_kind="credit_balance",
+                    used=0.0, limit=float(amount), reset_at=None, unit="usd",
+                )
+            )
+            exhausted = amount <= 0.0
+        period_end = plan.get("currentPeriodEnd") if isinstance(plan, dict) else None
+        if not obs and not period_end:
+            return None
+        state, reason = _derived_seat_state(exhausted, "Cline")
+        obs.append(_seat_state_obs(options, self.name, state, reason))
+        return obs
+
+
+class OpenCodeUsageProbe(ApiQuotaCliProbe):
     name = "opencode-usage-probe"
     canary_args = ("run",)
     binary_names = ("opencode",)
@@ -1459,6 +1840,58 @@ class OpenCodeUsageProbe(CliStatusProbe):
     provider_name = "OpenCode"
     harness_name = "opencode"
     no_quota_reason = "OpenCode CLI exposes local stats but no subscription quota/reset endpoint"
+
+    # Official subscription quota endpoint (opencode #16513):
+    # GET https://opencode.ai/zen/go/v1/usage — rolling/weekly/monthly windows.
+    def _api_url(self, options: dict) -> str:
+        return options.get("opencode_usage_url") or "https://opencode.ai/zen/go/v1/usage"
+
+    def _api_token(self, options: dict) -> str | None:
+        token = os.environ.get("OPENCODE_API_KEY") or options.get("opencode_api_key")
+        if token:
+            return token
+        db = Path("~/.local/share/opencode/opencode.db").expanduser()
+        if not db.is_file():
+            return None
+        try:
+            import sqlite3
+
+            row = sqlite3.connect(str(db)).execute(
+                "SELECT value FROM credential WHERE active=1 ORDER BY time_updated DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            value = json.loads(row[0])
+            return value.get("access") or value.get("refresh")
+        except (OSError, ValueError, KeyError, sqlite3.Error):
+            return None
+
+    def _api_map(self, payload, options: dict):
+        usage = (payload or {}).get("usage") or {}
+        obs = []
+        exhausted = False
+        for key, duration, limit_kind in [
+            ("rolling", "PT5H", "five_hour"), ("weekly", "P7D", "weekly"), ("monthly", "P1M", "monthly")
+        ]:
+            window = usage.get(key)
+            if not isinstance(window, dict):
+                continue
+            percent = window.get("percent")
+            if not isinstance(percent, (int, float)):
+                continue
+            obs.append(
+                _quota_window_obs(
+                    options, self.name, duration=duration, limit_kind=limit_kind,
+                    used=float(percent), limit=100.0, reset_at=window.get("resetsAt"),
+                )
+            )
+            if window.get("status") == "rate-limited" or float(percent) >= 100.0:
+                exhausted = True
+        if not obs:
+            return None
+        state, reason = _derived_seat_state(exhausted, "OpenCode")
+        obs.append(_seat_state_obs(options, self.name, state, reason))
+        return obs
 
 
 class KiloUsageProbe(CliStatusProbe):
