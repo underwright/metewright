@@ -56,32 +56,51 @@ def _quota_lines(store, config):
         label = "/".join([x for x in [ident.get("provider"), ident.get("account"), ident.get("seat")] if x])
         obs = store.observations_for_identity(ident["provider"], ident.get("account"), ident["seat"])
         signals = latest_capacity_signals(obs)
-        quota = next((s for s in signals if s["signal"]["type"] == "quota_usage"), None)
-        if quota:
-            facts = quota["signal"].get("facts", {})
-            used = facts.get("used")
-            limit = facts.get("limit")
-            unit = quota["signal"].get("unit") or facts.get("unit") or ""
-            pct = ""
-            if isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit:
-                pct = f" ({(used / limit) * 100:.0f}% used)"
-            quota_str = f"{used}/{limit} {unit}{pct}".strip()
-            reset = facts.get("reset_at") or seat.get("reset_at") or "-"
-        else:
-            quota_str = "-"
-            reset = seat.get("reset_at") or "-"
+        quotas = [s for s in signals if s["signal"]["type"] == "quota_usage"]
         freshness = seat.get("freshness", {})
         fresh = freshness.get("status", "unknown")
-        lines.append(
-            {
-                "seat": label,
-                "state": seat.get("state"),
-                "quota": quota_str,
-                "reset_at": reset,
-                "freshness": fresh,
-                "observations": seat.get("observation_count", 0),
-            }
-        )
+
+        def _window_label(signal):
+            window = signal["signal"].get("window") or {}
+            facts = signal["signal"].get("facts", {})
+            duration = window.get("duration") or window.get("kind") or "-"
+            kind = facts.get("limit_kind") or facts.get("model")
+            return f"{duration}/{kind}" if kind else str(duration)
+
+        if quotas:
+            for quota in quotas:
+                facts = quota["signal"].get("facts", {})
+                used = facts.get("used")
+                limit = facts.get("limit")
+                unit = quota["signal"].get("unit") or facts.get("unit") or ""
+                pct = ""
+                if isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit:
+                    pct = f" ({(used / limit) * 100:.0f}% used)"
+                quota_str = f"{used}/{limit} {unit}{pct}".strip()
+                reset = facts.get("reset_at") or seat.get("reset_at") or "-"
+                lines.append(
+                    {
+                        "seat": label,
+                        "state": seat.get("state"),
+                        "window": _window_label(quota),
+                        "quota": quota_str,
+                        "reset_at": reset,
+                        "freshness": fresh,
+                        "observations": seat.get("observation_count", 0),
+                    }
+                )
+        else:
+            lines.append(
+                {
+                    "seat": label,
+                    "state": seat.get("state"),
+                    "window": "-",
+                    "quota": "-",
+                    "reset_at": seat.get("reset_at") or "-",
+                    "freshness": fresh,
+                    "observations": seat.get("observation_count", 0),
+                }
+            )
     return {
         "schema_version": "metewright.quotas.v1",
         "generated_at": status["generated_at"],
@@ -95,12 +114,12 @@ def print_quotas(document):
     if not document["seats"]:
         print("(no seats configured/observed)")
         return
-    header = f"{'SEAT':<40} {'STATE':<12} {'QUOTA':<28} {'RESET':<26} FRESH"
+    header = f"{'SEAT':<40} {'STATE':<12} {'WINDOW':<22} {'QUOTA':<28} {'RESET':<26} FRESH"
     print(header)
     print("-" * len(header))
     for row in document["seats"]:
         print(
-            f"{row['seat']:<40} {str(row['state']):<12} {str(row['quota']):<28} "
+            f"{row['seat']:<40} {str(row['state']):<12} {str(row.get('window', '-')):<22} {str(row['quota']):<28} "
             f"{str(row['reset_at']):<26} {row['freshness']}"
         )
 
