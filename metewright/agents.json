@@ -7,19 +7,42 @@
       "probe_class": "FixtureProbe",
       "harness": "fixture",
       "binaries": [],
-      "option_keys": ["fixture_file"],
+      "option_keys": [
+        "fixture_file"
+      ],
       "option_aliases": {},
-      "cli_flags": [{"name": "fixture_file"}]
+      "cli_flags": [
+        {
+          "name": "fixture_file"
+        }
+      ]
     },
     {
       "provider": "antigravity",
       "probe": "antigravity-usage-probe",
       "probe_class": "AntigravityUsageProbe",
       "harness": "agy",
-      "binaries": ["agy"],
-      "option_keys": ["agy_bin", "agy_recorded_response", "bin", "recorded_response"],
-      "option_aliases": {"bin": "agy_bin", "recorded_response": "agy_recorded_response"},
-      "cli_flags": [{"name": "agy_bin"}, {"name": "agy_recorded_response"}],
+      "binaries": [
+        "agy"
+      ],
+      "option_keys": [
+        "agy_bin",
+        "agy_recorded_response",
+        "bin",
+        "recorded_response"
+      ],
+      "option_aliases": {
+        "bin": "agy_bin",
+        "recorded_response": "agy_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "agy_bin"
+        },
+        {
+          "name": "agy_recorded_response"
+        }
+      ],
       "example_config": "examples/config/agents/antigravity.json"
     },
     {
@@ -27,13 +50,30 @@
       "probe": "claude-code-usage-probe",
       "probe_class": "ClaudeCodeUsageProbe",
       "harness": "claude-code",
-      "binaries": ["claude"],
-      "option_keys": ["claude_config_dir", "claude_recorded_response", "config_dir", "recorded_response"],
-      "option_aliases": {"config_dir": "claude_config_dir", "recorded_response": "claude_recorded_response"},
+      "binaries": [
+        "claude"
+      ],
+      "option_keys": [
+        "claude_config_dir",
+        "claude_recorded_response",
+        "config_dir",
+        "recorded_response"
+      ],
+      "option_aliases": {
+        "config_dir": "claude_config_dir",
+        "recorded_response": "claude_recorded_response"
+      },
       "cli_flags": [
-        {"name": "claude_config_dir"},
-        {"name": "claude_recorded_response"},
-        {"name": "claude_usage_url", "suppress": true}
+        {
+          "name": "claude_config_dir"
+        },
+        {
+          "name": "claude_recorded_response"
+        },
+        {
+          "name": "claude_usage_url",
+          "suppress": true
+        }
       ],
       "example_config": "examples/config/agents/claude.json"
     },
@@ -42,10 +82,36 @@
       "probe": "cline-usage-probe",
       "probe_class": "ClineUsageProbe",
       "harness": "cline-cli",
-      "binaries": ["cline"],
-      "option_keys": ["bin", "recorded_response", "probe_bin", "probe_recorded_response"],
-      "option_aliases": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
-      "cli_flags": [{"name": "probe_bin"}, {"name": "probe_recorded_response"}],
+      "binaries": [
+        "cline"
+      ],
+      "option_keys": [
+        "bin",
+        "recorded_response",
+        "probe_bin",
+        "probe_recorded_response",
+        "api_recorded_response",
+        "cline_usage_probe_api_recorded_response",
+        "cline_auth_token",
+        "cline_api_base"
+      ],
+      "option_aliases": {
+        "bin": "probe_bin",
+        "recorded_response": "probe_recorded_response",
+        "api_recorded_response": "cline_usage_probe_api_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "probe_bin"
+        },
+        {
+          "name": "probe_recorded_response"
+        },
+        {
+          "name": "cline_usage_probe_api_recorded_response",
+          "suppress": true
+        }
+      ],
       "example_config": "examples/config/agents/cline.json"
     },
     {
@@ -53,10 +119,33 @@
       "probe": "codex-appserver-probe",
       "probe_class": "CodexAppServerProbe",
       "harness": "codex-cli",
-      "binaries": ["codex"],
-      "option_keys": ["codex_bin", "codex_home", "codex_recorded_response", "bin", "home", "recorded_response"],
-      "option_aliases": {"bin": "codex_bin", "home": "codex_home", "recorded_response": "codex_recorded_response"},
-      "cli_flags": [{"name": "codex_bin"}, {"name": "codex_home"}, {"name": "codex_recorded_response"}],
+      "binaries": [
+        "codex"
+      ],
+      "option_keys": [
+        "codex_bin",
+        "codex_home",
+        "codex_recorded_response",
+        "bin",
+        "home",
+        "recorded_response"
+      ],
+      "option_aliases": {
+        "bin": "codex_bin",
+        "home": "codex_home",
+        "recorded_response": "codex_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "codex_bin"
+        },
+        {
+          "name": "codex_home"
+        },
+        {
+          "name": "codex_recorded_response"
+        }
+      ],
       "example_config": "examples/config/agents/codex.json"
     },
     {
@@ -64,10 +153,37 @@
       "probe": "command-code-usage-probe",
       "probe_class": "CommandCodeUsageProbe",
       "harness": "command-code",
-      "binaries": ["cmdc", "command-code"],
-      "option_keys": ["bin", "recorded_response", "probe_bin", "probe_recorded_response"],
-      "option_aliases": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
-      "cli_flags": [{"name": "probe_bin"}, {"name": "probe_recorded_response"}],
+      "binaries": [
+        "cmdc",
+        "command-code"
+      ],
+      "option_keys": [
+        "bin",
+        "recorded_response",
+        "probe_bin",
+        "probe_recorded_response",
+        "api_recorded_response",
+        "command_code_usage_probe_api_recorded_response",
+        "command_code_api_key",
+        "command_code_usage_url"
+      ],
+      "option_aliases": {
+        "bin": "probe_bin",
+        "recorded_response": "probe_recorded_response",
+        "api_recorded_response": "command_code_usage_probe_api_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "probe_bin"
+        },
+        {
+          "name": "probe_recorded_response"
+        },
+        {
+          "name": "command_code_usage_probe_api_recorded_response",
+          "suppress": true
+        }
+      ],
       "example_config": "examples/config/agents/command-code.json"
     },
     {
@@ -75,13 +191,29 @@
       "probe": "copilot-internal-user-probe",
       "probe_class": "CopilotInternalUserProbe",
       "harness": "copilot",
-      "binaries": ["copilot"],
-      "option_keys": ["copilot_recorded_response", "auth_env", "recorded_response"],
-      "option_aliases": {"auth_env": "copilot_token_env", "recorded_response": "copilot_recorded_response"},
+      "binaries": [
+        "copilot"
+      ],
+      "option_keys": [
+        "copilot_recorded_response",
+        "auth_env",
+        "recorded_response"
+      ],
+      "option_aliases": {
+        "auth_env": "copilot_token_env",
+        "recorded_response": "copilot_recorded_response"
+      },
       "cli_flags": [
-        {"name": "copilot_token_env"},
-        {"name": "copilot_user_url", "suppress": true},
-        {"name": "copilot_recorded_response"}
+        {
+          "name": "copilot_token_env"
+        },
+        {
+          "name": "copilot_user_url",
+          "suppress": true
+        },
+        {
+          "name": "copilot_recorded_response"
+        }
       ]
     },
     {
@@ -89,10 +221,37 @@
       "probe": "cursor-usage-probe",
       "probe_class": "CursorUsageProbe",
       "harness": "cursor-agent",
-      "binaries": ["cursor-agent", "cursor"],
-      "option_keys": ["bin", "recorded_response", "probe_bin", "probe_recorded_response"],
-      "option_aliases": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
-      "cli_flags": [{"name": "probe_bin"}, {"name": "probe_recorded_response"}],
+      "binaries": [
+        "cursor-agent",
+        "cursor"
+      ],
+      "option_keys": [
+        "bin",
+        "recorded_response",
+        "probe_bin",
+        "probe_recorded_response",
+        "api_recorded_response",
+        "cursor_usage_probe_api_recorded_response",
+        "cursor_admin_api_key",
+        "cursor_member_email"
+      ],
+      "option_aliases": {
+        "bin": "probe_bin",
+        "recorded_response": "probe_recorded_response",
+        "api_recorded_response": "cursor_usage_probe_api_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "probe_bin"
+        },
+        {
+          "name": "probe_recorded_response"
+        },
+        {
+          "name": "cursor_usage_probe_api_recorded_response",
+          "suppress": true
+        }
+      ],
       "example_config": "examples/config/agents/cursor.json"
     },
     {
@@ -100,10 +259,36 @@
       "probe": "grok-usage-probe",
       "probe_class": "GrokUsageProbe",
       "harness": "grok-build-cli",
-      "binaries": ["grok"],
-      "option_keys": ["bin", "recorded_response", "probe_bin", "probe_recorded_response"],
-      "option_aliases": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
-      "cli_flags": [{"name": "probe_bin"}, {"name": "probe_recorded_response"}],
+      "binaries": [
+        "grok"
+      ],
+      "option_keys": [
+        "bin",
+        "recorded_response",
+        "probe_bin",
+        "probe_recorded_response",
+        "api_recorded_response",
+        "grok_usage_probe_api_recorded_response",
+        "grok_api_key",
+        "grok_usage_url"
+      ],
+      "option_aliases": {
+        "bin": "probe_bin",
+        "recorded_response": "probe_recorded_response",
+        "api_recorded_response": "grok_usage_probe_api_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "probe_bin"
+        },
+        {
+          "name": "probe_recorded_response"
+        },
+        {
+          "name": "grok_usage_probe_api_recorded_response",
+          "suppress": true
+        }
+      ],
       "example_config": "examples/config/agents/grok.json"
     },
     {
@@ -111,10 +296,27 @@
       "probe": "kilo-usage-probe",
       "probe_class": "KiloUsageProbe",
       "harness": "kilo",
-      "binaries": ["kilo"],
-      "option_keys": ["bin", "recorded_response", "probe_bin", "probe_recorded_response"],
-      "option_aliases": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
-      "cli_flags": [{"name": "probe_bin"}, {"name": "probe_recorded_response"}],
+      "binaries": [
+        "kilo"
+      ],
+      "option_keys": [
+        "bin",
+        "recorded_response",
+        "probe_bin",
+        "probe_recorded_response"
+      ],
+      "option_aliases": {
+        "bin": "probe_bin",
+        "recorded_response": "probe_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "probe_bin"
+        },
+        {
+          "name": "probe_recorded_response"
+        }
+      ],
       "example_config": "examples/config/agents/kilo.json"
     },
     {
@@ -122,10 +324,36 @@
       "probe": "kimi-usage-probe",
       "probe_class": "KimiUsageProbe",
       "harness": "kimi-cli",
-      "binaries": ["kimi"],
-      "option_keys": ["bin", "recorded_response", "probe_bin", "probe_recorded_response"],
-      "option_aliases": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
-      "cli_flags": [{"name": "probe_bin"}, {"name": "probe_recorded_response"}],
+      "binaries": [
+        "kimi"
+      ],
+      "option_keys": [
+        "bin",
+        "recorded_response",
+        "probe_bin",
+        "probe_recorded_response",
+        "api_recorded_response",
+        "kimi_usage_probe_api_recorded_response",
+        "kimi_api_key",
+        "kimi_usage_url"
+      ],
+      "option_aliases": {
+        "bin": "probe_bin",
+        "recorded_response": "probe_recorded_response",
+        "api_recorded_response": "kimi_usage_probe_api_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "probe_bin"
+        },
+        {
+          "name": "probe_recorded_response"
+        },
+        {
+          "name": "kimi_usage_probe_api_recorded_response",
+          "suppress": true
+        }
+      ],
       "example_config": "examples/config/agents/kimi.json"
     },
     {
@@ -133,20 +361,63 @@
       "probe": "muse-usage-probe",
       "probe_class": "MuseUsageProbe",
       "harness": "muse",
-      "binaries": ["muse"],
-      "option_keys": ["muse_bin", "muse_recorded_response", "bin", "recorded_response"],
-      "option_aliases": {"bin": "muse_bin", "recorded_response": "muse_recorded_response"},
-      "cli_flags": [{"name": "muse_bin"}, {"name": "muse_recorded_response"}]
+      "binaries": [
+        "muse"
+      ],
+      "option_keys": [
+        "muse_bin",
+        "muse_recorded_response",
+        "bin",
+        "recorded_response"
+      ],
+      "option_aliases": {
+        "bin": "muse_bin",
+        "recorded_response": "muse_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "muse_bin"
+        },
+        {
+          "name": "muse_recorded_response"
+        }
+      ]
     },
     {
       "provider": "opencode",
       "probe": "opencode-usage-probe",
       "probe_class": "OpenCodeUsageProbe",
       "harness": "opencode",
-      "binaries": ["opencode"],
-      "option_keys": ["bin", "recorded_response", "probe_bin", "probe_recorded_response"],
-      "option_aliases": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
-      "cli_flags": [{"name": "probe_bin"}, {"name": "probe_recorded_response"}],
+      "binaries": [
+        "opencode"
+      ],
+      "option_keys": [
+        "bin",
+        "recorded_response",
+        "probe_bin",
+        "probe_recorded_response",
+        "api_recorded_response",
+        "opencode_usage_probe_api_recorded_response",
+        "opencode_api_key",
+        "opencode_usage_url"
+      ],
+      "option_aliases": {
+        "bin": "probe_bin",
+        "recorded_response": "probe_recorded_response",
+        "api_recorded_response": "opencode_usage_probe_api_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "probe_bin"
+        },
+        {
+          "name": "probe_recorded_response"
+        },
+        {
+          "name": "opencode_usage_probe_api_recorded_response",
+          "suppress": true
+        }
+      ],
       "example_config": "examples/config/agents/opencode.json"
     },
     {
@@ -154,10 +425,27 @@
       "probe": "perplexity-usage-probe",
       "probe_class": "PerplexityUsageProbe",
       "harness": "pplx",
-      "binaries": ["pplx"],
-      "option_keys": ["bin", "recorded_response", "probe_bin", "probe_recorded_response"],
-      "option_aliases": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
-      "cli_flags": [{"name": "probe_bin"}, {"name": "probe_recorded_response"}],
+      "binaries": [
+        "pplx"
+      ],
+      "option_keys": [
+        "bin",
+        "recorded_response",
+        "probe_bin",
+        "probe_recorded_response"
+      ],
+      "option_aliases": {
+        "bin": "probe_bin",
+        "recorded_response": "probe_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "probe_bin"
+        },
+        {
+          "name": "probe_recorded_response"
+        }
+      ],
       "example_config": "examples/config/agents/perplexity.json"
     },
     {
@@ -165,10 +453,36 @@
       "probe": "qoder-usage-probe",
       "probe_class": "QoderUsageProbe",
       "harness": "qoder-cli",
-      "binaries": ["qoder"],
-      "option_keys": ["bin", "recorded_response", "probe_bin", "probe_recorded_response"],
-      "option_aliases": {"bin": "probe_bin", "recorded_response": "probe_recorded_response"},
-      "cli_flags": [{"name": "probe_bin"}, {"name": "probe_recorded_response"}],
+      "binaries": [
+        "qoder"
+      ],
+      "option_keys": [
+        "bin",
+        "recorded_response",
+        "probe_bin",
+        "probe_recorded_response",
+        "api_recorded_response",
+        "qoder_usage_probe_api_recorded_response",
+        "qoder_api_token",
+        "qoder_usage_url"
+      ],
+      "option_aliases": {
+        "bin": "probe_bin",
+        "recorded_response": "probe_recorded_response",
+        "api_recorded_response": "qoder_usage_probe_api_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "probe_bin"
+        },
+        {
+          "name": "probe_recorded_response"
+        },
+        {
+          "name": "qoder_usage_probe_api_recorded_response",
+          "suppress": true
+        }
+      ],
       "example_config": "examples/config/agents/qoder.json"
     }
   ]
