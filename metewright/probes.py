@@ -1722,44 +1722,51 @@ class KimiUsageProbe(ApiQuotaCliProbe):
     harness_name = "kimi-cli"
     no_quota_reason = "Kimi CLI exposes no machine-readable quota/reset endpoint"
 
-    # Subscription quota: GET https://api.kimi.com/coding/v1/usages (Bearer
-    # KIMI_API_KEY / sk-kimi-* platform key — the CLI's oauth token is a
-    # different audience and is rejected). Undocumented but confirmed via
-    # kimi-cli's /usage implementation.
+    # Subscription quota: GET https://api.kimi.ai/coding/v1/usages (verified
+    # live — the kimi-code oauth bearer in ~/.kimi-code/credentials/ works;
+    # KIMI_API_KEY sk-kimi-* platform keys also accepted).
     def _api_url(self, options: dict) -> str:
-        return options.get("kimi_usage_url") or "https://api.kimi.com/coding/v1/usages"
+        return options.get("kimi_usage_url") or "https://api.kimi.ai/coding/v1/usages"
 
     def _api_token(self, options: dict) -> str | None:
-        return os.environ.get("KIMI_API_KEY") or options.get("kimi_api_key")
+        token = os.environ.get("KIMI_API_KEY") or options.get("kimi_api_key")
+        if token:
+            return token
+        creds = Path("~/.kimi-code/credentials").expanduser()
+        try:
+            # env-scoped credential files carry the live session token first
+            candidates = sorted(creds.glob("kimi-code-env-*.json")) + sorted(creds.glob("kimi-code.json"))
+            for candidate in candidates:
+                token = json.loads(candidate.read_text(encoding="utf-8")).get("access_token")
+                if isinstance(token, str) and token:
+                    return token
+        except (OSError, ValueError):
+            pass
+        return None
 
     def _api_map(self, payload, options: dict):
         obs = []
         exhausted = False
-        windows = (payload or {}).get("usages") or (payload or {}).get("limits") or payload or {}
-        if isinstance(windows, dict):
-            windows = [v for v in windows.values() if isinstance(v, dict)]
-        for window in windows:
+        usages = (payload or {}).get("usages") or {}
+        for key, window in usages.items():
             if not isinstance(window, dict):
                 continue
-            percent = window.get("percent", window.get("utilization", window.get("usedPercent")))
-            reset_at = window.get("reset_at") or window.get("resetAt") or window.get("resetsAt")
-            if reset_at is None and isinstance(window.get("resetsAtMs"), (int, float)):
-                reset_at = iso_from_epoch_ms(window["resetsAtMs"])
-            if not isinstance(percent, (int, float)):
+            ratio = window.get("used_ratio")
+            if not isinstance(ratio, (int, float)):
                 continue
-            duration = window.get("duration") or window.get("period") or "P7D"
+            duration = {"limit_5h": "PT5H", "limit_7d": "P7D"}.get(key, "P7D")
             obs.append(
                 _quota_window_obs(
                     options,
                     self.name,
-                    duration=str(duration),
-                    limit_kind=str(window.get("kind") or "usage"),
-                    used=float(percent),
+                    duration=duration,
+                    limit_kind=key,
+                    used=float(ratio) * 100.0,
                     limit=100.0,
-                    reset_at=reset_at,
+                    reset_at=window.get("reset_time"),
                 )
             )
-            if float(percent) >= 100.0 or window.get("exceeded") is True:
+            if float(ratio) >= 1.0:
                 exhausted = True
         if not obs:
             return None

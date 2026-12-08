@@ -31,6 +31,35 @@ def test_derive_state_available_exhausted_unknown_stale():
     assert stale["state"] == "unknown"
 
 
+def test_derive_state_multi_window_most_restrictive():
+    # Same-collect windows that disagree (5h has headroom, weekly is spent)
+    # must resolve to the most restrictive state — a seat is only as usable
+    # as its tightest quota window.
+    now = parse_time("2026-12-05T00:30:00Z")
+    five_h = obs(
+        "quota_usage",
+        {"used": 0, "limit": 100, "reset_at": "2026-12-05T05:00:00Z"},
+    )
+    five_h["signal"]["window"] = {"kind": "rolling", "duration": "PT5H"}
+    weekly = obs(
+        "quota_usage",
+        {"used": 100, "limit": 100, "reset_at": "2026-12-07T00:00:00Z"},
+    )
+    weekly["signal"]["window"] = {"kind": "weekly", "duration": "P7D"}
+    assert derive_state([five_h, weekly], now)["state"] == "exhausted"
+
+    # Contradictory readings of the SAME window at the same instant stay
+    # unresolved — the data itself can't be trusted.
+    other = obs(
+        "quota_usage",
+        {"used": 100, "limit": 100, "reset_at": "2026-12-05T05:00:00Z"},
+    )
+    other["signal"]["window"] = {"kind": "rolling", "duration": "PT5H"}
+    result = derive_state([five_h, other], now)
+    assert result["state"] == "unknown"
+    assert result["conflict"] is True
+
+
 def test_snapshot_and_freshness_document():
     now = parse_time("2026-12-05T00:30:00Z")
     observations = [

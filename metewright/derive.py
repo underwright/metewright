@@ -21,6 +21,18 @@ PROVENANCE_PRECEDENCE = {
     "inferred": 1,
 }
 CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state"}
+# A seat is only as usable as its most restrictive quota window: when
+# same-freshness evidence disagrees (e.g. a probe reporting a 5h window at
+# 0% and a weekly window at 100%), the seat derives to the most restrictive
+# state rather than falling back to unknown.
+STATE_RESTRICTION = {
+    "expired": 0,
+    "exhausted": 1,
+    "disabled": 2,
+    "constrained": 3,
+    "unknown": 4,
+    "available": 5,
+}
 
 
 def utc_now() -> datetime:
@@ -95,7 +107,26 @@ def derive_state(observations, now: datetime):
     strongest_candidates = [item for item in latest_candidates if item["precedence"] == strongest]
     states = {item["state"] for item in strongest_candidates}
     if len(states) != 1:
-        return {"state": "unknown", "reset_at": None, "basis": None, "selected": None, "conflict": True}
+        state_by_key = {}
+        for item in strongest_candidates:
+            key = capacity_signal_key(item["observation"]["signal"])
+            if state_by_key.setdefault(key, item["state"]) != item["state"]:
+                return {
+                    "state": "unknown",
+                    "reset_at": None,
+                    "basis": None,
+                    "selected": None,
+                    "conflict": True,
+                }
+        strongest_candidates = [
+            min(
+                strongest_candidates,
+                key=lambda item: (
+                    STATE_RESTRICTION.get(item["state"], STATE_RESTRICTION["unknown"]),
+                    item["basis"],
+                ),
+            )
+        ]
     selected = sorted(strongest_candidates, key=lambda item: item["basis"])[0]
     return {
         "state": selected["state"],
@@ -120,18 +151,20 @@ def group_observations(observations):
     return grouped
 
 
+def capacity_signal_key(signal):
+    window = signal.get("window") or {}
+    facts = signal.get("facts", {})
+    window_identity = (facts.get("limit_kind"), facts.get("model")) if signal["type"] == "quota_usage" else (None, None)
+    return (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"), *window_identity)
+
+
 def latest_capacity_signals(observations):
     latest = {}
     for observation in observations:
         signal = observation["signal"]
         if signal["type"] not in CAPACITY_SIGNAL_TYPES:
             continue
-        window = signal.get("window") or {}
-        facts = signal.get("facts", {})
-        window_identity = (
-            (facts.get("limit_kind"), facts.get("model")) if signal["type"] == "quota_usage" else (None, None)
-        )
-        key = (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"), *window_identity)
+        key = capacity_signal_key(signal)
         if key not in latest or parse_time(observation["observed_at"], "observed_at") >= parse_time(
             latest[key]["observed_at"], "observed_at"
         ):

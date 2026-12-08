@@ -105,8 +105,8 @@ def test_collect_fills_identity_from_manifest(tmp_path):
 
     fixture = recorded(tmp_path, open("examples/observations/valid-quota-usage.json").read())
     result = run_collection_task(
-        ObservationStore(tmp_path / "mw.db"), "fixture",
-        {"fixture_file": fixture, "timeout": 5})
+        ObservationStore(tmp_path / "mw.db"), "fixture", {"fixture_file": fixture, "timeout": 5}
+    )
     assert result["provider"] == "fixture"
     assert result["status"] == "ok"
 
@@ -117,8 +117,8 @@ def test_collect_unknown_sentinel_filled_from_manifest(tmp_path):
 
     fixture = recorded(tmp_path, open("examples/observations/valid-quota-usage.json").read())
     result = run_collection_task(
-        ObservationStore(tmp_path / "mw.db"), "fixture",
-        {"provider": "unknown", "fixture_file": fixture, "timeout": 5})
+        ObservationStore(tmp_path / "mw.db"), "fixture", {"provider": "unknown", "fixture_file": fixture, "timeout": 5}
+    )
     assert result["provider"] == "fixture"
 
 
@@ -128,8 +128,10 @@ def test_collect_explicit_provider_preserved(tmp_path):
 
     fixture = recorded(tmp_path, open("examples/observations/valid-quota-usage.json").read())
     result = run_collection_task(
-        ObservationStore(tmp_path / "mw.db"), "fixture",
-        {"provider": "explicit-p", "fixture_file": fixture, "timeout": 5})
+        ObservationStore(tmp_path / "mw.db"),
+        "fixture",
+        {"provider": "explicit-p", "fixture_file": fixture, "timeout": 5},
+    )
     assert result["provider"] == "explicit-p"
 
 
@@ -145,14 +147,16 @@ def _muse_recorded(tmp_path, payload):
 def test_muse_server_sent_no_usage_is_unknown_not_error(tmp_path):
     from metewright.probes import MuseUsageProbe
 
-    recorded_path = _muse_recorded(tmp_path, {
-        "allowance": None,
-        "hint": "the server sent no usage data for this subscription",
-        "reason": "server_sent_no_usage",
-        "schemaVersion": 1,
-    })
-    result = MuseUsageProbe().collect(
-        {"provider": "muse", "muse_recorded_response": recorded_path, "timeout": 5})
+    recorded_path = _muse_recorded(
+        tmp_path,
+        {
+            "allowance": None,
+            "hint": "the server sent no usage data for this subscription",
+            "reason": "server_sent_no_usage",
+            "schemaVersion": 1,
+        },
+    )
+    result = MuseUsageProbe().collect({"provider": "muse", "muse_recorded_response": recorded_path, "timeout": 5})
     assert result.status == "ok"
     seat = [o for o in result.observations if o["signal"]["type"] == "seat_state"]
     assert seat and seat[0]["signal"]["facts"]["state"] == "unknown"
@@ -163,8 +167,7 @@ def test_muse_unparseable_response_still_provider_error(tmp_path):
     from metewright.probes import MuseUsageProbe
 
     recorded_path = _muse_recorded(tmp_path, {"allowance": "not-an-object"})
-    result = MuseUsageProbe().collect(
-        {"provider": "muse", "muse_recorded_response": recorded_path, "timeout": 5})
+    result = MuseUsageProbe().collect({"provider": "muse", "muse_recorded_response": recorded_path, "timeout": 5})
     assert result.status == "error"
     assert result.error_class == "provider_error"
 
@@ -177,7 +180,10 @@ def api_probe(probe_cls, tmp_path, payload):
     path = tmp_path / "api.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
     options = {
-        "provider": "p", "account": "a", "seat": "s", "timeout": 5,
+        "provider": "p",
+        "account": "a",
+        "seat": "s",
+        "timeout": 5,
         probe_cls.name.replace("-", "_") + "_api_recorded_response": str(path),
     }
     return probe_cls().collect(options)
@@ -197,13 +203,17 @@ def seat(result):
 def test_opencode_api_quota_windows(tmp_path):
     from metewright.probes import OpenCodeUsageProbe
 
-    result = api_probe(OpenCodeUsageProbe, tmp_path, {
-        "usage": {
-            "rolling": {"status": "ok", "percent": 12, "resetsAt": "2026-12-08T20:30:00Z"},
-            "weekly": {"status": "ok", "percent": 40, "resetsAt": "2026-12-14T00:00:00Z"},
-            "monthly": {"status": "ok", "percent": 3, "resetsAt": "2026-12-14T02:44:00Z"},
-        }
-    })
+    result = api_probe(
+        OpenCodeUsageProbe,
+        tmp_path,
+        {
+            "usage": {
+                "rolling": {"status": "ok", "percent": 12, "resetsAt": "2026-12-08T20:30:00Z"},
+                "weekly": {"status": "ok", "percent": 40, "resetsAt": "2026-12-14T00:00:00Z"},
+                "monthly": {"status": "ok", "percent": 3, "resetsAt": "2026-12-14T02:44:00Z"},
+            }
+        },
+    )
     assert result.status == "ok"
     facts = quota_windows(result)
     assert len(facts) == 3
@@ -214,23 +224,29 @@ def test_opencode_api_quota_windows(tmp_path):
 def test_opencode_api_rate_limited_gates(tmp_path):
     from metewright.probes import OpenCodeUsageProbe
 
-    result = api_probe(OpenCodeUsageProbe, tmp_path, {
-        "usage": {"rolling": {"status": "rate-limited", "percent": 100, "resetsAt": "x"}}
-    })
+    result = api_probe(
+        OpenCodeUsageProbe,
+        tmp_path,
+        {"usage": {"rolling": {"status": "rate-limited", "percent": 100, "resetsAt": "x"}}},
+    )
     assert seat(result) == "exhausted"
 
 
 def test_command_code_api_windows_and_exceeded(tmp_path):
     from metewright.probes import CommandCodeUsageProbe
 
-    result = api_probe(CommandCodeUsageProbe, tmp_path, {
-        "credits": {"monthlyCredits": 0.0},
-        "windowLimits": {
-            "exceeded": "weekly",
-            "fiveHour": {"used": 0, "cap": 14, "exceeded": False, "resetAt": 0},
-            "weekly": {"used": 35.03, "cap": 35, "exceeded": True, "resetAt": 1796821377690},
+    result = api_probe(
+        CommandCodeUsageProbe,
+        tmp_path,
+        {
+            "credits": {"monthlyCredits": 0.0},
+            "windowLimits": {
+                "exceeded": "weekly",
+                "fiveHour": {"used": 0, "cap": 14, "exceeded": False, "resetAt": 0},
+                "weekly": {"used": 35.03, "cap": 35, "exceeded": True, "resetAt": 1796821377690},
+            },
         },
-    })
+    )
     assert result.status == "ok"
     facts = quota_windows(result)
     assert len(facts) == 2
@@ -241,13 +257,20 @@ def test_command_code_api_windows_and_exceeded(tmp_path):
 def test_grok_api_weekly_pool(tmp_path):
     from metewright.probes import GrokUsageProbe
 
-    result = api_probe(GrokUsageProbe, tmp_path, {
-        "config": {
-            "creditUsagePercent": 46.0,
-            "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY",
-                              "start": "2026-12-07T16:46:38Z", "end": "2026-12-14T16:46:38Z"},
-        }
-    })
+    result = api_probe(
+        GrokUsageProbe,
+        tmp_path,
+        {
+            "config": {
+                "creditUsagePercent": 46.0,
+                "currentPeriod": {
+                    "type": "USAGE_PERIOD_TYPE_WEEKLY",
+                    "start": "2026-12-07T16:46:38Z",
+                    "end": "2026-12-14T16:46:38Z",
+                },
+            }
+        },
+    )
     facts = quota_windows(result)
     assert len(facts) == 1 and facts[0]["used"] == 46.0
     assert facts[0]["reset_at"] == "2026-12-14T16:46:38Z"
@@ -257,21 +280,36 @@ def test_grok_api_weekly_pool(tmp_path):
 def test_kimi_api_windows(tmp_path):
     from metewright.probes import KimiUsageProbe
 
-    result = api_probe(KimiUsageProbe, tmp_path, {
-        "usages": [{"kind": "weekly", "percent": 55.0, "reset_at": "2026-12-14T00:00:00Z"}]
-    })
+    result = api_probe(
+        KimiUsageProbe,
+        tmp_path,
+        {
+            "usages": {
+                "limit_5h": {"used_ratio": 0.0, "reset_time": "2026-12-08T20:12:08Z"},
+                "limit_7d": {"used_ratio": 0.55, "reset_time": "2026-12-10T12:12:08Z"},
+            }
+        },
+    )
     facts = quota_windows(result)
-    assert len(facts) == 1 and facts[0]["used"] == 55.0
+    assert len(facts) == 2 and facts[1]["used"] == 55.0
     assert seat(result) == "available"
+    result = api_probe(
+        KimiUsageProbe, tmp_path, {"usages": {"limit_7d": {"used_ratio": 1.0, "reset_time": "2026-12-10T12:12:08Z"}}}
+    )
+    assert seat(result) == "exhausted"
 
 
 def test_qoder_api_quota(tmp_path):
     from metewright.probes import QoderUsageProbe
 
-    result = api_probe(QoderUsageProbe, tmp_path, {
-        "userQuota": {"total": 100, "used": 100, "remaining": 0, "percentage": 100.0},
-        "isQuotaExceeded": True,
-    })
+    result = api_probe(
+        QoderUsageProbe,
+        tmp_path,
+        {
+            "userQuota": {"total": 100, "used": 100, "remaining": 0, "percentage": 100.0},
+            "isQuotaExceeded": True,
+        },
+    )
     assert quota_windows(result)[0]["used"] == 100.0
     assert seat(result) == "exhausted"
 
@@ -279,11 +317,15 @@ def test_qoder_api_quota(tmp_path):
 def test_cursor_api_team_spend(tmp_path):
     from metewright.probes import CursorUsageProbe
 
-    result = api_probe(CursorUsageProbe, tmp_path, {
-        "teamMemberSpend": [
-            {"email": "a@b.c", "overallSpendCents": 2450.0, "effectivePerUserLimitDollars": 100},
-        ]
-    })
+    result = api_probe(
+        CursorUsageProbe,
+        tmp_path,
+        {
+            "teamMemberSpend": [
+                {"email": "a@b.c", "overallSpendCents": 2450.0, "effectivePerUserLimitDollars": 100},
+            ]
+        },
+    )
     facts = quota_windows(result)
     assert len(facts) == 1 and facts[0]["used"] == 24.5 and facts[0]["limit"] == 100
     assert seat(result) == "available"
@@ -292,13 +334,25 @@ def test_cursor_api_team_spend(tmp_path):
 def test_cline_api_balance(tmp_path):
     from metewright.probes import ClineUsageProbe
 
-    result = api_probe(ClineUsageProbe, tmp_path, {
-        "me": {"id": "u1"}, "balance": {"balance": 5.0}, "plan": {"currentPeriodEnd": "x"},
-    })
+    result = api_probe(
+        ClineUsageProbe,
+        tmp_path,
+        {
+            "me": {"id": "u1"},
+            "balance": {"balance": 5.0},
+            "plan": {"currentPeriodEnd": "x"},
+        },
+    )
     assert quota_windows(result) and seat(result) == "available"
-    result = api_probe(ClineUsageProbe, tmp_path, {
-        "me": {"id": "u1"}, "balance": {"balance": 0.0}, "plan": {},
-    })
+    result = api_probe(
+        ClineUsageProbe,
+        tmp_path,
+        {
+            "me": {"id": "u1"},
+            "balance": {"balance": 0.0},
+            "plan": {},
+        },
+    )
     assert seat(result) == "exhausted"
 
 
@@ -317,8 +371,7 @@ def test_claude_discover_tolerates_none_config_dir():
 
     # probe_options() inserts CLI flag keys with None when absent; discover
     # must treat None like a missing key (gh-64).
-    result = ClaudeCodeUsageProbe().discover(
-        {"provider": "claude", "claude_config_dir": None, "timeout": None})
+    result = ClaudeCodeUsageProbe().discover({"provider": "claude", "claude_config_dir": None, "timeout": None})
     assert "available" in result and "detail" in result
 
 
@@ -326,5 +379,6 @@ def test_cli_status_discover_tolerates_none_options():
     from metewright.probes import GrokUsageProbe
 
     result = GrokUsageProbe().discover(
-        {"provider": "grok", "probe_bin": None, "grok_usage_probe_api_recorded_response": None})
+        {"provider": "grok", "probe_bin": None, "grok_usage_probe_api_recorded_response": None}
+    )
     assert "available" in result
