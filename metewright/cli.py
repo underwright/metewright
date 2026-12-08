@@ -17,7 +17,7 @@ from metewright.ingest import ingest_validated
 from metewright.mcp import serve_mcp
 from metewright.metrics import compute_metrics, replay_from_journal
 from metewright.probes import PROBES, ProbeResult, base_observation, failure_observation, health_observation
-from metewright.registry import CLI_FLAG_DESTS, CLI_FLAGS
+from metewright.registry import AGENT_BY_PROBE, CLI_FLAG_DESTS, CLI_FLAGS
 from metewright.security import redact_text, sanitize_observation, service_config, service_security_error
 from metewright.server import serve
 from metewright.service import status_document
@@ -261,7 +261,7 @@ def prune_audit_observation(summary: dict, policy: dict) -> dict:
 
 
 def add_probe_arguments(parser):
-    parser.add_argument("--provider", default="unknown")
+    parser.add_argument("--provider")
     parser.add_argument("--account")
     parser.add_argument("--seat", default="default")
     parser.add_argument("--node")
@@ -341,6 +341,11 @@ def run_collection_task(
     tracer = init_telemetry()
     probe_class = PROBES[probe_name]
     probe = probe_class()
+    agent = AGENT_BY_PROBE.get(probe_name) or {}
+    if not options.get("provider") or options.get("provider") == "unknown":
+        options = {**options, "provider": agent.get("provider")}
+    if not options.get("harness"):
+        options = {**options, "harness": agent.get("harness")}
     with tracer.start_as_current_span("probe.collect") as span:
         span.set_attributes(
             {
