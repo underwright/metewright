@@ -94,3 +94,40 @@ def test_perplexity_missing_binary_is_misconfigured(tmp_path):
     result = PerplexityUsageProbe().collect({**OPTS, "probe_bin": str(tmp_path / "nope")})
     assert result.status == "error"
     assert result.error_class == "misconfigured"
+
+
+# ---- collect identity: manifest fills provider/harness (ad-hoc collect) -----
+
+
+def test_collect_fills_identity_from_manifest(tmp_path):
+    from metewright.cli import run_collection_task
+    from metewright.store import ObservationStore
+
+    fixture = recorded(tmp_path, open("examples/observations/valid-quota-usage.json").read())
+    result = run_collection_task(
+        ObservationStore(tmp_path / "mw.db"), "fixture",
+        {"fixture_file": fixture, "timeout": 5})
+    assert result["provider"] == "fixture"
+    assert result["status"] == "ok"
+
+
+def test_collect_unknown_sentinel_filled_from_manifest(tmp_path):
+    from metewright.cli import run_collection_task
+    from metewright.store import ObservationStore
+
+    fixture = recorded(tmp_path, open("examples/observations/valid-quota-usage.json").read())
+    result = run_collection_task(
+        ObservationStore(tmp_path / "mw.db"), "fixture",
+        {"provider": "unknown", "fixture_file": fixture, "timeout": 5})
+    assert result["provider"] == "fixture"
+
+
+def test_collect_explicit_provider_preserved(tmp_path):
+    from metewright.cli import run_collection_task
+    from metewright.store import ObservationStore
+
+    fixture = recorded(tmp_path, open("examples/observations/valid-quota-usage.json").read())
+    result = run_collection_task(
+        ObservationStore(tmp_path / "mw.db"), "fixture",
+        {"provider": "explicit-p", "fixture_file": fixture, "timeout": 5})
+    assert result["provider"] == "explicit-p"
