@@ -340,7 +340,8 @@
         "api_recorded_response",
         "kimi_usage_probe_api_recorded_response",
         "kimi_api_key",
-        "kimi_usage_url"
+        "kimi_usage_url",
+        "kimi_credentials_dir"
       ],
       "option_aliases": {
         "bin": "probe_bin",
