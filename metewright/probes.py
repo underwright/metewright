@@ -1597,7 +1597,12 @@ class QoderUsageProbe(ApiQuotaCliProbe):
         quota = (payload or {}).get("userQuota") or {}
         total, used = quota.get("total"), quota.get("used")
         percent = quota.get("percentage")
-        if not isinstance(percent, (int, float)) and isinstance(used, (int, float)) and isinstance(total, (int, float)) and total:
+        if (
+            not isinstance(percent, (int, float))
+            and isinstance(used, (int, float))
+            and isinstance(total, (int, float))
+            and total
+        ):
             percent = used / total * 100.0
         if not isinstance(percent, (int, float)):
             return None
