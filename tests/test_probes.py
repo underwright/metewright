@@ -307,3 +307,24 @@ def test_api_recorded_garbage_is_provider_error(tmp_path):
 
     result = api_probe(GrokUsageProbe, tmp_path, {"config": "garbage"})
     assert result.status == "ok" or result.error_class == "provider_error"
+
+
+# ---- gh-64 regression: options dict may carry explicit None values ---------
+
+
+def test_claude_discover_tolerates_none_config_dir():
+    from metewright.probes import ClaudeCodeUsageProbe
+
+    # probe_options() inserts CLI flag keys with None when absent; discover
+    # must treat None like a missing key (gh-64).
+    result = ClaudeCodeUsageProbe().discover(
+        {"provider": "claude", "claude_config_dir": None, "timeout": None})
+    assert "available" in result and "detail" in result
+
+
+def test_cli_status_discover_tolerates_none_options():
+    from metewright.probes import GrokUsageProbe
+
+    result = GrokUsageProbe().discover(
+        {"provider": "grok", "probe_bin": None, "grok_usage_probe_api_recorded_response": None})
+    assert "available" in result
