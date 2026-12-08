@@ -131,3 +131,39 @@ def test_collect_explicit_provider_preserved(tmp_path):
         ObservationStore(tmp_path / "mw.db"), "fixture",
         {"provider": "explicit-p", "fixture_file": fixture, "timeout": 5})
     assert result["provider"] == "explicit-p"
+
+
+# ---- Muse (gh-85): benign no-allowance reasons are unknown, not errors ------
+
+
+def _muse_recorded(tmp_path, payload):
+    path = tmp_path / "muse-usage.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return str(path)
+
+
+def test_muse_server_sent_no_usage_is_unknown_not_error(tmp_path):
+    from metewright.probes import MuseUsageProbe
+
+    recorded_path = _muse_recorded(tmp_path, {
+        "allowance": None,
+        "hint": "the server sent no usage data for this subscription",
+        "reason": "server_sent_no_usage",
+        "schemaVersion": 1,
+    })
+    result = MuseUsageProbe().collect(
+        {"provider": "muse", "muse_recorded_response": recorded_path, "timeout": 5})
+    assert result.status == "ok"
+    seat = [o for o in result.observations if o["signal"]["type"] == "seat_state"]
+    assert seat and seat[0]["signal"]["facts"]["state"] == "unknown"
+    assert "server_sent_no_usage" in seat[0]["signal"]["facts"]["reason"]
+
+
+def test_muse_unparseable_response_still_provider_error(tmp_path):
+    from metewright.probes import MuseUsageProbe
+
+    recorded_path = _muse_recorded(tmp_path, {"allowance": "not-an-object"})
+    result = MuseUsageProbe().collect(
+        {"provider": "muse", "muse_recorded_response": recorded_path, "timeout": 5})
+    assert result.status == "error"
+    assert result.error_class == "provider_error"
