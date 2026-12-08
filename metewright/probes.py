@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import logging
@@ -1971,17 +1972,69 @@ class ClineUsageProbe(ApiQuotaCliProbe):
 
     # Cline Account API: api.cline.bot/api/v1/users/{id}/balance + /users/me/plan.
     # Token: the CLI's stored WorkOS bearer or CLINE_API_KEY / cline_auth_token.
+    # Access tokens live ~60min; auth carries a rotating refreshToken — refresh
+    # via the CLI's own grant (POST api.workos.com/user_management/authenticate,
+    # cline's public WorkOS client id) and persist the rotated pair.
+    _CLINE_WORKOS_CLIENT_ID = "client_01K3A541FN8TA3EPPHTD2325AR"
+    _CLINE_TOKEN_URL = "https://api.workos.com/user_management/authenticate"
+
     def _api_token(self, options: dict) -> str | None:
         token = os.environ.get("CLINE_API_KEY") or options.get("cline_auth_token")
         if token:
             return token
-        settings = Path("~/.cline/data/settings/providers.json").expanduser()
+        settings = Path(options.get("cline_settings_path") or "~/.cline/data/settings/providers.json").expanduser()
         try:
-            auth = json.loads(settings.read_text(encoding="utf-8"))["providers"]["cline"]["settings"]["auth"]
+            data = json.loads(settings.read_text(encoding="utf-8"))
+            auth = data["providers"]["cline"]["settings"]["auth"]
             token = auth.get("accessToken")
-            return token if isinstance(token, str) and token else None
+            if not isinstance(token, str) or not token:
+                return None
+            expires_at = auth.get("expiresAt")
+            if isinstance(expires_at, (int, float)) and expires_at > time.time() * 1000 + 60_000:
+                return token
+            return self._refresh_cline_token(settings, data, token, options)
         except (OSError, ValueError, KeyError):
             return None
+
+    def _refresh_cline_token(self, path: Path, data: dict, stale_token: str, options: dict) -> str | None:
+        auth = data["providers"]["cline"]["settings"]["auth"]
+        refresh = auth.get("refreshToken")
+        if not isinstance(refresh, str) or not refresh:
+            return stale_token  # let the API 401 report the real expired state
+        try:
+            body = urllib.parse.urlencode(
+                {
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh,
+                    "client_id": self._CLINE_WORKOS_CLIENT_ID,
+                }
+            ).encode()
+            req = urllib.request.Request(self._CLINE_TOKEN_URL, data=body, method="POST")
+            with urllib.request.urlopen(req, timeout=_float_option(options, "timeout", 10)) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            log.warning("%s token refresh failed: %s", self.name, exc)
+            return stale_token
+        token = payload.get("access_token")
+        if not isinstance(token, str) or not token:
+            return stale_token
+        # the account API expects `Bearer workos:<jwt>` — the prefix is part
+        # of the CLI's stored credential convention, keep it.
+        token = token if token.startswith("workos:") else f"workos:{token}"
+        auth["accessToken"] = token
+        if isinstance(payload.get("refresh_token"), str):
+            auth["refreshToken"] = payload["refresh_token"]
+        # no expires_in in the response — the JWT's own exp claim is the truth
+        try:
+            claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
+            auth["expiresAt"] = int(claims["exp"]) * 1000
+        except Exception:
+            auth.pop("expiresAt", None)
+        try:
+            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except OSError as exc:
+            log.warning("%s could not persist refreshed token: %s", self.name, exc)
+        return token
 
     def _api_base(self, options: dict) -> str:
         return options.get("cline_api_base") or "https://api.cline.bot/api/v1"
