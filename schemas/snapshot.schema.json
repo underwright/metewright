@@ -11,6 +11,7 @@
     "state",
     "reset_at",
     "signals",
+    "availability",
     "prediction",
     "observed_at",
     "stale_after"
@@ -196,6 +197,23 @@
             }
           }
         ]
+      }
+    },
+    "availability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "basis"],
+      "description": "Earliest time this seat returns to `available` per the evidence held. 'at' is null when no time can be derived; 'basis' explains why.",
+      "properties": {
+        "at": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "Time the seat is expected to return to `available`, or null when the basis carries no time (manual_reauth / insufficient_evidence)."
+        },
+        "basis": {
+          "enum": ["currently_available", "window_reset", "credits_reset", "manual_reauth", "insufficient_evidence"],
+          "description": "How 'at' was derived: usable now; provider-published window reset; credits failure recoverable at window reset; needs manual re-auth/top-up; or no published reset exists."
+        }
       }
     },
     "prediction": {
