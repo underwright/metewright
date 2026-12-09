@@ -81,9 +81,7 @@ def main():
     batch_ok = batch.get("schema_version") == "metewright.observation-batch.v1" and isinstance(
         batch.get("observations"), list
     )
-    failures += not report(
-        "ship batch envelope", batch_ok, "" if batch_ok else f"bad envelope: {batch_path.name}"
-    )
+    failures += not report("ship batch envelope", batch_ok, "" if batch_ok else f"bad envelope: {batch_path.name}")
     invalid = []
     seen_types = set()
     for index, observation in enumerate(batch.get("observations") or []):
