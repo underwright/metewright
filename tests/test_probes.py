@@ -917,3 +917,64 @@ def test_probe_options_explicit_flags_win_over_config():
     options = probe_options(_collect_args(provider="claude", account="other", seat="shadow"), config)
     assert options["seat"] == "shadow"
     assert options["account"] == "other"
+
+
+# ---- gh-101: seat_state carries the binding window's reset -----------------
+
+
+def _quota_obs(used, limit, reset_at):
+    return {
+        "signal": {
+            "type": "quota_usage",
+            "facts": {"used": used, "limit": limit, "remaining": limit - used, "reset_at": reset_at},
+        }
+    }
+
+
+def test_binding_reset_picks_latest_spent_window():
+    from metewright.probes import _binding_reset
+
+    obs = [
+        _quota_obs(100.0, 100.0, "2026-12-10T00:00:00Z"),
+        _quota_obs(40.0, 100.0, "2026-12-09T00:00:00Z"),
+        _quota_obs(105.0, 100.0, "2026-12-12T00:00:00Z"),
+    ]
+    assert _binding_reset(obs) == "2026-12-12T00:00:00Z"
+
+
+def test_binding_reset_none_when_no_spent_window_has_reset():
+    from metewright.probes import _binding_reset
+
+    assert _binding_reset([_quota_obs(100.0, 100.0, None)]) is None
+    assert _binding_reset([_quota_obs(50.0, 100.0, "2026-12-10T00:00:00Z")]) is None
+    assert _binding_reset([]) is None
+
+
+def test_binding_reset_counts_absolute_unit_exhaustion():
+    from metewright.probes import _binding_reset
+
+    obs = [
+        _quota_obs(0.0, 0.0, None),
+        {
+            "signal": {
+                "type": "quota_usage",
+                "facts": {"used": 500.0, "limit": 500.0, "remaining": -0.031, "reset_at": "2026-12-15T00:00:00Z"},
+            }
+        },
+    ]
+    assert _binding_reset(obs) == "2026-12-15T00:00:00Z"
+
+
+def test_seat_state_obs_carries_binding_reset():
+    from metewright.probes import _binding_reset, _seat_state_obs
+
+    obs = [_quota_obs(100.0, 100.0, "2026-12-14T16:46:38Z")]
+    state_obs = _seat_state_obs(
+        {"provider": "grok", "seat": "primary", "observed_at": "2026-12-09T23:00:00Z"},
+        "grok-usage-probe",
+        "exhausted",
+        "Grok quota window exhausted (provider API)",
+        {"reset_at": _binding_reset(obs)},
+    )
+    assert state_obs["signal"]["facts"]["reset_at"] == "2026-12-14T16:46:38Z"
+    assert state_obs["signal"]["facts"]["state"] == "exhausted"

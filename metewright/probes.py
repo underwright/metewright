@@ -1689,6 +1689,25 @@ def _seat_state_obs(options: dict, probe_name: str, state: str, reason: str, ext
     )
 
 
+def _binding_reset(observations: list[dict]) -> str | None:
+    """Latest reset_at among quota windows reporting exhaustion — a seat is
+    only as usable as its last-recovering spent window. None when no spent
+    window carries a reset."""
+    resets = []
+    for obs in observations:
+        signal = obs.get("signal") or {}
+        if signal.get("type") != "quota_usage":
+            continue
+        facts = signal.get("facts") or {}
+        used, limit, remaining = facts.get("used"), facts.get("limit"), facts.get("remaining")
+        spent = (isinstance(remaining, (int, float)) and remaining <= 0) or (
+            isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit > 0 and used >= limit
+        )
+        if spent and isinstance(facts.get("reset_at"), str):
+            resets.append(facts["reset_at"])
+    return max(resets) if resets else None
+
+
 def _derived_seat_state(exhausted: bool, provider_label: str) -> tuple[str, str]:
     return (
         ("exhausted", f"{provider_label} quota window exhausted (provider API)")
@@ -1804,7 +1823,7 @@ class CursorUsageProbe(ApiQuotaCliProbe):
         ]
         state = "exhausted" if used >= 100.0 else "available"
         reason = f"{self.provider_name} plan {plan or '?'} monthly limit {used}% used"
-        obs.append(_seat_state_obs(options, self.name, state, reason))
+        obs.append(_seat_state_obs(options, self.name, state, reason, {"reset_at": _binding_reset(obs)}))
         return obs
 
     def _parse_status(self, stdout: str, stderr: str, returncode: int) -> dict:
@@ -1868,7 +1887,7 @@ class CursorUsageProbe(ApiQuotaCliProbe):
         if not obs:
             return None
         state, reason = _derived_seat_state(exhausted, "Cursor")
-        obs.append(_seat_state_obs(options, self.name, state, reason))
+        obs.append(_seat_state_obs(options, self.name, state, reason, {"reset_at": _binding_reset(obs)}))
         return obs
 
 
@@ -2005,7 +2024,7 @@ class QoderUsageProbe(ApiQuotaCliProbe):
         else:
             return None
         state, reason = _derived_seat_state(exhausted, "Qoder")
-        obs.append(_seat_state_obs(options, self.name, state, reason))
+        obs.append(_seat_state_obs(options, self.name, state, reason, {"reset_at": _binding_reset(obs)}))
         return obs
 
 
@@ -2122,6 +2141,7 @@ class CommandCodeUsageProbe(ApiQuotaCliProbe):
                     "window_limits_limited": windows.get("limited"),
                     "window_limits_exceeded": windows.get("exceeded"),
                     "sandbox_access": payload.get("sandboxAccess"),
+                    "reset_at": _binding_reset(obs),
                 },
             )
         )
@@ -2291,7 +2311,7 @@ class KimiUsageProbe(ApiQuotaCliProbe):
         if not obs:
             return None
         state, reason = _derived_seat_state(exhausted, "Kimi")
-        obs.append(_seat_state_obs(options, self.name, state, reason))
+        obs.append(_seat_state_obs(options, self.name, state, reason, {"reset_at": _binding_reset(obs)}))
         return obs
 
 
@@ -2411,7 +2431,7 @@ class GrokUsageProbe(ApiQuotaCliProbe):
             )
         ]
         state, reason = _derived_seat_state(exhausted, "Grok")
-        obs.append(_seat_state_obs(options, self.name, state, reason))
+        obs.append(_seat_state_obs(options, self.name, state, reason, {"reset_at": _binding_reset(obs)}))
         return obs
 
 
@@ -2555,7 +2575,7 @@ class ClineUsageProbe(ApiQuotaCliProbe):
         if not obs and not period_end:
             return None
         state, reason = _derived_seat_state(exhausted, "Cline")
-        obs.append(_seat_state_obs(options, self.name, state, reason))
+        obs.append(_seat_state_obs(options, self.name, state, reason, {"reset_at": _binding_reset(obs)}))
         return obs
 
 
@@ -2627,7 +2647,7 @@ class OpenCodeUsageProbe(ApiQuotaCliProbe):
         if not obs:
             return None
         state, reason = _derived_seat_state(exhausted, "OpenCode")
-        obs.append(_seat_state_obs(options, self.name, state, reason))
+        obs.append(_seat_state_obs(options, self.name, state, reason, {"reset_at": _binding_reset(obs)}))
         return obs
 
 
