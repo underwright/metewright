@@ -66,6 +66,59 @@ def test_derive_state_multi_window_most_restrictive():
     assert result["conflict"] is True
 
 
+def test_derive_state_unknown_never_masks_fresh_known():
+    # A probe that couldn't measure emits an unknown-state observation —
+    # absence of evidence. It must not override a still-fresh affirmative
+    # reading (opencode flap: transient API failure stamped unknown over
+    # fresh 0% quota windows).
+    now = parse_time("2026-12-05T00:30:00Z")
+    quota = obs(
+        "quota_usage",
+        {"used": 0, "limit": 100, "reset_at": "2026-12-05T05:00:00Z"},
+        observed_at="2026-12-05T00:00:00Z",
+        stale_after="2026-12-05T01:00:00Z",
+    )
+    flap = obs(
+        "seat_state",
+        {"state": "unknown"},
+        observed_at="2026-12-05T00:10:00Z",
+        stale_after="2026-12-05T01:10:00Z",
+    )
+    result = derive_state([quota, flap], now)
+    assert result["state"] == "available"
+
+    # Symmetric: a stale-but-fresh exhausted reading also stands.
+    dead = obs(
+        "quota_usage",
+        {"used": 100, "limit": 100, "reset_at": "2026-12-05T05:00:00Z"},
+        observed_at="2026-12-05T00:00:00Z",
+        stale_after="2026-12-05T01:00:00Z",
+    )
+    assert derive_state([dead, flap], now)["state"] == "exhausted"
+
+    # But a known failure observation still overrides everything.
+    auth = obs(
+        "failure_observation",
+        {"class": "auth_expired"},
+        observed_at="2026-12-05T00:11:00Z",
+        stale_after="2026-12-05T01:11:00Z",
+    )
+    assert derive_state([quota, flap, auth], now)["state"] == "expired"
+
+    # And unknown-only remains unknown.
+    assert derive_state([flap], now)["state"] == "unknown"
+
+    # Same-instant unknown + known is not a conflict — unknown is not
+    # a contradictory claim about capacity, it's no claim at all.
+    same_instant_unknown = obs(
+        "seat_state", {"state": "unknown"}, observed_at="2026-12-05T00:00:00Z",
+        stale_after="2026-12-05T01:00:00Z",
+    )
+    result = derive_state([quota, same_instant_unknown], now)
+    assert result["state"] == "available"
+    assert result["conflict"] is False
+
+
 def test_snapshot_and_freshness_document():
     now = parse_time("2026-12-05T00:30:00Z")
     observations = [
