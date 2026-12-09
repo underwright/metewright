@@ -1,5 +1,6 @@
 """Status-probe unit tests for gh-61 additions (kilo, perplexity) and gh-59 probe option handling."""
 
+import argparse
 import base64
 import json
 import stat
@@ -848,3 +849,71 @@ def test_antigravity_discover_reports_missing_binary(tmp_path):
     result = AntigravityUsageProbe().discover({"agy_bin": str(tmp_path / "agy")})
     assert result["available"] is False
     assert "not found" in result["detail"]
+
+
+# ---- gh-101: ad-hoc collect emits the configured seat identity -------------
+
+
+def _collect_args(**overrides):
+    args = argparse.Namespace(
+        provider=None,
+        account=None,
+        seat=None,
+        node=None,
+        harness=None,
+        stale_seconds=900,
+        timeout=10,
+        probe=None,
+    )
+    for key, value in overrides.items():
+        setattr(args, key, value)
+    return args
+
+
+def test_probe_options_resolves_provider_from_probe_manifest():
+    from metewright.cli import probe_options
+
+    args = _collect_args(probe="claude-code-usage-probe")
+    options = probe_options(args, {"seats": []})
+    assert options["provider"] == "claude"
+
+
+def test_probe_options_inherits_single_configured_seat():
+    from metewright.cli import probe_options
+
+    config = {"seats": [{"provider": "claude", "account": "work", "seat": "primary"}]}
+    options = probe_options(_collect_args(provider="claude"), config)
+    assert options["seat"] == "primary"
+    assert options["account"] == "work"
+
+
+def test_probe_options_explicit_seat_inherits_configured_account():
+    from metewright.cli import probe_options
+
+    config = {"seats": [{"provider": "claude", "account": "work", "seat": "primary"}]}
+    options = probe_options(_collect_args(provider="claude", seat="primary"), config)
+    assert options["seat"] == "primary"
+    assert options["account"] == "work"
+
+
+def test_probe_options_ambiguous_seat_falls_back_to_default():
+    from metewright.cli import probe_options
+
+    config = {
+        "seats": [
+            {"provider": "claude", "account": "work", "seat": "primary"},
+            {"provider": "claude", "account": "personal", "seat": "secondary"},
+        ]
+    }
+    options = probe_options(_collect_args(provider="claude"), config)
+    assert options["seat"] == "default"
+    assert options["account"] is None
+
+
+def test_probe_options_explicit_flags_win_over_config():
+    from metewright.cli import probe_options
+
+    config = {"seats": [{"provider": "claude", "account": "work", "seat": "primary"}]}
+    options = probe_options(_collect_args(provider="claude", account="other", seat="shadow"), config)
+    assert options["seat"] == "shadow"
+    assert options["account"] == "other"

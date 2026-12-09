@@ -74,6 +74,30 @@ def main():
             f"negative schema {path.name}", bool(errors), "was incorrectly accepted" if not errors else ""
         )
 
+    # gh-101: golden ship batch — the cross-repo contract fixture underwright
+    # ingests verbatim. Every member must validate against the observation schema.
+    batch_path = ROOT / "examples" / "ship" / "golden-observation-batch.json"
+    batch = load_json(batch_path)
+    batch_ok = batch.get("schema_version") == "metewright.observation-batch.v1" and isinstance(
+        batch.get("observations"), list
+    )
+    failures += not report(
+        "ship batch envelope", batch_ok, "" if batch_ok else f"bad envelope: {batch_path.name}"
+    )
+    invalid = []
+    seen_types = set()
+    for index, observation in enumerate(batch.get("observations") or []):
+        seen_types.add(observation.get("signal", {}).get("type"))
+        invalid.extend(f"observation {index}: {error}" for error in validate_document(observation, schema))
+    failures += not report("ship batch members schema-valid", not invalid, "; ".join(invalid))
+    expected_types = {"quota_usage", "seat_state", "failure_observation", "account_details", "collector_health"}
+    missing_types = sorted(expected_types - seen_types)
+    failures += not report(
+        "ship batch covers all v1 signal types",
+        not missing_types,
+        "" if not missing_types else f"missing: {missing_types}",
+    )
+
     for path in sorted(DERIVATION_DIR.glob("*.json")):
         fixture = load_json(path)
         invalid = []

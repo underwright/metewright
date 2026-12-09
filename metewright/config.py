@@ -114,6 +114,13 @@ def _validate_ship(config):
     endpoint = ship.get("endpoint")
     if endpoint is not None and (not isinstance(endpoint, str) or not endpoint.startswith(("http://", "https://"))):
         raise ValueError("config ship.endpoint must be an http(s) URL")
+    endpoints = ship.get("endpoints")
+    if endpoints is not None and (
+        not isinstance(endpoints, list)
+        or not endpoints
+        or not all(isinstance(e, str) and e.startswith(("http://", "https://")) for e in endpoints)
+    ):
+        raise ValueError("config ship.endpoints must be a non-empty list of http(s) URLs")
     batch_size = ship.get("batch_size")
     if batch_size is not None and (not isinstance(batch_size, int) or batch_size < 1):
         raise ValueError("config ship.batch_size must be a positive integer")

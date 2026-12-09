@@ -89,18 +89,20 @@ def _ship_loop(store, endpoint: str, batch_size: int, timeout: float, token: str
             "shipped_at": datetime.now(timezone.utc).isoformat(),
             "observations": [row["payload"] for row in batch],
         }
-        # Transient sink errors (5xx, transport) get a short backoff retry —
+        # Transient sink errors (5xx, transport) get a bounded backoff retry —
         # HA planes intermittently 500 during leader/token-mint churn and a
-        # single failure shouldn't fail the whole run.
+        # single failure shouldn't fail the whole run. ~15s ceiling per batch
+        # keeps a flaky member from eating a whole monitor cycle; persistent
+        # failure falls through to the next configured endpoint.
         ok, detail, leader = False, "", None
-        for attempt in range(3):
+        for attempt in range(4):
             ok, detail, leader = _post_batch(endpoint, document, timeout, token)
             if ok or leader:
                 break
             transient = detail.startswith("HTTP 5") or detail.startswith("ship request failed")
-            if not transient or attempt == 2:
+            if not transient or attempt == 3:
                 break
-            time.sleep(2**attempt)
+            time.sleep(min(2**attempt, 8))
         if not ok:
             if leader:
                 return {"status": "redirect", "leader_url": leader, "shipped": shipped}
@@ -130,26 +132,52 @@ def _ship_loop(store, endpoint: str, batch_size: int, timeout: float, token: str
 
 
 def ship_observations(
-    store, endpoint: str, *, batch_size: int = 200, timeout: float = 15, token: str | None = None
+    store, endpoints, *, batch_size: int = 200, timeout: float = 15, token: str | None = None
 ) -> dict:
     """Ship all observations newer than the sink cursor. Returns a summary.
 
-    Follows `leader_url` redirects from HA standby members (bounded hops);
-    each endpoint keeps its own cursor and re-ships dedupe at the sink.
+    `endpoints` is a URL or ordered list of HA plane member URLs — each is
+    tried in turn so a fully-offline member can't starve the ship leg.
+    `leader_url` redirects from standby members are followed (bounded hops);
+    each endpoint URL keeps its own cursor and re-ships dedupe at the sink.
     """
+    if isinstance(endpoints, str):
+        endpoints = [endpoints]
     node = _node_identity(store)
-    for _ in range(3):
+    queue = [e for e in endpoints if e]
+    attempts: list[dict] = []
+    shipped = 0
+    redirects = 0
+    while queue and redirects <= 3:
+        endpoint = queue.pop(0)
         result = _ship_loop(store, endpoint, batch_size, timeout, token, node)
-        if result.get("status") != "redirect":
+        shipped = max(shipped, result.get("shipped", 0))
+        if result["status"] == "ok":
+            result["endpoint"] = endpoint
+            if attempts:
+                result["failed_members"] = attempts
             return result
-        leader = result["leader_url"].rstrip("/")
-        path = urllib.parse.urlparse(endpoint).path
-        endpoint = leader + path
-        log.warning("ship redirected to leader %s", endpoint)
+        if result.get("status") == "redirect":
+            redirects += 1
+            leader = result["leader_url"].rstrip("/")
+            path = urllib.parse.urlparse(endpoint).path
+            queue.insert(0, leader + path)
+            log.warning("ship redirected to leader %s", leader + path)
+            continue
+        attempts.append({"endpoint": endpoint, "detail": result.get("detail")})
+        log.warning("ship member %s failed (%s); trying next endpoint", endpoint, result.get("detail"))
+    if redirects > 3:
+        return {
+            "status": "error",
+            "node": node,
+            "shipped": shipped,
+            "detail": "leader redirect chain exceeded",
+        }
     return {
         "status": "error",
-        "endpoint": endpoint,
         "node": node,
-        "shipped": result.get("shipped", 0),
-        "detail": "leader redirect chain exceeded",
+        "shipped": shipped,
+        "remaining_estimate": store.observation_count(),
+        "attempts": attempts,
+        "detail": "all ship endpoints failed",
     }
