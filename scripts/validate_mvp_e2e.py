@@ -93,8 +93,13 @@ def dynamic_claude_fixture(destination, now):
     return session_reset, weekly_reset
 
 
-def availability_cli(db, seat):
-    return run_cli("availability", "--db", str(db), "--provider", "claude", "--seat", seat)
+def availability_cli(db, config_path, seat):
+    # --config is explicit: without it the CLI falls back to ~/.metewright/
+    # config.json, so on a host that has a real monitor config the seat set
+    # gains foreign accounts and availability calls go "ambiguous".
+    return run_cli(
+        "availability", "--db", str(db), "--config", str(config_path), "--provider", "claude", "--seat", seat
+    )
 
 
 def availability_assertions(body, expected_state):
@@ -173,12 +178,12 @@ def main():
             collect_ok = (
                 summary["status"] == "ok"
                 and summary["detail"] == "recorded-response"
-                and summary["observations_seen"] == 3
-                and len(summary["ingest_outcomes"]) == 4
+                and summary["observations_seen"] == 4
+                and len(summary["ingest_outcomes"]) == 5
                 and all(item["accepted"] for item in summary["ingest_outcomes"])
             )
         failures += not report(
-            "positive: replayable Claude Code collection emits and journals three quota windows",
+            "positive: replayable Claude Code collection emits and journals three quota windows plus account details",
             collect_ok,
             collect.stderr or collect.stdout,
         )
@@ -189,13 +194,14 @@ def main():
         journal_ok = (
             journal.returncode == 0
             and signal_types.count("quota_usage") == 3
+            and signal_types.count("account_details") == 1
             and signal_types.count("collector_health") == 1
         )
         failures += not report(
             "positive: append-only journal contains collected facts plus collector health", journal_ok, journal.stderr
         )
 
-        cli_availability = availability_cli(db, "primary")
+        cli_availability = availability_cli(db, config_path, "primary")
         cli_ok = cli_availability.returncode == 0
         cli_body = json.loads(cli_availability.stdout) if cli_ok else {}
         if cli_ok:
@@ -299,7 +305,7 @@ def main():
             "--reset-at",
             future_reset,
         )
-        exhausted = availability_cli(db, "exhausted-seat")
+        exhausted = availability_cli(db, config_path, "exhausted-seat")
         exhausted_ok = attest.returncode == 0 and exhausted.returncode == 0
         if exhausted_ok:
             body = json.loads(exhausted.stdout)
@@ -331,7 +337,7 @@ def main():
             "--reset-at",
             past_reset,
         )
-        reset_result = availability_cli(db, "reset-seat")
+        reset_result = availability_cli(db, config_path, "reset-seat")
         reset_ok = reset_attest.returncode == 0 and reset_result.returncode == 0
         if reset_ok:
             body = json.loads(reset_result.stdout)
@@ -345,7 +351,7 @@ def main():
         stale_path = tmp_path / "stale-observation.json"
         stale_path.write_text(json.dumps(stale_observation(now)), encoding="utf-8")
         stale_ingest = run_cli("ingest", "--db", str(db), str(stale_path))
-        stale_result = availability_cli(db, "stale-seat")
+        stale_result = availability_cli(db, config_path, "stale-seat")
         stale_ok = stale_ingest.returncode == 0 and stale_result.returncode == 0
         if stale_ok:
             body = json.loads(stale_result.stdout)
@@ -361,7 +367,7 @@ def main():
             stale_ingest.stderr + stale_result.stderr + stale_result.stdout,
         )
 
-        absent = availability_cli(db, "absent-seat")
+        absent = availability_cli(db, config_path, "absent-seat")
         absent_ok = absent.returncode == 0
         if absent_ok:
             body = json.loads(absent.stdout)
