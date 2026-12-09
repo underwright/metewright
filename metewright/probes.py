@@ -326,7 +326,7 @@ class ClaudeCodeUsageProbe(Probe):
                 continue
             kind = item.get("kind")
             percent = self._claude_percent(item)
-            reset_at = item.get("resets_at") or item.get("reset_at")
+            reset_at = _clean_reset_at(item.get("resets_at") or item.get("reset_at"))
             duration = self._CLAUDE_DURATIONS.get(kind)
             if kind and isinstance(percent, (int, float)):
                 scope = item.get("scope") or {}
@@ -347,13 +347,14 @@ class ClaudeCodeUsageProbe(Probe):
                 )
         # Top-level window objects: five_hour/seven_day plus any per-model or
         # promo windows the API adds (seven_day_opus, tangelo, ...) — take
-        # everything shaped like {utilization|percent, resets_at}.
+        # everything shaped like {utilization|percent, resets_at} — spend-style
+        # blocks are account_details facts, not quota windows.
         for key, item in payload.items():
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or key in {"spend", "extra_usage"}:
                 continue
             percent = self._claude_percent(item)
-            reset_at = item.get("resets_at") or item.get("reset_at")
-            if not isinstance(percent, (int, float)) or not reset_at:
+            reset_at = _clean_reset_at(item.get("resets_at") or item.get("reset_at"))
+            if not isinstance(percent, (int, float)):
                 continue
             # canonicalize: top-level five_hour/seven_day are the same windows
             # limits[] reports as session/weekly_all.
@@ -439,7 +440,7 @@ def parse_semver(value: str) -> tuple[int, int, int] | None:
 
 
 def iso_from_epoch_ms(value) -> str | None:
-    if not isinstance(value, (int, float)) or value < 0:
+    if not isinstance(value, (int, float)) or value <= 0:
         return None
     return datetime.fromtimestamp(value / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -1552,6 +1553,22 @@ def _iso_from_epoch_ms(ms) -> str | None:
     return iso_from_epoch_ms(ms)
 
 
+def _clean_reset_at(value) -> str | None:
+    """Normalize a provider-supplied reset timestamp.
+
+    Capture it when present; treat missing/empty/epoch-0 sentinels (providers
+    return 1970-01-01 for "no scheduled reset") as absent rather than emitting
+    a bogus reset date."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text  # non-ISO format we don't understand — keep verbatim
+    return None if parsed <= datetime(1970, 1, 2, tzinfo=UTC) else text
+
+
 def _quota_window_obs(
     options: dict,
     probe_name: str,
@@ -2107,7 +2124,7 @@ class KimiUsageProbe(ApiQuotaCliProbe):
                     limit_kind="limit_7d",
                     used=w_used,
                     limit=w_limit,
-                    reset_at=usage.get("resetTime"),
+                    reset_at=_clean_reset_at(usage.get("resetTime")),
                     unit="quota_units",
                 )
             )
@@ -2138,7 +2155,7 @@ class KimiUsageProbe(ApiQuotaCliProbe):
                     limit_kind=key,
                     used=cap - remaining,
                     limit=cap,
-                    reset_at=detail.get("resetTime"),
+                    reset_at=_clean_reset_at(detail.get("resetTime")),
                     unit="quota_units",
                 )
             )
@@ -2161,7 +2178,7 @@ class KimiUsageProbe(ApiQuotaCliProbe):
                     limit_kind=key,
                     used=float(ratio) * 100.0,
                     limit=100.0,
-                    reset_at=window.get("reset_time"),
+                    reset_at=_clean_reset_at(window.get("reset_time")),
                 )
             )
             if float(ratio) >= 1.0:
@@ -2266,7 +2283,7 @@ class GrokUsageProbe(ApiQuotaCliProbe):
                 limit_kind="credit_pool",
                 used=float(percent),
                 limit=100.0,
-                reset_at=period.get("end"),
+                reset_at=_clean_reset_at(period.get("end")),
                 extra_facts={
                     "period_start": period.get("start"),
                     "period_type": period.get("type"),
@@ -2498,7 +2515,7 @@ class OpenCodeUsageProbe(ApiQuotaCliProbe):
                     limit_kind=limit_kind,
                     used=float(percent),
                     limit=100.0,
-                    reset_at=window.get("resetsAt"),
+                    reset_at=_clean_reset_at(window.get("resetsAt")),
                     extra_facts={"window_status": window.get("status")},
                 )
             )
@@ -2700,7 +2717,7 @@ class AntigravityUsageProbe(Probe):
                     continue
                 used = max(0.0, min(100.0, round((1.0 - float(remaining)) * 100.0, 6)))
                 window_kind, duration = agy_window_shape(bucket.get("window"))
-                reset_at = bucket.get("reset_time") if isinstance(bucket.get("reset_time"), str) else None
+                reset_at = _clean_reset_at(bucket.get("reset_time"))
                 facts = {
                     "used": used,
                     "limit": 100.0,

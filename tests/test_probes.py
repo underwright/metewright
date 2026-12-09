@@ -626,3 +626,51 @@ def test_cli_status_discover_tolerates_none_options():
         {"provider": "grok", "probe_bin": None, "grok_usage_probe_api_recorded_response": None}
     )
     assert "available" in result
+
+
+# ---- reset_at capture: epoch-0 sentinels are "no reset", not a date --------
+
+
+def test_clean_reset_at_sanitizes_sentinels():
+    from metewright.probes import _clean_reset_at
+
+    assert _clean_reset_at("2026-12-14T16:46:38Z") == "2026-12-14T16:46:38Z"
+    for sentinel in ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00.000Z", "", None, 0):
+        assert _clean_reset_at(sentinel) is None, sentinel
+
+
+def test_iso_from_epoch_ms_zero_is_none():
+    from metewright.probes import iso_from_epoch_ms
+
+    assert iso_from_epoch_ms(0) is None
+    assert iso_from_epoch_ms(1796821377690) is not None
+
+
+def test_antigravity_epoch_zero_reset_becomes_none():
+    from metewright.probes import AntigravityUsageProbe
+
+    payload = {
+        "command": {
+            "data": {
+                "groups": [
+                    {
+                        "name": "3p",
+                        "buckets": [
+                            {
+                                "id": "3p-weekly",
+                                "name": "third-party weekly",
+                                "remaining_fraction": 0.5,
+                                "reset_time": "1970-01-01T00:00:00Z",
+                                "window": "weekly",
+                            }
+                        ],
+                    }
+                ]
+            }
+        }
+    }
+    probe = AntigravityUsageProbe()
+    obs = probe._map_payload(payload, {"provider": "antigravity", "seat": "primary"})
+    win = [o for o in obs if o["signal"]["type"] == "quota_usage"][0]
+    assert win["signal"]["facts"]["reset_at"] is None
+    assert win["signal"]["facts"]["used"] == 50.0
