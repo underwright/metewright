@@ -70,7 +70,7 @@ def main() -> None:
     ok("history keeps every capture", doc["count"] == 3, f"count={doc['count']}")
     ok(
         "history labels each window",
-        {row["window_label"] for row in doc["readings"]} == {"session", "weekly_all"},
+        {row["window_label"] for row in doc["readings"]} == {"PT5H/session", "P7D/weekly_all"},
         str({row["window_label"] for row in doc["readings"]}),
     )
     ok(
@@ -79,7 +79,7 @@ def main() -> None:
     )
     ok(
         "repeated reading is retained as its own row",
-        len([row for row in doc["readings"] if row["window_label"] == "session"]) == 2,
+        len([row for row in doc["readings"] if row["window_label"] == "PT5H/session"]) == 2,
     )
 
     empty = run("history", "--db", str(db), "--since", "2099-01-01T00:00:00Z")

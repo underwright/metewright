@@ -385,7 +385,7 @@ class SqliteStore(Store):
     def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
         rows = self.connection.execute(
             f"""
-            SELECT payload FROM {self._t('observations')}
+            SELECT payload FROM {self._t("observations")}
             WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
             ORDER BY observed_at DESC, sequence DESC
             """,
@@ -399,7 +399,8 @@ class SqliteStore(Store):
 
     def alert_marker(self, provider: str, account: str | None, seat: str) -> dict | None:
         row = self.connection.execute(
-            f"SELECT to_state, alerted_at FROM {self._t('alert_markers')} WHERE provider = ? AND account_key = ? AND seat = ?",
+            f"SELECT to_state, alerted_at FROM {self._t('alert_markers')} "
+            "WHERE provider = ? AND account_key = ? AND seat = ?",
             (provider, account or "", seat),
         ).fetchone()
         return dict(row) if row else None
@@ -409,7 +410,7 @@ class SqliteStore(Store):
     ) -> None:
         self.connection.execute(
             f"""
-            INSERT INTO {self._t('alert_markers')} (provider, account_key, seat, to_state, alerted_at)
+            INSERT INTO {self._t("alert_markers")} (provider, account_key, seat, to_state, alerted_at)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (provider, account_key, seat)
             DO UPDATE SET to_state = excluded.to_state, alerted_at = excluded.alerted_at
@@ -421,7 +422,7 @@ class SqliteStore(Store):
     def add_pending_alert(self, alert_key: str, payload: dict, sinks: list[str]) -> None:
         self.connection.execute(
             f"""
-            INSERT INTO {self._t('alert_pending')} (alert_key, payload, sinks, attempts, last_attempt_at)
+            INSERT INTO {self._t("alert_pending")} (alert_key, payload, sinks, attempts, last_attempt_at)
             VALUES (?, ?, ?, 0, ?)
             ON CONFLICT (alert_key) DO UPDATE SET sinks = excluded.sinks
             """,
@@ -473,7 +474,7 @@ class SqliteStore(Store):
 
         health_old = self.connection.execute(
             f"""
-            SELECT COUNT(*) AS n FROM {self._t('observations')}
+            SELECT COUNT(*) AS n FROM {self._t("observations")}
             WHERE json_extract(payload, '$.signal.type') = 'collector_health' AND observed_at < ?
             """,
             (health_cutoff,),
@@ -485,7 +486,7 @@ class SqliteStore(Store):
 
         rollup_sources = self.connection.execute(
             f"""
-            SELECT payload FROM {self._t('observations')} WHERE observed_at < ?
+            SELECT payload FROM {self._t("observations")} WHERE observed_at < ?
             AND json_extract(payload, '$.signal.type') = 'quota_usage'
             """,
             (rollup_cutoff,),
@@ -555,7 +556,7 @@ class SqliteStore(Store):
                 ).hexdigest()[:24]
                 self.connection.execute(
                     f"""
-                    INSERT INTO {self._t('observation_rollups')} (
+                    INSERT INTO {self._t("observation_rollups")} (
                         rollup_id, provider, account, seat, unit, window_kind, day,
                         min_used, max_used, last_used, last_observed_at, limit_value,
                         observation_count, rolled_at
@@ -586,20 +587,22 @@ class SqliteStore(Store):
                 summary["rollups_written"] += 1
             cursor = self.connection.execute(
                 f"""
-                DELETE FROM {self._t('observations')}
+                DELETE FROM {self._t("observations")}
                 WHERE json_extract(payload, '$.signal.type') = 'collector_health' AND observed_at < ?
                 """,
                 (health_cutoff,),
             )
             summary["health_deleted"] = cursor.rowcount
-            cursor = self.connection.execute(f"DELETE FROM {self._t('observations')} WHERE observed_at < ?", (obs_cutoff,))
+            cursor = self.connection.execute(
+                f"DELETE FROM {self._t('observations')} WHERE observed_at < ?", (obs_cutoff,)
+            )
             summary["observations_deleted"] = max(cursor.rowcount, 0)
             self.connection.commit()
         finally:
             self.connection.execute(
                 f"""
-                CREATE TRIGGER IF NOT EXISTS {self._t('observations_no_delete')}
-                BEFORE DELETE ON {self._t('observations')}
+                CREATE TRIGGER IF NOT EXISTS {self._t("observations_no_delete")}
+                BEFORE DELETE ON {self._t("observations")}
                 BEGIN
                     SELECT RAISE(ABORT, 'observation journal is append-only');
                 END
@@ -612,13 +615,15 @@ class SqliteStore(Store):
         return summary
 
     def ship_cursor(self, sink: str) -> int:
-        row = self.connection.execute(f"SELECT last_sequence FROM {self._t('ship_state')} WHERE sink = ?", (sink,)).fetchone()
+        row = self.connection.execute(
+            f"SELECT last_sequence FROM {self._t('ship_state')} WHERE sink = ?", (sink,)
+        ).fetchone()
         return row["last_sequence"] if row else 0
 
     def advance_ship_cursor(self, sink: str, sequence: int) -> None:
         self.connection.execute(
             f"""
-            INSERT INTO {self._t('ship_state')} (sink, last_sequence, shipped_at) VALUES (?, ?, ?)
+            INSERT INTO {self._t("ship_state")} (sink, last_sequence, shipped_at) VALUES (?, ?, ?)
             ON CONFLICT (sink) DO UPDATE SET last_sequence = excluded.last_sequence,
                 shipped_at = excluded.shipped_at
             """,
@@ -637,7 +642,7 @@ class SqliteStore(Store):
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
         row = self.connection.execute(
             f"""
-            SELECT COUNT(*) AS n FROM {self._t('observations')}
+            SELECT COUNT(*) AS n FROM {self._t("observations")}
             WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
               AND observed_at >= ? AND payload LIKE '%"kind":"functional"%'
             """,
@@ -1226,7 +1231,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
     def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
         rows = self._exec(
             f"""
-            SELECT payload FROM {self._t('observations')}
+            SELECT payload FROM {self._t("observations")}
             WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
             ORDER BY observed_at DESC, sequence DESC
             """,
@@ -1240,7 +1245,8 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
 
     def alert_marker(self, provider: str, account: str | None, seat: str) -> dict | None:
         row = self._exec(
-            f"SELECT to_state, alerted_at FROM {self._t('alert_markers')} WHERE provider = %s AND account_key = %s AND seat = %s",
+            f"SELECT to_state, alerted_at FROM {self._t('alert_markers')} "
+            "WHERE provider = %s AND account_key = %s AND seat = %s",
             (provider, account or "", seat),
         ).fetchone()
         return dict(row) if row else None
@@ -1250,7 +1256,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
     ) -> None:
         self._exec(
             f"""
-            INSERT INTO {self._t('alert_markers')} (provider, account_key, seat, to_state, alerted_at)
+            INSERT INTO {self._t("alert_markers")} (provider, account_key, seat, to_state, alerted_at)
             VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (provider, account_key, seat)
             DO UPDATE SET to_state = excluded.to_state, alerted_at = excluded.alerted_at
@@ -1262,7 +1268,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
     def add_pending_alert(self, alert_key: str, payload: dict, sinks: list[str]) -> None:
         self._exec(
             f"""
-            INSERT INTO {self._t('alert_pending')} (alert_key, payload, sinks, attempts, last_attempt_at)
+            INSERT INTO {self._t("alert_pending")} (alert_key, payload, sinks, attempts, last_attempt_at)
             VALUES (%s, %s, %s, 0, %s)
             ON CONFLICT (alert_key) DO UPDATE SET sinks = excluded.sinks
             """,
@@ -1278,7 +1284,8 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
 
     def update_pending_alert(self, alert_key: str, sinks: list[str], attempts: int, last_attempt_at: str) -> None:
         self._exec(
-            f"UPDATE {self._t('alert_pending')} SET sinks = %s, attempts = %s, last_attempt_at = %s WHERE alert_key = %s",
+            f"UPDATE {self._t('alert_pending')} SET sinks = %s, attempts = %s, last_attempt_at = %s "
+            "WHERE alert_key = %s",
             (json.dumps(sinks), attempts, last_attempt_at, alert_key),
         )
         self.connection.commit()
@@ -1290,7 +1297,8 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
     def db_bytes(self) -> int:
         row = self._exec(
             """
-            SELECT COALESCE(SUM(pg_total_relation_size(quote_ident(schemaname) || '.' || quote_ident(tablename))), 0) AS n
+            SELECT COALESCE(SUM(pg_total_relation_size(
+                quote_ident(schemaname) || '.' || quote_ident(tablename))), 0) AS n
             FROM pg_tables WHERE tablename LIKE %s
             """,
             (f"{self._p}%",),
@@ -1316,7 +1324,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
 
         health_old = self._exec(
             f"""
-            SELECT COUNT(*) AS n FROM {self._t('observations')}
+            SELECT COUNT(*) AS n FROM {self._t("observations")}
             WHERE payload::jsonb #>> '{{signal,type}}' = 'collector_health' AND observed_at < %s
             """,
             (health_cutoff,),
@@ -1328,7 +1336,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
 
         rollup_sources = self._exec(
             f"""
-            SELECT payload FROM {self._t('observations')} WHERE observed_at < %s
+            SELECT payload FROM {self._t("observations")} WHERE observed_at < %s
             AND payload::jsonb #>> '{{signal,type}}' = 'quota_usage'
             """,
             (rollup_cutoff,),
@@ -1398,7 +1406,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                 ).hexdigest()[:24]
                 self._exec(
                     f"""
-                    INSERT INTO {self._t('observation_rollups')} (
+                    INSERT INTO {self._t("observation_rollups")} (
                         rollup_id, provider, account, seat, unit, window_kind, day,
                         min_used, max_used, last_used, last_observed_at, limit_value,
                         observation_count, rolled_at
@@ -1429,7 +1437,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                 summary["rollups_written"] += 1
             cursor = self._exec(
                 f"""
-                DELETE FROM {self._t('observations')}
+                DELETE FROM {self._t("observations")}
                 WHERE payload::jsonb #>> '{{signal,type}}' = 'collector_health' AND observed_at < %s
                 """,
                 (health_cutoff,),
@@ -1457,7 +1465,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
     def advance_ship_cursor(self, sink: str, sequence: int) -> None:
         self._exec(
             f"""
-            INSERT INTO {self._t('ship_state')} (sink, last_sequence, shipped_at) VALUES (%s, %s, %s)
+            INSERT INTO {self._t("ship_state")} (sink, last_sequence, shipped_at) VALUES (%s, %s, %s)
             ON CONFLICT (sink) DO UPDATE SET last_sequence = excluded.last_sequence,
                 shipped_at = excluded.shipped_at
             """,
@@ -1476,7 +1484,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
         row = self._exec(
             f"""
-            SELECT COUNT(*) AS n FROM {self._t('observations')}
+            SELECT COUNT(*) AS n FROM {self._t("observations")}
             WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
               AND observed_at >= %s AND payload LIKE '%"kind":"functional"%'
             """,

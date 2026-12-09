@@ -95,8 +95,8 @@ def main() -> None:
     multi = json.loads(r_multi.stdout)
     rows = [row for row in multi["quotas"]["seats"] if row["seat"] == "claude/work/primary"]
     windows = {row["window"] for row in rows}
-    ok("multi-window shows session window", "session" in windows, str(windows))
-    ok("multi-window shows weekly_all window", "weekly_all" in windows, str(windows))
+    ok("multi-window shows session window", "PT5H/session" in windows, str(windows))
+    ok("multi-window shows weekly_all window", "P7D/weekly_all" in windows, str(windows))
     ok("multi-window does not collapse to one row", len(rows) >= 2, str(rows))
 
     # Negative: collect without configured probes fails clearly
