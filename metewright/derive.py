@@ -101,6 +101,13 @@ def derive_state(observations, now: datetime):
         )
     if not candidates:
         return {"state": "unknown", "reset_at": None, "basis": None, "selected": None, "conflict": False}
+    # An observation that resolves to `unknown` is absence of evidence — a
+    # probe that couldn't measure (transient API failure, a status surface
+    # with no quota view) must not mask fresh affirmative readings. Unknown
+    # candidates only compete when nothing fresh is known.
+    known = [item for item in candidates if item["state"] != "unknown"]
+    if known:
+        candidates = known
     latest = max(item["observed_at"] for item in candidates)
     latest_candidates = [item for item in candidates if item["observed_at"] == latest]
     strongest = max(item["precedence"] for item in latest_candidates)
