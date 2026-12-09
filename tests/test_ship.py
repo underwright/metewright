@@ -1,5 +1,6 @@
 """Cross-host ship/outbox unit tests (gh-66)."""
 
+import json
 import uuid
 
 from metewright.config import load_config
@@ -109,3 +110,123 @@ def test_ship_sends_bearer_token(tmp_path):
         server.shutdown()
     assert summary["status"] == "ok"
     assert seen["authorization"] == "Bearer sekrit"
+
+
+def test_ship_follows_leader_redirect(tmp_path):
+    """HA standby answers 503 not-leader with leader_url — ship follows it."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from metewright.ship import ship_observations
+
+    landed = []
+
+    class LeaderHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            landed.append(len(self.rfile.read(length)))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+        def log_message(self, *a):
+            pass
+
+    leader = HTTPServer(("127.0.0.1", 0), LeaderHandler)
+    leader_url = f"http://127.0.0.1:{leader.server_port}"
+
+    class StandbyHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            self.send_response(503)
+            self.end_headers()
+            body = json.dumps({"error": "not leader", "leader_url": leader_url}).encode()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    standby = HTTPServer(("127.0.0.1", 0), StandbyHandler)
+    for server in (leader, standby):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    store = ObservationStore(tmp_path / "mw.db")
+    store.ingest(_obs())
+    try:
+        summary = ship_observations(store, f"http://127.0.0.1:{standby.server_port}/v1/observations")
+    finally:
+        for server in (leader, standby):
+            server.shutdown()
+    assert summary["status"] == "ok" and summary["shipped"] == 1
+    assert summary["endpoint"] == leader_url + "/v1/observations"
+    assert landed  # the POST actually landed on the leader, not the standby
+
+
+def test_ship_retries_transient_500(tmp_path):
+    """Intermittent 5xx on the sink gets a backoff retry, not a failed run."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from metewright.ship import ship_observations
+
+    calls = []
+
+    class FlakyHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            calls.append(1)
+            if len(calls) <= 2:
+                self.send_response(500)
+                self.end_headers()
+                self.wfile.write(b'{"error":"observation ingest failed"}')
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), FlakyHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    store = ObservationStore(tmp_path / "mw.db")
+    store.ingest(_obs())
+    try:
+        summary = ship_observations(store, f"http://127.0.0.1:{server.server_port}/v1/observations")
+    finally:
+        server.shutdown()
+    assert summary["status"] == "ok" and summary["shipped"] == 1
+    assert len(calls) == 3
+
+
+def test_ship_gives_up_on_persistent_500(tmp_path):
+    """A persistently failing sink still errors the run after retries."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from metewright.ship import ship_observations
+
+    calls = []
+
+    class DownHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            calls.append(1)
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(b'{"error":"observation ingest failed"}')
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), DownHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    store = ObservationStore(tmp_path / "mw.db")
+    store.ingest(_obs())
+    try:
+        summary = ship_observations(store, f"http://127.0.0.1:{server.server_port}/v1/observations")
+    finally:
+        server.shutdown()
+    assert summary["status"] == "error" and len(calls) == 3
