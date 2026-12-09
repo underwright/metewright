@@ -440,6 +440,35 @@ def test_grok_token_selection_and_refresh(tmp_path, monkeypatch):
     assert persisted["refresh_token"] == "new-rt" and persisted["key"] == "new-at"
 
 
+def test_qoder_headless_inference_quota(tmp_path):
+    # qoder's truthful quota signal is a headless micro-prompt: out-of-credits
+    # accounts answer `403 {"pricingUrl": ...}` on inference.
+    from metewright.probes import QoderUsageProbe
+
+    path = tmp_path / "qoder.txt"
+    path.write_text(
+        'inference.remoteChat.stream failed (403): {"pricingUrl":"https://qoder.com/pricing?client=qoder"}',
+        encoding="utf-8",
+    )
+    options = {
+        "provider": "p",
+        "account": "a",
+        "seat": "s",
+        "timeout": 5,
+        "qoder_usage_probe_cli_recorded_response": str(path),
+    }
+    result = QoderUsageProbe().collect(options)
+    assert result.detail == "cli-quota"
+    kinds = [o["signal"]["type"] for o in result.observations]
+    assert kinds == ["failure_observation"]
+    assert result.observations[0]["signal"]["facts"]["class"] == "billing_or_credits"
+
+    # Positive: a real reply means the seat can still do work.
+    path.write_text("OK\n", encoding="utf-8")
+    result = QoderUsageProbe().collect(options)
+    assert seat(result) == "available"
+
+
 def test_kimi_token_refresh(tmp_path, monkeypatch):
     # Access tokens live ~15min; the probe refreshes the rotating
     # refresh_token via auth.kimi.ai and persists the rotated pair.

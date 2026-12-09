@@ -472,7 +472,8 @@
         "api_recorded_response",
         "qoder_usage_probe_api_recorded_response",
         "qoder_api_token",
-        "qoder_usage_url"
+        "qoder_usage_url",
+        "qoder_usage_probe_cli_recorded_response"
       ],
       "option_aliases": {
         "bin": "probe_bin",

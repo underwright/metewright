@@ -1706,6 +1706,49 @@ class QoderUsageProbe(ApiQuotaCliProbe):
     harness_name = "qodercli"
     no_quota_reason = "Qoder CLI exposes account status but no machine-readable quota/reset endpoint"
 
+    # No documented personal REST usage endpoint and the CLI's credential is
+    # encrypted — but a headless micro-prompt IS the truthful quota signal:
+    # an out-of-credits account answers 403 {"pricingUrl": ...} on inference.
+    def _cli_quota(self, options: dict):
+        recorded = options.get("qoder_usage_probe_cli_recorded_response")
+        if recorded:
+            return self._map_prompt_output(Path(recorded).read_text(encoding="utf-8"), options)
+        binary = self._find_binary(options)
+        if not binary:
+            return None
+        timeout = max(_float_option(options, "timeout", 10), 30)
+        try:
+            proc = subprocess.run(
+                [binary, "-p", "Reply with the single word OK."],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return self._map_prompt_output(f"{proc.stdout}\n{proc.stderr}", options)
+
+    def _map_prompt_output(self, text: str, options: dict):
+        lowered = text.lower()
+        if "pricingurl" in lowered or (
+            "403" in lowered and ("credit" in lowered or "quota" in lowered or "pricing" in lowered)
+        ):
+            return [
+                failure_observation(
+                    options,
+                    self.name,
+                    "billing_or_credits",
+                    f"{self.provider_name} headless inference rejected (out of credits): {text.strip()[:200]}",
+                )
+            ]
+        if "failed" not in lowered and "error" not in lowered and text.strip():
+            return [
+                _seat_state_obs(
+                    options, self.name, "available", f"{self.provider_name} headless inference round-trip ok"
+                )
+            ]
+        return None
+
     # No documented personal REST usage endpoint; the SDK's getUsageInfo shape
     # is mapped when an endpoint is supplied via qoder_usage_url + token.
     def _api_url(self, options: dict) -> str | None:
