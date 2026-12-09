@@ -1912,9 +1912,7 @@ class QoderUsageProbe(ApiQuotaCliProbe):
     @staticmethod
     def _list_models(binary: str, timeout: float) -> list[str]:
         try:
-            proc = subprocess.run(
-                [binary, "--list-models"], capture_output=True, text=True, timeout=min(timeout, 15)
-            )
+            proc = subprocess.run([binary, "--list-models"], capture_output=True, text=True, timeout=min(timeout, 15))
         except (OSError, subprocess.TimeoutExpired):
             return []
         models = []

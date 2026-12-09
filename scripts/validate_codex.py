@@ -219,8 +219,7 @@ def main():
         failures += not report(
             "positive: credits flags and reset-credit availability are journaled as account_details",
             len(recorded_details) == 1
-            and recorded_details[0]["signal"]["facts"]["credits.codex"]
-            == {"has_credits": False, "unlimited": False}
+            and recorded_details[0]["signal"]["facts"]["credits.codex"] == {"has_credits": False, "unlimited": False}
             and recorded_details[0]["signal"]["facts"]["plan_type"] == "plus"
             and recorded_details[0]["signal"]["facts"]["ordinary_usage_allowed"] is True,
         )
