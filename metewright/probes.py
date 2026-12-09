@@ -915,7 +915,7 @@ class CodexAppServerProbe(Probe):
             session.notify("initialized", {})
             return session.request(
                 "account/rateLimits/read",
-                {"excludeResetCreditDetails": True},
+                {"excludeResetCreditDetails": False},
                 2,
             )
         except _JsonRpcError as exc:
@@ -994,25 +994,79 @@ class CodexAppServerProbe(Probe):
                         self.name,
                     )
                 )
-        if observations:
-            return observations
-        return [
-            base_observation(
-                options,
-                {
-                    "type": "seat_state",
-                    "unit": None,
-                    "window": None,
-                    "facts": {
-                        "state": "unknown",
-                        "reset_at": None,
-                        "reason": "codex app-server returned no rate-limit windows",
+        if not observations:
+            observations.append(
+                base_observation(
+                    options,
+                    {
+                        "type": "seat_state",
+                        "unit": None,
+                        "window": None,
+                        "facts": {
+                            "state": "unknown",
+                            "reset_at": None,
+                            "reason": "codex app-server returned no rate-limit windows",
+                        },
                     },
-                },
-                "probe",
-                self.name,
+                    "probe",
+                    self.name,
+                )
             )
-        ]
+        details = self._account_details(payload, snapshots)
+        if details:
+            observations.append(
+                base_observation(
+                    options,
+                    {
+                        "type": "account_details",
+                        "unit": None,
+                        "window": None,
+                        "facts": details,
+                    },
+                    "probe",
+                    self.name,
+                )
+            )
+        return observations
+
+    @staticmethod
+    def _account_details(payload: dict, snapshots: list[tuple[str, dict]]) -> dict:
+        # Deliberately excludes credit balances and account identifiers — the
+        # validator asserts neither is persisted. Flags and reset-credit
+        # availability are quota metadata, safe to journal.
+        details = {}
+        for limit_id, snapshot in snapshots:
+            credits = snapshot.get("credits")
+            if isinstance(credits, dict) and credits.get("hasCredits") is not None:
+                details[f"credits.{limit_id}"] = {
+                    "has_credits": credits.get("hasCredits"),
+                    "unlimited": credits.get("unlimited"),
+                }
+            if snapshot.get("planType"):
+                details.setdefault("plan_type", snapshot.get("planType"))
+        reset_credits = payload.get("rateLimitResetCredits")
+        if isinstance(reset_credits, dict):
+            granted = []
+            for credit in reset_credits.get("credits") or []:
+                if isinstance(credit, dict):
+                    granted.append(
+                        {
+                            "reset_type": credit.get("resetType"),
+                            "status": credit.get("status"),
+                            "title": credit.get("title"),
+                            "granted_at": iso_from_epoch_seconds(credit.get("grantedAt")),
+                            "expires_at": iso_from_epoch_seconds(credit.get("expiresAt")),
+                        }
+                    )
+            details["rate_limit_reset_credits"] = {
+                "available_count": reset_credits.get("availableCount"),
+                "credits": granted,
+            }
+        if payload.get("ordinaryUsageAllowed") is not None:
+            details["ordinary_usage_allowed"] = payload.get("ordinaryUsageAllowed")
+        if payload.get("rateLimitUpsell") is not None:
+            details["rate_limit_upsell"] = payload.get("rateLimitUpsell")
+        return details
 
     @staticmethod
     def _snapshots(payload: dict) -> list[tuple[str, dict]]:
@@ -1828,6 +1882,9 @@ class QoderUsageProbe(ApiQuotaCliProbe):
     # No documented personal REST usage endpoint and the CLI's credential is
     # encrypted — but a headless micro-prompt IS the truthful quota signal:
     # an out-of-credits account answers 403 {"pricingUrl": ...} on inference.
+    # That rejection is per-model-tier, not per-account: the default model can
+    # be exhausted while named models still serve, so on a billing rejection
+    # we retry each model from --list-models before calling the seat dead.
     def _cli_quota(self, options: dict):
         recorded = options.get("qoder_usage_probe_cli_recorded_response")
         if recorded:
@@ -1836,18 +1893,46 @@ class QoderUsageProbe(ApiQuotaCliProbe):
         if not binary:
             return None
         timeout = max(_float_option(options, "timeout", 10), 30)
+        models = [None, *self._list_models(binary, timeout)]
+        last = None
+        for model in models:
+            args = [binary, *(["-m", model] if model else []), "-p", "Reply with the single word OK."]
+            try:
+                proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            result = self._map_prompt_output(f"{proc.stdout}\n{proc.stderr}", options, model=model)
+            if result is None:
+                continue
+            if not self._is_billing(result):
+                return result
+            last = result
+        return last
+
+    @staticmethod
+    def _list_models(binary: str, timeout: float) -> list[str]:
         try:
             proc = subprocess.run(
-                [binary, "-p", "Reply with the single word OK."],
-                capture_output=True,
-                text=True,
-                timeout=timeout,
+                [binary, "--list-models"], capture_output=True, text=True, timeout=min(timeout, 15)
             )
         except (OSError, subprocess.TimeoutExpired):
-            return None
-        return self._map_prompt_output(f"{proc.stdout}\n{proc.stderr}", options)
+            return []
+        models = []
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if line and line.upper() != "MODEL" and " " not in line:
+                models.append(line)
+        return models
 
-    def _map_prompt_output(self, text: str, options: dict):
+    @staticmethod
+    def _is_billing(observations) -> bool:
+        for obs in observations:
+            if obs["signal"]["type"] == "failure_observation":
+                if (obs["signal"].get("facts") or {}).get("class") == "billing_or_credits":
+                    return True
+        return False
+
+    def _map_prompt_output(self, text: str, options: dict, model: str | None = None):
         lowered = text.lower()
         if "pricingurl" in lowered or (
             "403" in lowered and ("credit" in lowered or "quota" in lowered or "pricing" in lowered)
@@ -1857,13 +1942,20 @@ class QoderUsageProbe(ApiQuotaCliProbe):
                     options,
                     self.name,
                     "billing_or_credits",
-                    f"{self.provider_name} headless inference rejected (out of credits): {text.strip()[:200]}",
+                    f"{self.provider_name} headless inference rejected (out of credits)"
+                    + (f" on model {model}" if model else "")
+                    + f": {text.strip()[:200]}",
                 )
             ]
         if "failed" not in lowered and "error" not in lowered and text.strip():
             return [
                 _seat_state_obs(
-                    options, self.name, "available", f"{self.provider_name} headless inference round-trip ok"
+                    options,
+                    self.name,
+                    "available",
+                    f"{self.provider_name} headless inference round-trip ok"
+                    + (f" via model {model} (default model rejected)" if model else ""),
+                    extra_facts={"working_model": model} if model else None,
                 )
             ]
         return None

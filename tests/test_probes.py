@@ -347,6 +347,55 @@ def test_qoder_api_quota(tmp_path):
     assert seat(result) == "exhausted"
 
 
+def test_qoder_billing_403_retries_listed_models(tmp_path):
+    # The 403 pricingUrl rejection is per-model-tier, not per-account: the
+    # default model can be exhausted while named models still serve. The probe
+    # must retry each --list-models entry before calling the seat dead.
+    from metewright.probes import QoderUsageProbe
+
+    binary = fake_binary(
+        tmp_path,
+        "qodercli",
+        """#!/usr/bin/env sh
+if [ "$1" = "--list-models" ]; then
+  printf "MODEL\\nEfficient\\nMiniMax-M4\\n"
+  exit 0
+fi
+case "$*" in
+  *"-m Efficient"*|*"-m MiniMax-M4"*) echo "OK" ;;
+  *) echo 'inference.remoteChat.stream failed (403): {"pricingUrl":"https://qoder.com/pricing?client=qoder"}' ;;
+esac
+""",
+    )
+    result = QoderUsageProbe().collect({**OPTS, "probe_bin": str(binary)})
+    assert result.status == "ok"
+    assert states(result) == ["available"]
+    facts = result.observations[0]["signal"]["facts"]
+    assert facts["working_model"] == "Efficient"
+    assert "default model rejected" in facts["reason"]
+
+
+def test_qoder_all_models_billing_stays_expired(tmp_path):
+    # When every listed model rejects, the seat really is out of credits.
+    from metewright.probes import QoderUsageProbe
+
+    binary = fake_binary(
+        tmp_path,
+        "qodercli",
+        """#!/usr/bin/env sh
+if [ "$1" = "--list-models" ]; then
+  printf "MODEL\\nEfficient\\n"
+  exit 0
+fi
+echo 'inference.remoteChat.stream failed (403): {"pricingUrl":"https://qoder.com/pricing?client=qoder"}'
+""",
+    )
+    result = QoderUsageProbe().collect({**OPTS, "probe_bin": str(binary)})
+    assert result.status == "ok"
+    assert result.observations[0]["signal"]["type"] == "failure_observation"
+    assert result.observations[0]["signal"]["facts"]["class"] == "billing_or_credits"
+
+
 def test_cursor_api_team_spend(tmp_path):
     from metewright.probes import CursorUsageProbe
 

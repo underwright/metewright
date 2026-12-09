@@ -215,6 +215,15 @@ def main():
             "positive: recorded response does not persist credits balance or account identifiers",
             "balance" not in recorded_text and "accountId" not in recorded_text,
         )
+        recorded_details = signal_entries(recorded_db, "account_details")
+        failures += not report(
+            "positive: credits flags and reset-credit availability are journaled as account_details",
+            len(recorded_details) == 1
+            and recorded_details[0]["signal"]["facts"]["credits.codex"]
+            == {"has_credits": False, "unlimited": False}
+            and recorded_details[0]["signal"]["facts"]["plan_type"] == "plus"
+            and recorded_details[0]["signal"]["facts"]["ordinary_usage_allowed"] is True,
+        )
 
         fallback_payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
         fallback_payload.pop("rateLimitsByLimitId")
