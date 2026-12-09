@@ -276,7 +276,8 @@
         "api_recorded_response",
         "grok_usage_probe_api_recorded_response",
         "grok_api_key",
-        "grok_usage_url"
+        "grok_usage_url",
+        "grok_auth_path"
       ],
       "option_aliases": {
         "bin": "probe_bin",

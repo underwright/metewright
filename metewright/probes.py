@@ -1923,19 +1923,64 @@ class GrokUsageProbe(ApiQuotaCliProbe):
     def _api_url(self, options: dict) -> str:
         return options.get("grok_usage_url") or "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
 
+    # ~/.grok/auth.json holds entries keyed "<issuer>::<client_id>" — including
+    # non-grok sessions (e.g. `cursor::session`). Only auth.x.ai credentials
+    # authenticate the billing API; picking the first entry 401s.
+    _GROK_ISSUER = "auth.x.ai"
+    _GROK_TOKEN_URL = "https://auth.x.ai/oauth2/token"
+
     def _api_token(self, options: dict) -> str | None:
         token = os.environ.get("GROK_API_KEY") or options.get("grok_api_key")
         if token:
             return token
-        auth_file = Path("~/.grok/auth.json").expanduser()
+        auth_file = Path(options.get("grok_auth_path") or "~/.grok/auth.json").expanduser()
         try:
             entries = json.loads(auth_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        for entry in entries.values():
-            if isinstance(entry, dict) and isinstance(entry.get("key"), str) and entry["key"]:
+        for key, entry in entries.items():
+            if not isinstance(entry, dict) or not isinstance(entry.get("key"), str) or not entry["key"]:
+                continue
+            if self._GROK_ISSUER not in str(key) and self._GROK_ISSUER not in str(entry.get("oidc_issuer")):
+                continue
+            try:
+                expires = datetime.fromisoformat(str(entry.get("expires_at", "")).replace("Z", "+00:00"))
+            except ValueError:
+                expires = None
+            if expires is None or expires > datetime.now(UTC) + timedelta(seconds=60):
                 return entry["key"]
+            return self._refresh_grok_token(auth_file, entries, key, entry, options)
         return None
+
+    def _refresh_grok_token(self, path: Path, entries: dict, entry_key: str, entry: dict, options: dict) -> str | None:
+        refresh = entry.get("refresh_token")
+        client_id = entry.get("oidc_client_id") or str(entry_key).split("::")[-1]
+        if not isinstance(refresh, str) or not refresh or not client_id:
+            return entry["key"]  # let the API 401 report the real expired state
+        try:
+            body = urllib.parse.urlencode(
+                {"grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id}
+            ).encode()
+            req = urllib.request.Request(self._GROK_TOKEN_URL, data=body, method="POST")
+            with urllib.request.urlopen(req, timeout=_float_option(options, "timeout", 10)) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            log.warning("%s token refresh failed: %s", self.name, exc)
+            return entry["key"]
+        token = payload.get("access_token")
+        if not isinstance(token, str) or not token:
+            return entry["key"]
+        entry["key"] = token
+        if isinstance(payload.get("refresh_token"), str):
+            entry["refresh_token"] = payload["refresh_token"]
+        entry["expires_at"] = (
+            datetime.now(UTC) + timedelta(seconds=float(payload.get("expires_in", 21600)))
+        ).isoformat()
+        try:
+            path.write_text(json.dumps(entries, indent=2), encoding="utf-8")
+        except OSError as exc:
+            log.warning("%s could not persist refreshed token: %s", self.name, exc)
+        return token
 
     def _api_map(self, payload, options: dict):
         config = (payload or {}).get("config") or {}
