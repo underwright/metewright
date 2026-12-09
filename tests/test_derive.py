@@ -3,7 +3,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from metewright.derive import derive_state, freshness_document, parse_time, snapshot_document
+from metewright.derive import (
+    availability_projection,
+    derive_state,
+    freshness_document,
+    parse_time,
+    snapshot_document,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,6 +81,55 @@ def test_snapshot_and_freshness_document():
     assert snap["state"]["value"] in {"available", "exhausted", "unknown", "constrained"}
     fresh = freshness_document(snap, now)
     assert "age_seconds" in fresh
+
+
+def test_availability_projection():
+    now = parse_time("2026-12-05T00:30:00Z")
+
+    # An available seat is available now.
+    assert availability_projection([obs("seat_state", {"state": "available"})], now) == {
+        "at": "2026-12-05T00:30:00.000Z",
+        "basis": "currently_available",
+    }
+
+    # Exhausted on the 5h (reset 05:00) AND constrained on the weekly (reset
+    # Dec 7): the seat is only available once BOTH degraded windows reset —
+    # take the latest.
+    five_h = obs("quota_usage", {"used": 100, "limit": 100, "reset_at": "2026-12-05T05:00:00Z"})
+    five_h["signal"]["window"] = {"kind": "rolling", "duration": "PT5H"}
+    weekly = obs("quota_usage", {"used": 95, "limit": 100, "reset_at": "2026-12-07T00:00:00Z"})
+    weekly["signal"]["window"] = {"kind": "weekly", "duration": "P7D"}
+    proj = availability_projection([five_h, weekly], now)
+    assert proj["at"] == "2026-12-07T00:00:00Z"
+    assert proj["basis"] == "window_reset"
+
+    # Expired-by-credits with a future window reset is recoverable on schedule.
+    credit = obs("failure_observation", {"class": "billing_or_credits"})
+    proj = availability_projection([credit, five_h], now)
+    assert proj["at"] == "2026-12-05T05:00:00Z"
+    assert proj["basis"] == "credits_reset"
+
+    # Expired with no quota window to recover on needs a human.
+    proj = availability_projection([credit], now)
+    assert proj["at"] is None
+    assert proj["basis"] == "manual_reauth"
+
+    # Degraded but the provider never published a reset: honest "don't know".
+    no_reset = obs("quota_usage", {"used": 100, "limit": 100})
+    proj = availability_projection([no_reset], now)
+    assert proj["at"] is None
+    assert proj["basis"] == "insufficient_evidence"
+
+    # A degraded window whose reset already passed does not extend the wait.
+    passed = obs("quota_usage", {"used": 100, "limit": 100, "reset_at": "2026-12-05T00:10:00Z"})
+    proj = availability_projection([passed, five_h], now)
+    assert proj["at"] == "2026-12-05T05:00:00Z"
+
+    # Stale observations are not evidence for availability.
+    stale = obs("quota_usage", {"used": 100, "limit": 100, "reset_at": "2026-12-05T05:00:00Z"},
+                stale_after="2026-12-05T00:10:00Z")
+    proj = availability_projection([stale, obs("seat_state", {"state": "available"})], now)
+    assert proj["basis"] == "currently_available"
 
 
 def test_derivation_fixtures_smoke():

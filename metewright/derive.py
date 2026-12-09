@@ -137,6 +137,41 @@ def derive_state(observations, now: datetime):
     }
 
 
+def availability_projection(observations, now: datetime):
+    """When does this seat return to `available`, per the evidence we hold?
+
+    - available now → {"at": <now>, "basis": "currently_available"}
+    - constrained/exhausted → the LATEST reset_at among fresh windows that
+      derive to a degraded state: a seat is only as usable as its tightest
+      window, so every degraded window must reset before it is available.
+    - expired with a recoverable window (billing/credits failures still carry
+      quota windows) → that reset; without one → manual re-auth.
+    - unknown/no usable evidence → {"at": None, "basis": "insufficient_evidence"}
+    """
+    derived = derive_state(observations, now)
+    state = derived["state"]
+    if state == "available":
+        return {"at": format_time(now), "basis": "currently_available"}
+    degraded_resets = []
+    for observation in observations:
+        if observation["signal"]["type"] not in CAPACITY_SIGNAL_TYPES:
+            continue
+        observed_at = parse_time(observation["observed_at"], "observed_at")
+        stale_after = parse_time(observation["stale_after"], "stale_after")
+        if observed_at - now > CLOCK_SKEW_TOLERANCE or now > stale_after:
+            continue
+        signal_state, reset_at = observation_state(observation)
+        if signal_state in {"constrained", "exhausted"} and reset_at is not None:
+            if parse_time(reset_at, "facts.reset_at") > now:
+                degraded_resets.append(reset_at)
+    if degraded_resets:
+        basis = "window_reset" if state != "expired" else "credits_reset"
+        return {"at": max(degraded_resets), "basis": basis}
+    if state == "expired":
+        return {"at": None, "basis": "manual_reauth"}
+    return {"at": None, "basis": "insufficient_evidence"}
+
+
 def identity_key(identity):
     return identity["provider"], identity.get("account"), identity["seat"]
 
@@ -232,6 +267,7 @@ def snapshot_document(identity, observations, now: datetime):
             "stale_after": state_stale_after,
         },
         "signals": signals,
+        "availability": availability_projection(observations, now),
         "prediction": analyze_burn_rate(observations, now)["prediction"],
         "observed_at": format_time(max(observed_times)) if observed_times else format_time(now),
         "stale_after": format_time(min(signal_stale_times)) if signal_stale_times else format_time(now),
