@@ -247,12 +247,17 @@ def test_command_code_api_windows_and_exceeded(tmp_path):
                 "fiveHour": {"used": 0, "cap": 14, "exceeded": False, "resetAt": 0},
                 "weekly": {"used": 35.03, "cap": 35, "exceeded": True, "resetAt": 1796821377690},
             },
+            "sandboxAccess": True,
+            "sandboxMinutes": {"usedMinutes": 12.5, "limitMinutes": 60, "overageUsd": 1.25, "resetAt": 1798761600000},
         },
     )
     assert result.status == "ok"
     facts = quota_windows(result)
-    assert len(facts) == 2
-    assert facts[1]["used"] == 35.03 and facts[1]["limit"] == 35
+    kinds = {f["limit_kind"]: f for f in facts}
+    assert kinds["weekly"]["used"] == 35.03 and kinds["weekly"]["limit"] == 35
+    assert kinds["weekly"]["exceeded"] is True and kinds["five_hour"]["exceeded"] is False
+    assert kinds["credit_balance"]["limit"] == 0.0 and kinds["credit_balance"]["monthlyCredits"] == 0.0
+    assert kinds["sandbox_minutes"]["used"] == 12.5 and kinds["sandbox_minutes"]["overage_usd"] == 1.25
     assert seat(result) == "exhausted"
 
 
