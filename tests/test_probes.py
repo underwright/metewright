@@ -600,6 +600,44 @@ def test_cline_api_balance(tmp_path):
     assert seat(result) == "exhausted"
 
 
+def test_cline_microcents_convert_to_usd(tmp_path):
+    """Cline money fields arrive unlabeled in microcents — the quota row must
+    carry real dollars, not the raw integer."""
+    from metewright.probes import ClineUsageProbe
+
+    result = api_probe(
+        ClineUsageProbe,
+        tmp_path,
+        {
+            "me": {"id": "u1"},
+            "balance": {"balance": 4999665},
+            "plan": {
+                "currentPeriodEnd": "2026-12-15T17:30:20Z",
+                "plan": {
+                    "displayName": "Cline Pass (Monthly)",
+                    "entitlements": {
+                        "cline_pass": {
+                            "inferenceCapThreshold": {
+                                "last5HoursUsageCostUSDPerUser": 1000000000,
+                                "last30daysUsageCostUSDPerUser": 5000000000,
+                            },
+                            "refundCap": 500000000,
+                        }
+                    },
+                },
+            },
+        },
+    )
+    obs = [o for o in result.observations if o["signal"]["type"] == "quota_usage"][0]
+    facts = obs["signal"]["facts"]
+    # facts carry 3-decimal rounded values: 4,999,665 micro-units → $4.999665 → 5.0
+    assert facts["limit"] == 5.0
+    assert facts["remaining"] == 5.0
+    assert obs["signal"]["unit"] == "usd"
+    assert facts["inference_caps_usd"]["P30D"] == 5000.0
+    assert facts["refund_cap"] == 500.0
+
+
 def test_api_recorded_garbage_is_provider_error(tmp_path):
     from metewright.probes import GrokUsageProbe
 

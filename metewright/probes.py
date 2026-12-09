@@ -1569,6 +1569,19 @@ def _clean_reset_at(value) -> str | None:
     return None if parsed <= datetime(1970, 1, 2, tzinfo=UTC) else text
 
 
+def _cline_usd(value) -> float | None:
+    """Convert a cline money field to dollars.
+
+    The account API doesn't label units, but observed values only make sense
+    at 1e-6 USD each: balance 4,999,665 on a $9.99 plan ⇒ ~$5.00, and the
+    30-day inference cap 5,000,000,000 ⇒ $5,000 (internal staff plan).
+    Divide when the magnitude indicates that scale; small values pass through
+    unchanged."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    return float(value) / 1_000_000.0 if abs(value) > 10_000 else float(value)
+
+
 def _quota_window_obs(
     options: dict,
     probe_name: str,
@@ -2414,11 +2427,9 @@ class ClineUsageProbe(ApiQuotaCliProbe):
         exhausted = False
         plan_obj = plan.get("plan") if isinstance(plan.get("plan"), dict) else {}
         period_end = plan.get("currentPeriodEnd") if isinstance(plan, dict) else None
-        amount = balance.get("balance") if isinstance(balance, dict) else None
+        amount = _cline_usd(balance.get("balance") if isinstance(balance, dict) else None)
         if amount is None and isinstance(balance, dict):
-            amount = balance.get("creditBalanceMicrocents", balance.get("credit_balance"))
-            if isinstance(amount, (int, float)) and amount > 10_000:
-                amount = amount / 1_000_000.0
+            amount = _cline_usd(balance.get("creditBalanceMicrocents", balance.get("credit_balance")))
         if isinstance(amount, (int, float)):
             entitlements = plan_obj.get("entitlements") if isinstance(plan_obj.get("entitlements"), dict) else {}
             cline_pass = entitlements.get("cline_pass") if isinstance(entitlements.get("cline_pass"), dict) else {}
@@ -2438,13 +2449,13 @@ class ClineUsageProbe(ApiQuotaCliProbe):
                         "plan_interval": plan_obj.get("interval"),
                         "period_start": plan.get("currentPeriodStart"),
                         "inference_caps_usd": {
-                            "PT5H": caps.get("last5HoursUsageCostUSDPerUser"),
-                            "P7D": caps.get("last7daysUsageCostUSDPerUser"),
-                            "P30D": caps.get("last30daysUsageCostUSDPerUser"),
+                            "PT5H": _cline_usd(caps.get("last5HoursUsageCostUSDPerUser")),
+                            "P7D": _cline_usd(caps.get("last7daysUsageCostUSDPerUser")),
+                            "P30D": _cline_usd(caps.get("last30daysUsageCostUSDPerUser")),
                         }
                         if isinstance(caps, dict)
                         else None,
-                        "refund_cap": cline_pass.get("refundCap"),
+                        "refund_cap": _cline_usd(cline_pass.get("refundCap")),
                     },
                 )
             )
