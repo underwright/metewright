@@ -3,6 +3,7 @@
 import base64
 import json
 import stat
+from datetime import UTC, datetime, timedelta
 
 from metewright.probes import KiloUsageProbe, PerplexityUsageProbe
 
@@ -387,6 +388,56 @@ def test_cline_token_refresh(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     assert ClineUsageProbe()._api_token(options) == "workos:stale"
+
+
+def test_grok_token_selection_and_refresh(tmp_path, monkeypatch):
+    # ~/.grok/auth.json mixes issuers — only auth.x.ai entries authenticate
+    # the billing API (a `cursor::session` entry must not be picked).
+    from metewright import probes
+    from metewright.probes import GrokUsageProbe
+
+    future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    auth = tmp_path / "auth.json"
+    auth.write_text(
+        json.dumps(
+            {
+                "cursor::session": {"key": "cursor-at", "expires_at": "2999-01-01T00:00:00Z"},
+                "https://auth.x.ai::cid": {"key": "xai-at", "expires_at": future, "oidc_issuer": "https://auth.x.ai"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    options = {"grok_auth_path": str(auth), "timeout": 5}
+    assert GrokUsageProbe()._api_token(options) == "xai-at"
+
+    # Expired xAI entry → refresh via OIDC grant, rotated pair persisted.
+    entries = json.loads(auth.read_text())
+    entries["https://auth.x.ai::cid"].update(
+        {"expires_at": "2000-01-01T00:00:00Z", "refresh_token": "old-rt", "oidc_client_id": "cid"}
+    )
+    auth.write_text(json.dumps(entries), encoding="utf-8")
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps({"access_token": "new-at", "refresh_token": "new-rt", "expires_in": 21600}).encode()
+
+    calls = []
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        return Resp()
+
+    monkeypatch.setattr(probes.urllib.request, "urlopen", fake_urlopen)
+    assert GrokUsageProbe()._api_token(options) == "new-at"
+    assert calls == [GrokUsageProbe._GROK_TOKEN_URL]
+    persisted = json.loads(auth.read_text())["https://auth.x.ai::cid"]
+    assert persisted["refresh_token"] == "new-rt" and persisted["key"] == "new-at"
 
 
 def test_kimi_token_refresh(tmp_path, monkeypatch):
