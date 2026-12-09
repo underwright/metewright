@@ -1,0 +1,169 @@
+{
+  "schema_version": "metewright.observation-batch.v1",
+  "node": "contract-fixture",
+  "observations": [
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-contract-quota-1",
+      "idempotency_key": "contract/quota_usage/claude/work/primary/PT5H",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "primary",
+        "observer": {
+          "node": "contract-fixture",
+          "harness": "claude-code"
+        }
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-10T20:00:00Z",
+      "stale_after": "2026-12-10T20:15:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "percent",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 73,
+          "limit": 100,
+          "remaining": 27,
+          "limit_kind": "requests",
+          "reset_at": "2026-12-11T01:00:00Z"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-contract-seat-1",
+      "idempotency_key": "contract/seat_state/claude/work/primary",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "primary",
+        "observer": {
+          "node": "contract-fixture",
+          "harness": "claude-code"
+        }
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-10T20:00:00Z",
+      "stale_after": "2026-12-10T20:15:00Z",
+      "signal": {
+        "type": "seat_state",
+        "unit": null,
+        "window": null,
+        "facts": {
+          "state": "exhausted",
+          "reset_at": "2026-12-11T01:00:00Z",
+          "returns_at": "2026-12-11T01:00:00Z",
+          "confidence": "high",
+          "reason": "5h window at 100%"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-contract-failure-1",
+      "idempotency_key": "contract/failure_observation/kimi/default/primary",
+      "identity": {
+        "provider": "kimi",
+        "account": "default",
+        "seat": "primary",
+        "observer": {
+          "node": "contract-fixture",
+          "harness": "kimi"
+        }
+      },
+      "provenance": {
+        "kind": "observed-failure",
+        "source": "kimi-usage-probe"
+      },
+      "observed_at": "2026-12-10T20:00:00Z",
+      "stale_after": "2026-12-10T20:15:00Z",
+      "signal": {
+        "type": "failure_observation",
+        "unit": null,
+        "window": null,
+        "facts": {
+          "class": "quota_exhausted",
+          "reset_at": "2026-12-11T12:00:00Z",
+          "redacted_excerpt": "HTTP 429: weekly quota exhausted"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-contract-details-1",
+      "idempotency_key": "contract/account_details/codex/default/primary",
+      "identity": {
+        "provider": "codex",
+        "account": "default",
+        "seat": "primary",
+        "observer": {
+          "node": "contract-fixture",
+          "harness": "codex"
+        }
+      },
+      "provenance": {
+        "kind": "official-api",
+        "source": "codex-usage-probe"
+      },
+      "observed_at": "2026-12-10T20:00:00Z",
+      "stale_after": "2026-12-10T20:15:00Z",
+      "signal": {
+        "type": "account_details",
+        "unit": null,
+        "window": null,
+        "facts": {
+          "plan_type": "team",
+          "rate_limit_reset_credits": {
+            "available_count": 1
+          },
+          "ordinary_usage_allowed": true
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-contract-health-1",
+      "idempotency_key": "contract/collector_health/qoder/default/primary",
+      "identity": {
+        "provider": "qoder",
+        "account": "default",
+        "seat": "primary",
+        "observer": {
+          "node": "contract-fixture",
+          "harness": "qoder"
+        }
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "qoder-usage-probe"
+      },
+      "observed_at": "2026-12-10T20:00:00Z",
+      "stale_after": "2026-12-10T20:15:00Z",
+      "signal": {
+        "type": "collector_health",
+        "unit": null,
+        "window": null,
+        "facts": {
+          "probe": "qoder-usage-probe",
+          "probe_version": "1.0.0",
+          "status": "ok",
+          "error_class": null,
+          "cost_class": "free",
+          "duration_ms": 812,
+          "detail": "headless inference ok via model Efficient"
+        }
+      }
+    }
+  ]
+}

@@ -140,6 +140,10 @@ class Store(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def ship_high_water(self) -> int:
+        raise NotImplementedError
+
+    @abstractmethod
     def ship_cursor(self, sink: str) -> int:
         raise NotImplementedError
 
@@ -613,6 +617,10 @@ class SqliteStore(Store):
             self.connection.execute("VACUUM")
             self.connection.execute("ANALYZE")
         return summary
+
+    def ship_high_water(self) -> int:
+        row = self.connection.execute(f"SELECT MAX(last_sequence) AS n FROM {self._t('ship_state')}").fetchone()
+        return row["n"] or 0
 
     def ship_cursor(self, sink: str) -> int:
         row = self.connection.execute(
@@ -1457,6 +1465,10 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
             self._exec(f"ANALYZE {self._t('observations')}")
             self.connection.commit()
         return summary
+
+    def ship_high_water(self) -> int:
+        row = self._exec(f"SELECT MAX(last_sequence) AS n FROM {self._t('ship_state')}").fetchone()
+        return row["n"] or 0
 
     def ship_cursor(self, sink: str) -> int:
         row = self._exec(f"SELECT last_sequence FROM {self._t('ship_state')} WHERE sink = %s", (sink,)).fetchone()

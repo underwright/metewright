@@ -364,7 +364,11 @@ def build_parser():
         "ship", help="ship journaled observations to a central aggregation endpoint (outbox-style)"
     )
     add_common_arguments(ship_parser)
-    ship_parser.add_argument("--endpoint", help="sink URL (default: config ship.endpoint)")
+    ship_parser.add_argument(
+        "--endpoint",
+        action="append",
+        help="sink URL; repeat for HA member failover (default: config ship.endpoints or ship.endpoint)",
+    )
     ship_parser.add_argument("--batch-size", type=int, default=200)
     ship_parser.add_argument("--timeout", type=float, default=15)
     return parser
@@ -392,7 +396,7 @@ def prune_audit_observation(summary: dict, policy: dict) -> dict:
 def add_probe_arguments(parser):
     parser.add_argument("--provider")
     parser.add_argument("--account")
-    parser.add_argument("--seat", default="default")
+    parser.add_argument("--seat")
     parser.add_argument("--node")
     parser.add_argument("--harness")
     parser.add_argument("--stale-seconds", type=int, default=900)
@@ -413,11 +417,27 @@ def load_config_or_exit(path):
         raise SystemExit(2) from exc
 
 
-def probe_options(args) -> dict:
+def probe_options(args, config: dict | None = None) -> dict:
+    provider = args.provider
+    if provider is None and getattr(args, "probe", None) in AGENT_BY_PROBE:
+        provider = AGENT_BY_PROBE[args.probe]["provider"]
+    seat = args.seat
+    account = args.account
+    if config and provider:
+        seats = [item for item in config.get("seats", []) if item.get("provider") == provider]
+        if seat is None:
+            if len(seats) == 1:
+                seat = seats[0]["seat"]
+                if account is None:
+                    account = seats[0].get("account")
+        elif account is None:
+            matched = [item for item in seats if item.get("seat") == seat]
+            if len(matched) == 1:
+                account = matched[0].get("account")
     options = {
-        "provider": args.provider,
-        "account": args.account,
-        "seat": args.seat,
+        "provider": provider,
+        "account": account,
+        "seat": seat or "default",
         "node": args.node,
         "harness": args.harness,
         "stale_seconds": args.stale_seconds,
@@ -577,8 +597,10 @@ def run_collection_task(
     }
 
 
-def run_collection(store, args) -> dict:
-    return run_collection_task(store, args.probe, probe_options(args), resolve_alerts(load_config(args.config)))
+def run_collection(store, args, config: dict | None = None) -> dict:
+    if config is None:
+        config = load_config(args.config)
+    return run_collection_task(store, args.probe, probe_options(args, config), resolve_alerts(config))
 
 
 def write_starter_config(path, force=False):
@@ -656,7 +678,7 @@ def run(argv=None) -> int:
             serve_mcp(store, config)
             return 0
         if args.command == "probes":
-            options = probe_options(args)
+            options = probe_options(args, config)
             print_json(
                 [
                     {
@@ -694,7 +716,7 @@ def run(argv=None) -> int:
                 return 2
             summaries = []
             for index in range(iterations):
-                summaries.append(run_collection(store, args))
+                summaries.append(run_collection(store, args, config))
                 if index + 1 < iterations and args.interval_seconds > 0:
                     time.sleep(args.interval_seconds)
             print_json(summaries[0] if len(summaries) == 1 else summaries)
@@ -750,6 +772,13 @@ def run(argv=None) -> int:
                             "probes_ok": ok_count,
                             "probes_error": len(last_cycle) - ok_count,
                             "stopping": stop.is_set(),
+                            # gh-101: ship backpressure — journal depth vs the
+                            # furthest sequence any sink has consumed.
+                            "ship": {
+                                "journal_depth": store.observation_count(),
+                                "shipped_sequence": store.ship_high_water(),
+                                "backlog": max(0, store.observation_count() - store.ship_high_water()),
+                            },
                         },
                     )
                 if args.prune_interval_seconds > 0 and (
@@ -1011,12 +1040,20 @@ def run(argv=None) -> int:
         if args.command == "ship":
             from metewright.ship import ship_observations
 
-            endpoint = args.endpoint or ((config.get("ship") or {}).get("endpoint"))
-            if not endpoint:
-                print("FAIL ship: no endpoint — pass --endpoint or set ship.endpoint in config", file=sys.stderr)
+            ship_cfg = config.get("ship") or {}
+            endpoints = (
+                args.endpoint
+                or ship_cfg.get("endpoints")
+                or ([ship_cfg["endpoint"]] if ship_cfg.get("endpoint") else [])
+            )
+            if not endpoints:
+                print(
+                    "FAIL ship: no endpoint — pass --endpoint or set ship.endpoints/ship.endpoint in config",
+                    file=sys.stderr,
+                )
                 return 2
-            token = os.environ.get("MW_SHIP_TOKEN") or (config.get("ship") or {}).get("token")
-            summary = ship_observations(store, endpoint, batch_size=args.batch_size, timeout=args.timeout, token=token)
+            token = os.environ.get("MW_SHIP_TOKEN") or ship_cfg.get("token")
+            summary = ship_observations(store, endpoints, batch_size=args.batch_size, timeout=args.timeout, token=token)
             print_json(summary)
             return 0 if summary["status"] == "ok" else 2
         raise AssertionError(f"unhandled command {args.command}")

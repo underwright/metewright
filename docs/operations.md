@@ -56,3 +56,55 @@ systemctl --user stop metewright-collector     # graceful drain: finishes the
   per-cycle ok/error counts — a watchdog can alert on staleness or a rising
   failure count. Each cycle also logs a one-line summary to stderr (journald)
   and is wrapped in an OTel span when OTLP export is configured.
+- **Ship backlog**: the same health file carries a `ship` block —
+  `journal_depth` (total observations journaled), `shipped_sequence` (the
+  high-water mark the sink has acknowledged), and `backlog`
+  (`journal_depth - shipped_sequence`, floored at 0). A watchdog should alert
+  on a growing `backlog` — the ship path is failing or falling behind.
+
+## Shipping observations
+
+`metewright ship` drains the local journal to a central ingest endpoint. The
+sink list resolves in order: repeated `--endpoint` flags, then
+`ship.endpoints` (a list), then the singular `ship.endpoint` in config:
+
+```json
+"ship": {
+  "endpoints": [
+    "http://100.100.250.70:8741/v1/observations",
+    "http://standby.example:8741/v1/observations"
+  ],
+  "batch_size": 200
+}
+```
+
+`MW_SHIP_TOKEN` (or `ship.token`) is sent as the bearer token when set.
+
+Members are tried in order; a `leader_url` in a redirect response is followed
+(capped at 3 hops). Transient failures (5xx, transport errors) retry per batch
+with capped exponential backoff (~15s ceiling, 4 attempts) before the run
+fails — one dead member never blocks shipping to the rest. A total failure
+reports `failed_members` and `attempts` and leaves the cursor unadvanced, so
+the next run re-sends the same idempotency keys (safe to re-run).
+
+## Seat-auth loop
+
+A seat whose credentials lapse reports `seat_state: expired`, which the
+control plane turns into a `seat-auth` remediation task (one open task per
+seat identity). The fix is human: re-run the provider's login — hints per
+provider live in the remediation task / `SEAT_REMEDIATION_HINTS`
+(underwright). While expired the seat is gated out of dispatch; the task
+closes automatically with evidence once the seat reports anything else.
+Re-auth loops (expired → re-login → expired) usually mean the provider revoked
+the session again — check `metewright history --seat <seat>` for the failure
+class before re-authenticating.
+
+## Canary cost note
+
+`metewright canary` runs real functional calls; billing-classed probes need
+`"canary": true` in their config probe options plus a per-day cap
+(`--max-per-day`, default 3). **qoder**: the free/default model tier can be
+exhausted while `Efficient`/`MiniMax-M4` still work — the usage probe already
+falls back across `--list-models`, but a canary pinned to the default tier
+reports a false `expired`. Check `working_model` in the seat's latest
+observation before treating a qoder canary failure as an auth problem.

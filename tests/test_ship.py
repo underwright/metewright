@@ -229,4 +229,107 @@ def test_ship_gives_up_on_persistent_500(tmp_path):
         summary = ship_observations(store, f"http://127.0.0.1:{server.server_port}/v1/observations")
     finally:
         server.shutdown()
-    assert summary["status"] == "error" and len(calls) == 3
+    assert summary["status"] == "error" and len(calls) == 4
+
+
+def test_ship_falls_back_to_next_endpoint_when_member_down(tmp_path):
+    """A fully-offline member does not starve shipping: the next endpoint delivers."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from metewright.ship import ship_observations
+
+    landed = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            landed.append(len(self.rfile.read(length)))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+        def log_message(self, *a):
+            pass
+
+    live = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=live.serve_forever, daemon=True).start()
+    dead = HTTPServer(("127.0.0.1", 0), Handler)
+    dead_port = dead.server_port
+    dead.server_close()  # reserve a port that nothing listens on
+
+    store = ObservationStore(tmp_path / "mw.db")
+    store.ingest(_obs())
+    try:
+        summary = ship_observations(
+            store,
+            [
+                f"http://127.0.0.1:{dead_port}/v1/observations",
+                f"http://127.0.0.1:{live.server_port}/v1/observations",
+            ],
+            timeout=5,
+        )
+    finally:
+        live.shutdown()
+    assert summary["status"] == "ok" and summary["shipped"] == 1
+    assert summary["endpoint"] == f"http://127.0.0.1:{live.server_port}/v1/observations"
+    assert summary["failed_members"][0]["endpoint"] == f"http://127.0.0.1:{dead_port}/v1/observations"
+    assert landed
+
+
+def test_ship_all_endpoints_down_keeps_journal(tmp_path):
+    """Every member offline fails the run but leaves the journal queued."""
+    import socket
+
+    from metewright.ship import ship_observations
+
+    dead_ports = []
+    for _ in range(2):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        dead_ports.append(sock.getsockname()[1])
+        sock.close()
+
+    store = ObservationStore(tmp_path / "mw.db")
+    store.ingest(_obs())
+    summary = ship_observations(
+        store,
+        [f"http://127.0.0.1:{p}/v1/observations" for p in dead_ports],
+        timeout=2,
+    )
+    assert summary["status"] == "error"
+    assert len(summary["attempts"]) == 2
+    assert store.observation_count() == 1  # nothing dropped
+
+
+def test_ship_high_water_tracks_furthest_sink(tmp_path):
+    store = ObservationStore(tmp_path / "mw.db")
+    assert store.ship_high_water() == 0
+    store.advance_ship_cursor("http://a", 5)
+    store.advance_ship_cursor("http://b", 9)
+    assert store.ship_high_water() == 9
+
+
+def test_ship_config_endpoints_list_validated(tmp_path):
+    import json
+
+    good = tmp_path / "multi.json"
+    good.write_text(
+        json.dumps(
+            {
+                "schema_version": "metewright.config.v1",
+                "seats": [],
+                "ship": {"endpoints": ["http://a:8741/v1/observations", "https://b:8741/v1/observations"]},
+            }
+        )
+    )
+    assert len(load_config(str(good))["ship"]["endpoints"]) == 2
+
+    bad = tmp_path / "bad_endpoints.json"
+    bad.write_text(
+        json.dumps({"schema_version": "metewright.config.v1", "seats": [], "ship": {"endpoints": ["ftp://x"]}})
+    )
+    import pytest
+
+    with pytest.raises(ValueError, match="ship.endpoints"):
+        load_config(str(bad))
