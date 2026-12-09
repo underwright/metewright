@@ -59,6 +59,8 @@ def _quota_lines(store, config):
         quotas = [s for s in signals if s["signal"]["type"] == "quota_usage"]
         freshness = seat.get("freshness", {})
         fresh = freshness.get("status", "unknown")
+        availability = seat.get("availability") or {}
+        avail = availability.get("at") or availability.get("basis") or "-"
 
         def _window_label(signal):
             window = signal["signal"].get("window") or {}
@@ -90,6 +92,7 @@ def _quota_lines(store, config):
                         "window": _window_label(quota),
                         "quota": quota_str,
                         "reset_at": reset,
+                        "avail": avail,
                         "freshness": fresh,
                         "observations": seat.get("observation_count", 0),
                     }
@@ -102,6 +105,7 @@ def _quota_lines(store, config):
                     "window": "-",
                     "quota": "-",
                     "reset_at": seat.get("reset_at") or "-",
+                    "avail": avail,
                     "freshness": fresh,
                     "observations": seat.get("observation_count", 0),
                 }
@@ -119,13 +123,13 @@ def print_quotas(document):
     if not document["seats"]:
         print("(no seats configured/observed)")
         return
-    header = f"{'SEAT':<40} {'STATE':<12} {'WINDOW':<22} {'QUOTA':<28} {'RESET':<26} FRESH"
+    header = f"{'SEAT':<40} {'STATE':<12} {'WINDOW':<22} {'QUOTA':<28} {'RESET':<26} {'AVAIL':<26} FRESH"
     print(header)
     print("-" * len(header))
     for row in document["seats"]:
         print(
             f"{row['seat']:<40} {str(row['state']):<12} {str(row.get('window', '-')):<22} {str(row['quota']):<28} "
-            f"{str(row['reset_at']):<26} {row['freshness']}"
+            f"{str(row['reset_at']):<26} {str(row.get('avail', '-')):<26} {row['freshness']}"
         )
 
 
