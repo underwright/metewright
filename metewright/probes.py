@@ -1491,6 +1491,7 @@ def _quota_window_obs(
             "facts": {
                 "used": round(float(used), 3),
                 "limit": round(float(limit), 3),
+                "remaining": round(float(limit) - float(used), 3),
                 "limit_kind": limit_kind,
                 "reset_at": reset_at,
             },
@@ -1924,9 +1925,68 @@ class KimiUsageProbe(ApiQuotaCliProbe):
     def _api_map(self, payload, options: dict):
         obs = []
         exhausted = False
-        usages = (payload or {}).get("usages") or {}
+        payload = payload or {}
+        usages = payload.get("usages") or {}
+
+        # Absolute units where the API provides them: `usage` carries weekly
+        # used/limit totals, `limits[].detail` carries remaining/resetTime per
+        # window. Fall back to used_ratio percent rows when absent.
+        emitted_kinds = set()
+        usage = payload.get("usage") or {}
+        try:
+            w_used, w_limit = float(usage.get("used")), float(usage.get("limit"))
+        except (TypeError, ValueError):
+            w_used = w_limit = None
+        if w_limit and w_limit > 0:
+            obs.append(
+                _quota_window_obs(
+                    options,
+                    self.name,
+                    duration="P7D",
+                    limit_kind="limit_7d",
+                    used=w_used,
+                    limit=w_limit,
+                    reset_at=usage.get("resetTime"),
+                    unit="quota_units",
+                )
+            )
+            if w_used >= w_limit:
+                exhausted = True
+            emitted_kinds.add("limit_7d")
+
+        for entry in payload.get("limits") or []:
+            if not isinstance(entry, dict):
+                continue
+            detail = entry.get("detail") or {}
+            window = entry.get("window") or {}
+            duration = (
+                "PT5H" if window.get("duration") == 300 and "MINUTE" in str(window.get("timeUnit", "")) else "P7D"
+            )
+            try:
+                cap, remaining = float(detail.get("limit")), float(detail.get("remaining"))
+            except (TypeError, ValueError):
+                continue
+            key = "limit_5h" if duration == "PT5H" else "limit_7d"
+            if key in emitted_kinds:
+                continue
+            obs.append(
+                _quota_window_obs(
+                    options,
+                    self.name,
+                    duration=duration,
+                    limit_kind=key,
+                    used=cap - remaining,
+                    limit=cap,
+                    reset_at=detail.get("resetTime"),
+                    unit="quota_units",
+                )
+            )
+            if remaining <= 0:
+                exhausted = True
+            emitted_kinds.add(key)
+
         for key, window in usages.items():
-            if not isinstance(window, dict):
+            if not isinstance(window, dict) or key in emitted_kinds:
                 continue
             ratio = window.get("used_ratio")
             if not isinstance(ratio, (int, float)):

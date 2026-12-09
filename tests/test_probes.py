@@ -282,6 +282,32 @@ def test_grok_api_weekly_pool(tmp_path):
 def test_kimi_api_windows(tmp_path):
     from metewright.probes import KimiUsageProbe
 
+    # Real live shape: `usage` + `limits[].detail` carry absolute quota units,
+    # `usages.*` carries used_ratio — absolute rows win, ratio fills the gaps.
+    result = api_probe(
+        KimiUsageProbe,
+        tmp_path,
+        {
+            "usage": {"limit": "100", "used": "100", "resetTime": "2026-12-10T12:12:09.538594Z"},
+            "limits": [
+                {
+                    "window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
+                    "detail": {"limit": "100", "remaining": "100", "resetTime": "2026-12-09T01:12:09.538594Z"},
+                }
+            ],
+            "usages": {
+                "limit_5h": {"used_ratio": 0.0, "reset_time": "2026-12-09T01:12:08Z"},
+                "limit_7d": {"used_ratio": 1.0, "reset_time": "2026-12-10T12:12:08Z"},
+            },
+        },
+    )
+    facts = quota_windows(result)
+    kinds = {f["limit_kind"]: f for f in facts}
+    assert kinds["limit_7d"]["used"] == 100.0 and kinds["limit_7d"]["remaining"] == 0.0
+    assert kinds["limit_5h"]["remaining"] == 100.0
+    assert seat(result) == "exhausted"
+
+    # Ratio-only fallback (older/leaner payload shape).
     result = api_probe(
         KimiUsageProbe,
         tmp_path,

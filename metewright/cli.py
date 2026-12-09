@@ -75,7 +75,12 @@ def _quota_lines(store, config):
                 unit = quota["signal"].get("unit") or facts.get("unit") or ""
                 pct = ""
                 if isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit:
-                    pct = f" ({(used / limit) * 100:.0f}% used)"
+                    remaining = facts.get("remaining")
+                    if not isinstance(remaining, (int, float)):
+                        remaining = limit - used
+                    rem_str = f"{remaining:,.0f}" if abs(remaining) >= 1000 else f"{remaining:g}"
+                    left = f", {rem_str} left" if unit != "percent" else ""
+                    pct = f" ({(used / limit) * 100:.0f}% used{left})"
                 quota_str = f"{used}/{limit} {unit}{pct}".strip()
                 reset = facts.get("reset_at") or seat.get("reset_at") or "-"
                 lines.append(
