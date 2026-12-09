@@ -293,30 +293,78 @@ class ClaudeCodeUsageProbe(Probe):
         with urllib.request.urlopen(request, timeout=_float_option(options, "timeout", 10)) as response:
             return json.loads(response.read().decode("utf-8"))
 
+    # Window duration lookup for known limit kinds; unknown kinds carry
+    # duration=None rather than dropping the window.
+    _CLAUDE_DURATIONS = {
+        "session": "PT5H",
+        "five_hour": "PT5H",
+        "weekly_all": "P7D",
+        "seven_day": "P7D",
+        "weekly_scoped": "P7D",
+        "seven_day_opus": "P7D",
+        "seven_day_sonnet": "P7D",
+        "seven_day_oauth_apps": "P7D",
+        "seven_day_cowork": "P7D",
+        "seven_day_omelette": "P7D",
+        "promo_credits": "P30D",
+        "daily": "P1D",
+    }
+
+    @staticmethod
+    def _claude_percent(item: dict):
+        # precise fields exist alongside rounded ones — keep the precise value.
+        for key in ("percent_precise", "utilization_precise", "percent", "utilization"):
+            value = item.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return float(value)
+        return None
+
     def _map_payload(self, payload: dict, options: dict) -> list[dict]:
         windows = []
         for item in payload.get("limits", []) if isinstance(payload.get("limits"), list) else []:
+            if not isinstance(item, dict):
+                continue
             kind = item.get("kind")
-            percent = item.get("percent", item.get("utilization"))
+            percent = self._claude_percent(item)
             reset_at = item.get("resets_at") or item.get("reset_at")
-            duration = {
-                "session": "PT5H",
-                "five_hour": "PT5H",
-                "weekly_all": "P7D",
-                "seven_day": "P7D",
-                "weekly_scoped": "P7D",
-            }.get(kind)
-            if duration and isinstance(percent, (int, float)):
+            duration = self._CLAUDE_DURATIONS.get(kind)
+            if kind and isinstance(percent, (int, float)):
                 scope = item.get("scope") or {}
                 model = scope.get("model") or {}
-                windows.append((kind, percent, reset_at, duration, model.get("display_name")))
-        for key, kind, duration in [("five_hour", "session", "PT5H"), ("seven_day", "weekly_all", "P7D")]:
-            item = payload.get(key)
-            if isinstance(item, dict):
-                percent = item.get("utilization", item.get("percent"))
-                reset_at = item.get("resets_at") or item.get("reset_at")
-                if isinstance(percent, (int, float)):
-                    windows.append((kind, percent, reset_at, duration, None))
+                windows.append(
+                    (
+                        kind,
+                        percent,
+                        reset_at,
+                        duration,
+                        model.get("display_name") or scope.get("surface"),
+                        {
+                            "group": item.get("group"),
+                            "severity": item.get("severity"),
+                            "is_active": item.get("is_active"),
+                        },
+                    )
+                )
+        # Top-level window objects: five_hour/seven_day plus any per-model or
+        # promo windows the API adds (seven_day_opus, tangelo, ...) — take
+        # everything shaped like {utilization|percent, resets_at}.
+        for key, item in payload.items():
+            if not isinstance(item, dict):
+                continue
+            percent = self._claude_percent(item)
+            reset_at = item.get("resets_at") or item.get("reset_at")
+            if not isinstance(percent, (int, float)) or not reset_at:
+                continue
+            # canonicalize: top-level five_hour/seven_day are the same windows
+            # limits[] reports as session/weekly_all.
+            kind = {"five_hour": "session", "seven_day": "weekly_all"}.get(key, key)
+            extra = {
+                "limit_dollars": item.get("limit_dollars"),
+                "used_dollars": item.get("used_dollars"),
+                "remaining_dollars": item.get("remaining_dollars"),
+                "locked_reason": item.get("locked_reason"),
+            }
+            windows.append((kind, percent, reset_at, self._CLAUDE_DURATIONS.get(key), None, extra))
         deduped = []
         seen = set()
         for window in windows:
@@ -329,10 +377,17 @@ class ClaudeCodeUsageProbe(Probe):
         observations = []
         batch_options = dict(options)
         batch_options["observed_at"] = utc_now()
-        for kind, percent, reset_at, duration, model in deduped:
-            facts = {"used": float(percent), "limit": 100.0, "reset_at": reset_at, "limit_kind": kind}
+        for kind, percent, reset_at, duration, model, extra in deduped:
+            facts = {
+                "used": float(percent),
+                "limit": 100.0,
+                "remaining": round(100.0 - float(percent), 3),
+                "reset_at": reset_at,
+                "limit_kind": kind,
+            }
             if model:
                 facts["model"] = model
+            facts.update({k: v for k, v in (extra or {}).items() if v is not None})
             observations.append(
                 base_observation(
                     batch_options,
@@ -341,6 +396,30 @@ class ClaudeCodeUsageProbe(Probe):
                         "unit": "percent",
                         "window": {"kind": "rolling", "duration": duration},
                         "facts": facts,
+                    },
+                    "probe",
+                    self.name,
+                )
+            )
+        # Non-window account detail: spend credits, extra_usage overage plan,
+        # promo fields, dashboard flags — whatever the API reports.
+        details = {}
+        for block_key in ("spend", "extra_usage"):
+            block = payload.get(block_key)
+            if isinstance(block, dict):
+                details[block_key] = {k: v for k, v in block.items() if v is not None}
+        for key in ("member_dashboard_available", "pace", "indicator", "message_limit", "usage_scopes"):
+            if payload.get(key) is not None:
+                details[key] = payload.get(key)
+        if details:
+            observations.append(
+                base_observation(
+                    batch_options,
+                    {
+                        "type": "account_details",
+                        "unit": None,
+                        "window": None,
+                        "facts": details,
                     },
                     "probe",
                     self.name,
@@ -574,6 +653,7 @@ class MuseUsageProbe(Probe):
             facts = {
                 "used": percent,
                 "limit": 100.0,
+                "remaining": round(100.0 - float(percent), 3),
                 "reset_at": reset_at,
                 "limit_kind": limit_kind,
                 "subscription_tier": tier,
@@ -889,6 +969,7 @@ class CodexAppServerProbe(Probe):
                 facts = {
                     "used": float(used),
                     "limit": 100.0,
+                    "remaining": round(100.0 - float(used), 3),
                     "reset_at": iso_from_epoch_seconds(window.get("resetsAt")),
                     "limit_kind": limit_kind,
                     "window_duration_mins": int(minutes)
@@ -1481,34 +1562,41 @@ def _quota_window_obs(
     limit: float,
     reset_at,
     unit: str = "percent",
+    extra_facts: dict | None = None,
 ) -> dict:
+    facts = {
+        "used": round(float(used), 3),
+        "limit": round(float(limit), 3),
+        "remaining": round(float(limit) - float(used), 3),
+        "limit_kind": limit_kind,
+        "reset_at": reset_at,
+    }
+    if extra_facts:
+        facts.update(extra_facts)
     return base_observation(
         options,
         {
             "type": "quota_usage",
             "unit": unit,
             "window": {"kind": "rolling", "duration": duration},
-            "facts": {
-                "used": round(float(used), 3),
-                "limit": round(float(limit), 3),
-                "remaining": round(float(limit) - float(used), 3),
-                "limit_kind": limit_kind,
-                "reset_at": reset_at,
-            },
+            "facts": facts,
         },
         "probe",
         probe_name,
     )
 
 
-def _seat_state_obs(options: dict, probe_name: str, state: str, reason: str) -> dict:
+def _seat_state_obs(options: dict, probe_name: str, state: str, reason: str, extra_facts: dict | None = None) -> dict:
+    facts = {"state": state, "reset_at": None, "reason": redact_text(str(reason))[:300]}
+    if extra_facts:
+        facts.update(extra_facts)
     return base_observation(
         options,
         {
             "type": "seat_state",
             "unit": None,
             "window": None,
-            "facts": {"state": state, "reset_at": None, "reason": redact_text(str(reason))[:300]},
+            "facts": facts,
         },
         "probe",
         probe_name,
@@ -1760,29 +1848,40 @@ class QoderUsageProbe(ApiQuotaCliProbe):
 
     def _api_map(self, payload, options: dict):
         quota = (payload or {}).get("userQuota") or {}
-        total, used = quota.get("total"), quota.get("used")
+        total, used, remaining = quota.get("total"), quota.get("used"), quota.get("remaining")
         percent = quota.get("percentage")
-        if (
-            not isinstance(percent, (int, float))
-            and isinstance(used, (int, float))
-            and isinstance(total, (int, float))
-            and total
-        ):
-            percent = used / total * 100.0
-        if not isinstance(percent, (int, float)):
+        exhausted = bool(payload.get("isQuotaExceeded"))
+        extra = {"percentage": percent if isinstance(percent, (int, float)) else None}
+        if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0:
+            obs = [
+                _quota_window_obs(
+                    options,
+                    self.name,
+                    duration="P1M",
+                    limit_kind="plan_credits",
+                    used=float(used),
+                    limit=float(total),
+                    reset_at=None,
+                    unit="credits",
+                    extra_facts={**extra, "remaining_reported": remaining},
+                )
+            ]
+        elif isinstance(percent, (int, float)):
+            obs = [
+                _quota_window_obs(
+                    options,
+                    self.name,
+                    duration="P1M",
+                    limit_kind="plan_credits",
+                    used=float(percent),
+                    limit=100.0,
+                    reset_at=None,
+                    extra_facts=extra,
+                )
+            ]
+            exhausted = exhausted or percent >= 100.0
+        else:
             return None
-        exhausted = bool(payload.get("isQuotaExceeded")) or percent >= 100.0
-        obs = [
-            _quota_window_obs(
-                options,
-                self.name,
-                duration="P1M",
-                limit_kind="plan_credits",
-                used=float(percent),
-                limit=100.0,
-                reset_at=None,
-            )
-        ]
         state, reason = _derived_seat_state(exhausted, "Qoder")
         obs.append(_seat_state_obs(options, self.name, state, reason))
         return obs
@@ -1814,7 +1913,8 @@ class CommandCodeUsageProbe(ApiQuotaCliProbe):
             return None
 
     def _api_map(self, payload, options: dict):
-        windows = (payload or {}).get("windowLimits") or {}
+        payload = payload or {}
+        windows = payload.get("windowLimits") or {}
         obs = []
         exhausted = windows.get("exceeded") in {"fiveHour", "weekly"}
         for key, duration, limit_kind in [("fiveHour", "PT5H", "five_hour"), ("weekly", "P7D", "weekly")]:
@@ -1834,14 +1934,75 @@ class CommandCodeUsageProbe(ApiQuotaCliProbe):
                     limit=cap,
                     reset_at=_iso_from_epoch_ms(window.get("resetAt")),
                     unit="credits",
+                    extra_facts={"exceeded": bool(window.get("exceeded"))},
                 )
             )
             if window.get("exceeded") is True:
                 exhausted = True
+
+        # Absolute credit balance: monthly + purchased + free pools.
+        credits = payload.get("credits") or {}
+        pools = {
+            k: credits.get(k)
+            for k in ("monthlyCredits", "purchasedCredits", "freeCredits")
+            if isinstance(credits.get(k), (int, float))
+        }
+        if pools:
+            total = sum(pools.values())
+            obs.append(
+                _quota_window_obs(
+                    options,
+                    self.name,
+                    duration="P1M",
+                    limit_kind="credit_balance",
+                    used=0.0,
+                    limit=float(total),
+                    reset_at=None,
+                    unit="credits",
+                    extra_facts={
+                        **{k: round(v, 6) for k, v in pools.items()},
+                        "below_threshold": credits.get("belowThreshold"),
+                        "credit_threshold": credits.get("creditThreshold"),
+                    },
+                )
+            )
+            if total <= 0:
+                exhausted = True
+
+        # Sandbox minutes are a separate consumable.
+        sandbox = payload.get("sandboxMinutes") or {}
+        s_used, s_cap = sandbox.get("usedMinutes"), sandbox.get("limitMinutes")
+        if isinstance(s_used, (int, float)) and isinstance(s_cap, (int, float)) and s_cap > 0:
+            obs.append(
+                _quota_window_obs(
+                    options,
+                    self.name,
+                    duration="P1M",
+                    limit_kind="sandbox_minutes",
+                    used=s_used,
+                    limit=s_cap,
+                    reset_at=_iso_from_epoch_ms(sandbox.get("resetAt")),
+                    unit="minutes",
+                    extra_facts={"overage_usd": sandbox.get("overageUsd")},
+                )
+            )
+
         if not obs:
             return None
         state, reason = _derived_seat_state(exhausted, "Command Code")
-        obs.append(_seat_state_obs(options, self.name, state, reason))
+        obs.append(
+            _seat_state_obs(
+                options,
+                self.name,
+                state,
+                reason,
+                extra_facts={
+                    "window_limits_limited": windows.get("limited"),
+                    "window_limits_exceeded": windows.get("exceeded"),
+                    "sandbox_access": payload.get("sandboxAccess"),
+                },
+            )
+        )
         return obs
 
 
@@ -2093,6 +2254,10 @@ class GrokUsageProbe(ApiQuotaCliProbe):
         period = config.get("currentPeriod") or {}
         duration = "P7D" if "WEEKLY" in str(period.get("type", "")) else "P1M"
         exhausted = float(percent) >= 100.0
+
+        def _val(block):
+            return block.get("val") if isinstance(block, dict) else None
+
         obs = [
             _quota_window_obs(
                 options,
@@ -2102,6 +2267,25 @@ class GrokUsageProbe(ApiQuotaCliProbe):
                 used=float(percent),
                 limit=100.0,
                 reset_at=period.get("end"),
+                extra_facts={
+                    "period_start": period.get("start"),
+                    "period_type": period.get("type"),
+                    "prepaid_balance": _val(config.get("prepaidBalance")),
+                    "on_demand_cap": _val(config.get("onDemandCap")),
+                    "on_demand_used": _val(config.get("onDemandUsed")),
+                    "top_up_method": config.get("topUpMethod"),
+                    "billing_period_start": config.get("billingPeriodStart"),
+                    "billing_period_end": config.get("billingPeriodEnd"),
+                    "is_unified_billing_user": config.get("isUnifiedBillingUser"),
+                    "product_usage": {
+                        p["product"]: p["usagePercent"]
+                        for p in (config.get("productUsage") or [])
+                        if isinstance(p, dict)
+                        and isinstance(p.get("product"), str)
+                        and isinstance(p.get("usagePercent"), (int, float))
+                    }
+                    or None,
+                },
             )
         ]
         state, reason = _derived_seat_state(exhausted, "Grok")
@@ -2211,12 +2395,17 @@ class ClineUsageProbe(ApiQuotaCliProbe):
         plan = (payload or {}).get("plan") or {}
         obs = []
         exhausted = False
+        plan_obj = plan.get("plan") if isinstance(plan.get("plan"), dict) else {}
+        period_end = plan.get("currentPeriodEnd") if isinstance(plan, dict) else None
         amount = balance.get("balance") if isinstance(balance, dict) else None
         if amount is None and isinstance(balance, dict):
             amount = balance.get("creditBalanceMicrocents", balance.get("credit_balance"))
             if isinstance(amount, (int, float)) and amount > 10_000:
                 amount = amount / 1_000_000.0
         if isinstance(amount, (int, float)):
+            entitlements = plan_obj.get("entitlements") if isinstance(plan_obj.get("entitlements"), dict) else {}
+            cline_pass = entitlements.get("cline_pass") if isinstance(entitlements.get("cline_pass"), dict) else {}
+            caps = cline_pass.get("inferenceCapThreshold")
             obs.append(
                 _quota_window_obs(
                     options,
@@ -2225,12 +2414,24 @@ class ClineUsageProbe(ApiQuotaCliProbe):
                     limit_kind="credit_balance",
                     used=0.0,
                     limit=float(amount),
-                    reset_at=None,
+                    reset_at=period_end,
                     unit="usd",
+                    extra_facts={
+                        "plan_name": plan_obj.get("displayName") or plan_obj.get("name"),
+                        "plan_interval": plan_obj.get("interval"),
+                        "period_start": plan.get("currentPeriodStart"),
+                        "inference_caps_usd": {
+                            "PT5H": caps.get("last5HoursUsageCostUSDPerUser"),
+                            "P7D": caps.get("last7daysUsageCostUSDPerUser"),
+                            "P30D": caps.get("last30daysUsageCostUSDPerUser"),
+                        }
+                        if isinstance(caps, dict)
+                        else None,
+                        "refund_cap": cline_pass.get("refundCap"),
+                    },
                 )
             )
             exhausted = amount <= 0.0
-        period_end = plan.get("currentPeriodEnd") if isinstance(plan, dict) else None
         if not obs and not period_end:
             return None
         state, reason = _derived_seat_state(exhausted, "Cline")
@@ -2298,6 +2499,7 @@ class OpenCodeUsageProbe(ApiQuotaCliProbe):
                     used=float(percent),
                     limit=100.0,
                     reset_at=window.get("resetsAt"),
+                    extra_facts={"window_status": window.get("status")},
                 )
             )
             if window.get("status") == "rate-limited" or float(percent) >= 100.0:
@@ -2502,10 +2704,18 @@ class AntigravityUsageProbe(Probe):
                 facts = {
                     "used": used,
                     "limit": 100.0,
+                    "remaining": round(100.0 - used, 3),
                     "reset_at": reset_at,
                     "limit_kind": bucket.get("id") or bucket.get("name") or group_name,
                     "group": group_name,
                     "bucket": bucket.get("name") if isinstance(bucket.get("name"), str) else None,
+                    "bucket_description": bucket.get("description")
+                    if isinstance(bucket.get("description"), str)
+                    else None,
+                    "group_description": group.get("description")
+                    if isinstance(group.get("description"), str)
+                    else None,
+                    "remaining_fraction": float(remaining),
                 }
                 observations.append(
                     base_observation(
