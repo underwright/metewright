@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from metewright.store import (  # noqa: E402
+    IdempotencyConflictError,
+    PgStore,
+    SqliteStore,
+    open_store,
+)
+
+OBS = {
+    "schema_version": "metewright.observation.v1",
+    "observation_id": "obs-1",
+    "idempotency_key": "k1",
+    "identity": {"provider": "p", "account": "a", "seat": "s", "observer": {"node": None, "harness": None}},
+    "provenance": {"kind": "manual", "source": "test"},
+    "observed_at": "2026-01-01T00:00:00Z",
+    "stale_after": "2026-01-01T01:00:00Z",
+    "signal": {"type": "seat_state", "unit": None, "window": None, "facts": {"state": "available", "reset_at": None}},
+}
+
+
+def ok(name: str, cond: bool, detail: str = "") -> None:
+    status = "PASS" if cond else "FAIL"
+    msg = f"{status} {name}"
+    if detail:
+        msg += f" - {detail}"
+    print(msg)
+    if not cond:
+        raise SystemExit(1)
+
+
+def run(*args: str) -> subprocess.CompletedProcess[str]:
+    py = ROOT / ".venv" / "bin" / "python"
+    exe = str(py) if py.exists() else sys.executable
+    return subprocess.run([exe, "-m", "metewright", *args], cwd=ROOT, text=True, capture_output=True)
+
+
+def exercise_store(store, label: str) -> None:
+    r1 = store.ingest(dict(OBS))
+    ok(f"{label}: first ingest accepted", r1["duplicate"] is False)
+    r2 = store.ingest(dict(OBS))
+    ok(f"{label}: duplicate idempotent", r2["duplicate"] is True and r2["sequence"] == r1["sequence"])
+    conflict = dict(OBS)
+    conflict["observation_id"] = "obs-2"
+    conflict["signal"] = {
+        "type": "seat_state",
+        "unit": None,
+        "window": None,
+        "facts": {"state": "exhausted", "reset_at": None},
+    }
+    try:
+        store.ingest(conflict)
+        ok(f"{label}: idempotency conflict rejected", False, "expected IdempotencyConflictError")
+    except IdempotencyConflictError:
+        ok(f"{label}: idempotency conflict rejected", True)
+    ok(f"{label}: journal has one row", store.observation_count() == 1 and len(store.journal()) == 1)
+
+
+def main() -> None:
+    db = ROOT / "build" / "validate-store-backends.db"
+    db.parent.mkdir(exist_ok=True)
+    if db.exists():
+        db.unlink()
+
+    # Positive: sqlite backend selected by config and works.
+    config = {"store": {"backend": "sqlite", "db_path": str(db), "table_prefix": "metewright_"}}
+    store = open_store(config)
+    try:
+        exercise_store(store, "sqlite")
+    finally:
+        store.close()
+
+    # Positive: prefixed tables coexist with another prefix in same sqlite DB.
+    other = SqliteStore(db, table_prefix="otherapp_")
+    try:
+        ok("coexist: other prefix starts empty", other.observation_count() == 0)
+        exercise_store(other, "otherapp sqlite prefix")
+    finally:
+        other.close()
+    conn = sqlite3.connect(db)
+    try:
+        names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    finally:
+        conn.close()
+    for name in (
+        "metewright_observations",
+        "metewright_allocations",
+        "metewright_allocation_consumption_reports",
+        "otherapp_observations",
+        "otherapp_allocations",
+        "otherapp_allocation_consumption_reports",
+    ):
+        ok(f"coexist: table present {name}", name in names)
+    ok("coexist: no unprefixed collision tables created", "observations" not in names)
+
+    # Negative: bad prefix / backend rejected.
+    for bad, label in [
+        ({"store": {"backend": "sqlite", "table_prefix": "1bad"}}, "prefix"),
+        ({"store": {"backend": "nope"}}, "backend"),
+        ({"store": {"backend": "postgres"}}, "missing dsn"),
+    ]:
+        try:
+            open_store(bad)
+            ok(f"negative: invalid {label} rejected", False)
+        except (ValueError, ImportError) as exc:
+            ok(f"negative: invalid {label} rejected", True, str(exc))
+
+    # CLI wiring smoke (sqlite config).
+    cfg_path = ROOT / "build" / "validate-store-config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "metewright.config.v1",
+                "store": {"backend": "sqlite", "db_path": str(db), "table_prefix": "metewright_"},
+                "seats": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    r = run("status", "--db", str(db), "--config", str(cfg_path))
+    ok("cli status works with store config", r.returncode == 0, r.stderr.strip())
+
+    dsn = os.environ.get("METEWRIGHT_TEST_POSTGRES_DSN")
+    if dsn:
+        prefix = os.environ.get("METEWRIGHT_TEST_TABLE_PREFIX", "metewright_test_")
+        pg = PgStore(dsn, table_prefix=prefix)
+        try:
+            # clean only our test-prefixed tables
+            for t in ("allocation_consumption_reports", "allocations", "observations"):
+                pg._exec(f"DELETE FROM {pg._t(t)}")
+            pg.connection.commit()
+            exercise_store(pg, f"postgres ({prefix})")
+        finally:
+            pg.close()
+        print("INFO postgres contract exercised (METEWRIGHT_TEST_POSTGRES_DSN set).")
+    else:
+        print("INFO postgres DSN not set; skipped live PgStore contract (set METEWRIGHT_TEST_POSTGRES_DSN to run).")
+
+    print("All store backend validation checks passed.")
+
+
+if __name__ == "__main__":
+    main()

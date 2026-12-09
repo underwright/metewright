@@ -229,7 +229,7 @@ def main():
             ingest.returncode == 0 and json.loads(ingest.stdout)["status"] == "ingested",
             ingest.stderr,
         )
-        raw_payload = sqlite3.connect(redaction_db).execute("SELECT payload FROM observations").fetchone()[0]
+        raw_payload = sqlite3.connect(redaction_db).execute("SELECT payload FROM metewright_observations").fetchone()[0]
         failures += not scan_clean(
             "negative: token, cookie, API key, JWT, password, URL credential, and key canaries are not persisted",
             raw_payload,
@@ -350,7 +350,7 @@ def main():
             str(read_plain_pick),
         )
         if server_db.is_file():
-            rows = sqlite3.connect(server_db).execute("SELECT payload FROM observations").fetchall()
+            rows = sqlite3.connect(server_db).execute("SELECT payload FROM metewright_observations").fetchall()
             server_payload = "".join(row[0] for row in rows)
             failures += not scan_clean(
                 "negative: HTTP-ingested observation persists no secret canaries", server_payload, canaries

@@ -111,7 +111,9 @@ def test_derive_state_unknown_never_masks_fresh_known():
     # Same-instant unknown + known is not a conflict — unknown is not
     # a contradictory claim about capacity, it's no claim at all.
     same_instant_unknown = obs(
-        "seat_state", {"state": "unknown"}, observed_at="2026-12-05T00:00:00Z",
+        "seat_state",
+        {"state": "unknown"},
+        observed_at="2026-12-05T00:00:00Z",
         stale_after="2026-12-05T01:00:00Z",
     )
     result = derive_state([quota, same_instant_unknown], now)
@@ -179,8 +181,11 @@ def test_availability_projection():
     assert proj["at"] == "2026-12-05T05:00:00Z"
 
     # Stale observations are not evidence for availability.
-    stale = obs("quota_usage", {"used": 100, "limit": 100, "reset_at": "2026-12-05T05:00:00Z"},
-                stale_after="2026-12-05T00:10:00Z")
+    stale = obs(
+        "quota_usage",
+        {"used": 100, "limit": 100, "reset_at": "2026-12-05T05:00:00Z"},
+        stale_after="2026-12-05T00:10:00Z",
+    )
     proj = availability_projection([stale, obs("seat_state", {"state": "available"})], now)
     assert proj["basis"] == "currently_available"
 

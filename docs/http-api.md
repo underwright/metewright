@@ -10,6 +10,10 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `metewright.observation.v1` document.
 - `GET /v1/status` — compact fleet rows used by the standalone dashboard, including derived
   state/reset, snapshot provenance, latest capacity-observation provenance, and freshness.
+- `POST /v1/agents/status` — Underwright-facing readiness for an explicit required list of
+  `harness@node` agents mapped to `(provider, account, seat)`. Returns `metewright.agents-status.v1`
+  with per-agent status, `launchable`, reasons, freshness/provenance, reset, and every quota window.
+  Missing/stale/conflicting/exhausted evidence is explicit and non-launchable.
 - `GET /v1/forecast?horizon=24h` — facts and `deterministic-burn-rate/v1` inference separated for every
   configured/observed seat, including reset/projected-exhaustion timeline events and burn-rate-per-hour inference.
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured

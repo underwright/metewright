@@ -24,8 +24,7 @@ class LeaseUnavailableError(ValueError):
 class Store(ABC):
     """Storage contract for Metewright.
 
-    Callers depend on this interface, not on SQLite details. Implementations may be
-    in-memory, SQLite, or another backend as long as they preserve the contract.
+    Callers depend on this interface, not on SQLite/Postgres details.
     """
 
     @abstractmethod
@@ -91,25 +90,149 @@ class Store(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def alert_marker(self, provider: str, account: str | None, seat: str) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def upsert_alert_marker(
+        self, provider: str, account: str | None, seat: str, to_state: str, alerted_at: str
+    ) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def add_pending_alert(self, alert_key: str, payload: dict, sinks: list[str]) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def pending_alerts(self) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def update_pending_alert(self, alert_key: str, sinks: list[str], attempts: int, last_attempt_at: str) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def delete_pending_alert(self, alert_key: str) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def db_bytes(self) -> int:
+        raise NotImplementedError
+
+    @abstractmethod
+    def rollup_count(self) -> int:
+        raise NotImplementedError
+
+    @abstractmethod
+    def prune(
+        self,
+        *,
+        health_days: int,
+        observation_days: int,
+        rollup_days: int,
+        dry_run: bool = False,
+        export_path: str | None = None,
+    ) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def ship_cursor(self, sink: str) -> int:
+        raise NotImplementedError
+
+    @abstractmethod
+    def advance_ship_cursor(self, sink: str, sequence: int) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def unshipped_observations(self, after_sequence: int, limit: int) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def count_canary_observations(self, provider: str, account: str | None, seat: str, hours: int = 24) -> int:
+        raise NotImplementedError
+
+    @abstractmethod
     def close(self) -> None:
         raise NotImplementedError
 
 
-class ObservationStore(Store):
-    def __init__(self, path: str | Path):
+def _normalize_table_prefix(prefix: str) -> str:
+    if prefix == "":
+        return ""
+    if not prefix.replace("_", "").isalnum() or not prefix[0].isalpha():
+        raise ValueError("table_prefix must be alphanumeric/underscore and start with a letter")
+    return prefix
+
+
+def _lease_row(row) -> dict:
+    return {
+        "allocation_id": row["allocation_id"],
+        "identity": {"provider": row["provider"], "account": row["account"], "seat": row["seat"]},
+        "harness": row["harness"],
+        "estimated_cost": (
+            {"unit": row["estimated_unit"], "amount": row["estimated_amount"]}
+            if row["estimated_unit"] is not None and row["estimated_amount"] is not None
+            else None
+        ),
+        "issued_at": row["issued_at"],
+        "expires_at": row["expires_at"],
+        "released_at": row["released_at"],
+    }
+
+
+def _format_time(value) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _lease_status(lease: dict, now) -> str:
+    if lease["released_at"]:
+        return "released"
+    return "active" if lease["expires_at"] > _format_time(now) else "expired"
+
+
+class SqliteStore(Store):
+    """SQLite implementation of the Store ABC (local/default)."""
+
+    def __init__(self, path: str | Path, *, table_prefix: str = "metewright_"):
         raw_path = str(path)
         self.path = raw_path if raw_path == ":memory:" else Path(path).expanduser()
+        requested = _normalize_table_prefix(table_prefix)
         if self.path != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(self.path)
         self.connection.row_factory = sqlite3.Row
+        # Backward compat: existing unprefixed DBs keep working when default prefix is requested.
+        self.table_prefix = self._resolve_prefix(requested)
+        self._p = self.table_prefix
         self.initialize()
 
+    def _resolve_prefix(self, requested: str) -> str:
+        if requested == "":
+            return ""
+        if self.path == ":memory:":
+            return requested
+        rows = self.connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?, ?)",
+            ("observations", f"{requested}observations"),
+        ).fetchall()
+        names = {row["name"] for row in rows}
+        if "observations" in names and f"{requested}observations" not in names:
+            return ""
+        return requested
+
+    def _t(self, name: str) -> str:
+        return f"{self._p}{name}"
+
     def initialize(self):
+        p = self._p
         self.connection.executescript(
-            """
+            f"""
             PRAGMA journal_mode = WAL;
-            CREATE TABLE IF NOT EXISTS observations (
+            CREATE TABLE IF NOT EXISTS {p}observations (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 observation_id TEXT NOT NULL,
                 idempotency_key TEXT NOT NULL UNIQUE,
@@ -121,21 +244,21 @@ class ObservationStore(Store):
                 ingested_at TEXT NOT NULL,
                 payload TEXT NOT NULL CHECK (json_valid(payload))
             );
-            CREATE INDEX IF NOT EXISTS observations_identity_idx
-            ON observations(provider, account, seat, observed_at);
-            CREATE INDEX IF NOT EXISTS observations_observed_at_idx
-            ON observations(observed_at);
-            CREATE TRIGGER IF NOT EXISTS observations_no_update
-            BEFORE UPDATE ON observations
+            CREATE INDEX IF NOT EXISTS {p}observations_identity_idx
+            ON {p}observations(provider, account, seat, observed_at);
+            CREATE INDEX IF NOT EXISTS {p}observations_observed_at_idx
+            ON {p}observations(observed_at);
+            CREATE TRIGGER IF NOT EXISTS {p}observations_no_update
+            BEFORE UPDATE ON {p}observations
             BEGIN
                 SELECT RAISE(ABORT, 'observation journal is append-only');
             END;
-            CREATE TRIGGER IF NOT EXISTS observations_no_delete
-            BEFORE DELETE ON observations
+            CREATE TRIGGER IF NOT EXISTS {p}observations_no_delete
+            BEFORE DELETE ON {p}observations
             BEGIN
                 SELECT RAISE(ABORT, 'observation journal is append-only');
             END;
-            CREATE TABLE IF NOT EXISTS allocations (
+            CREATE TABLE IF NOT EXISTS {p}allocations (
                 allocation_id TEXT PRIMARY KEY,
                 provider TEXT NOT NULL,
                 account TEXT,
@@ -147,19 +270,19 @@ class ObservationStore(Store):
                 expires_at TEXT NOT NULL,
                 released_at TEXT
             );
-            CREATE INDEX IF NOT EXISTS allocations_seat_idx
-            ON allocations(provider, account, seat, expires_at);
-            CREATE TABLE IF NOT EXISTS allocation_consumption_reports (
+            CREATE INDEX IF NOT EXISTS {p}allocations_seat_idx
+            ON {p}allocations(provider, account, seat, expires_at);
+            CREATE TABLE IF NOT EXISTS {p}allocation_consumption_reports (
                 report_id TEXT PRIMARY KEY,
-                allocation_id TEXT NOT NULL REFERENCES allocations(allocation_id),
+                allocation_id TEXT NOT NULL REFERENCES {p}allocations(allocation_id),
                 reported_at TEXT NOT NULL,
                 unit TEXT NOT NULL,
                 amount REAL NOT NULL CHECK(amount >= 0),
                 payload TEXT NOT NULL CHECK (json_valid(payload))
             );
-            CREATE INDEX IF NOT EXISTS allocation_consumption_allocation_idx
-            ON allocation_consumption_reports(allocation_id, reported_at);
-            CREATE TABLE IF NOT EXISTS alert_markers (
+            CREATE INDEX IF NOT EXISTS {p}allocation_consumption_allocation_idx
+            ON {p}allocation_consumption_reports(allocation_id, reported_at);
+            CREATE TABLE IF NOT EXISTS {p}alert_markers (
                 provider TEXT NOT NULL,
                 account_key TEXT NOT NULL DEFAULT '',
                 seat TEXT NOT NULL,
@@ -167,14 +290,14 @@ class ObservationStore(Store):
                 alerted_at TEXT NOT NULL,
                 PRIMARY KEY (provider, account_key, seat)
             );
-            CREATE TABLE IF NOT EXISTS alert_pending (
+            CREATE TABLE IF NOT EXISTS {p}alert_pending (
                 alert_key TEXT PRIMARY KEY,
                 payload TEXT NOT NULL CHECK (json_valid(payload)),
                 sinks TEXT NOT NULL CHECK (json_valid(sinks)),
                 attempts INTEGER NOT NULL DEFAULT 0,
                 last_attempt_at TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS observation_rollups (
+            CREATE TABLE IF NOT EXISTS {p}observation_rollups (
                 rollup_id TEXT PRIMARY KEY,
                 provider TEXT NOT NULL,
                 account TEXT,
@@ -190,9 +313,9 @@ class ObservationStore(Store):
                 observation_count INTEGER NOT NULL,
                 rolled_at TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS observation_rollups_identity_idx
-            ON observation_rollups(provider, account, seat, day);
-            CREATE TABLE IF NOT EXISTS ship_state (
+            CREATE INDEX IF NOT EXISTS {p}observation_rollups_identity_idx
+            ON {p}observation_rollups(provider, account, seat, day);
+            CREATE TABLE IF NOT EXISTS {p}ship_state (
                 sink TEXT PRIMARY KEY,
                 last_sequence INTEGER NOT NULL,
                 shipped_at TEXT NOT NULL
@@ -208,8 +331,8 @@ class ObservationStore(Store):
         identity = observation["identity"]
         payload = json.dumps(ingested, sort_keys=True, separators=(",", ":"))
         cursor = self.connection.execute(
-            """
-                INSERT OR IGNORE INTO observations (
+            f"""
+                INSERT OR IGNORE INTO {self._t("observations")} (
                     observation_id, idempotency_key, provider, account, seat,
                     observed_at, stale_after, ingested_at, payload
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -230,7 +353,7 @@ class ObservationStore(Store):
             self.connection.commit()
             return {"sequence": cursor.lastrowid, "ingested_at": ingested_at, "duplicate": False}
         row = self.connection.execute(
-            "SELECT sequence, ingested_at, payload FROM observations WHERE idempotency_key = ?",
+            f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} WHERE idempotency_key = ?",
             (observation["idempotency_key"],),
         ).fetchone()
         stored = json.loads(row["payload"])
@@ -243,13 +366,15 @@ class ObservationStore(Store):
         return {"sequence": row["sequence"], "ingested_at": row["ingested_at"], "duplicate": True}
 
     def identity_keys(self) -> set[tuple[str, str | None, str]]:
-        rows = self.connection.execute("SELECT DISTINCT provider, account, seat FROM observations").fetchall()
+        rows = self.connection.execute(
+            f"SELECT DISTINCT provider, account, seat FROM {self._t('observations')}"
+        ).fetchall()
         return {(row["provider"], row["account"], row["seat"]) for row in rows}
 
     def observations_for_identity(self, provider: str, account: str | None, seat: str) -> list[dict]:
         rows = self.connection.execute(
-            """
-            SELECT payload FROM observations
+            f"""
+            SELECT payload FROM {self._t("observations")}
             WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
             ORDER BY observed_at, sequence
             """,
@@ -259,8 +384,8 @@ class ObservationStore(Store):
 
     def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
         rows = self.connection.execute(
-            """
-            SELECT payload FROM observations
+            f"""
+            SELECT payload FROM {self._t("observations")}
             WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
             ORDER BY observed_at DESC, sequence DESC
             """,
@@ -274,7 +399,8 @@ class ObservationStore(Store):
 
     def alert_marker(self, provider: str, account: str | None, seat: str) -> dict | None:
         row = self.connection.execute(
-            "SELECT to_state, alerted_at FROM alert_markers WHERE provider = ? AND account_key = ? AND seat = ?",
+            f"SELECT to_state, alerted_at FROM {self._t('alert_markers')} "
+            "WHERE provider = ? AND account_key = ? AND seat = ?",
             (provider, account or "", seat),
         ).fetchone()
         return dict(row) if row else None
@@ -283,8 +409,8 @@ class ObservationStore(Store):
         self, provider: str, account: str | None, seat: str, to_state: str, alerted_at: str
     ) -> None:
         self.connection.execute(
-            """
-            INSERT INTO alert_markers (provider, account_key, seat, to_state, alerted_at)
+            f"""
+            INSERT INTO {self._t("alert_markers")} (provider, account_key, seat, to_state, alerted_at)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (provider, account_key, seat)
             DO UPDATE SET to_state = excluded.to_state, alerted_at = excluded.alerted_at
@@ -295,8 +421,8 @@ class ObservationStore(Store):
 
     def add_pending_alert(self, alert_key: str, payload: dict, sinks: list[str]) -> None:
         self.connection.execute(
-            """
-            INSERT INTO alert_pending (alert_key, payload, sinks, attempts, last_attempt_at)
+            f"""
+            INSERT INTO {self._t("alert_pending")} (alert_key, payload, sinks, attempts, last_attempt_at)
             VALUES (?, ?, ?, 0, ?)
             ON CONFLICT (alert_key) DO UPDATE SET sinks = excluded.sinks
             """,
@@ -306,19 +432,19 @@ class ObservationStore(Store):
 
     def pending_alerts(self) -> list[dict]:
         rows = self.connection.execute(
-            "SELECT alert_key, payload, sinks, attempts, last_attempt_at FROM alert_pending"
+            f"SELECT alert_key, payload, sinks, attempts, last_attempt_at FROM {self._t('alert_pending')}"
         ).fetchall()
         return [dict(row) for row in rows]
 
     def update_pending_alert(self, alert_key: str, sinks: list[str], attempts: int, last_attempt_at: str) -> None:
         self.connection.execute(
-            "UPDATE alert_pending SET sinks = ?, attempts = ?, last_attempt_at = ? WHERE alert_key = ?",
+            f"UPDATE {self._t('alert_pending')} SET sinks = ?, attempts = ?, last_attempt_at = ? WHERE alert_key = ?",
             (json.dumps(sinks), attempts, last_attempt_at, alert_key),
         )
         self.connection.commit()
 
     def delete_pending_alert(self, alert_key: str) -> None:
-        self.connection.execute("DELETE FROM alert_pending WHERE alert_key = ?", (alert_key,))
+        self.connection.execute(f"DELETE FROM {self._t('alert_pending')} WHERE alert_key = ?", (alert_key,))
         self.connection.commit()
 
     def db_bytes(self) -> int:
@@ -330,7 +456,7 @@ class ObservationStore(Store):
             return 0
 
     def rollup_count(self) -> int:
-        return self.connection.execute("SELECT COUNT(*) AS n FROM observation_rollups").fetchone()["n"]
+        return self.connection.execute(f"SELECT COUNT(*) AS n FROM {self._t('observation_rollups')}").fetchone()["n"]
 
     def prune(
         self,
@@ -347,20 +473,20 @@ class ObservationStore(Store):
         rollup_cutoff = (now - timedelta(days=rollup_days)).isoformat()
 
         health_old = self.connection.execute(
-            """
-            SELECT COUNT(*) AS n FROM observations
+            f"""
+            SELECT COUNT(*) AS n FROM {self._t("observations")}
             WHERE json_extract(payload, '$.signal.type') = 'collector_health' AND observed_at < ?
             """,
             (health_cutoff,),
         ).fetchone()["n"]
         old_rows = self.connection.execute(
-            "SELECT payload FROM observations WHERE observed_at < ?", (obs_cutoff,)
+            f"SELECT payload FROM {self._t('observations')} WHERE observed_at < ?", (obs_cutoff,)
         ).fetchall()
         expired = [json.loads(row["payload"]) for row in old_rows]
 
         rollup_sources = self.connection.execute(
-            """
-            SELECT payload FROM observations WHERE observed_at < ?
+            f"""
+            SELECT payload FROM {self._t("observations")} WHERE observed_at < ?
             AND json_extract(payload, '$.signal.type') = 'quota_usage'
             """,
             (rollup_cutoff,),
@@ -422,15 +548,15 @@ class ObservationStore(Store):
             summary["exported"] = len(expired)
 
         rolled_at = utc_now()
-        self.connection.execute("DROP TRIGGER IF EXISTS observations_no_delete")
+        self.connection.execute(f"DROP TRIGGER IF EXISTS {self._t('observations_no_delete')}")
         try:
             for (provider, account, seat, unit, wkind, day), group in groups.items():
                 rollup_id = hashlib.sha256(
                     json.dumps([provider, account, seat, unit, wkind, day]).encode()
                 ).hexdigest()[:24]
                 self.connection.execute(
-                    """
-                    INSERT INTO observation_rollups (
+                    f"""
+                    INSERT INTO {self._t("observation_rollups")} (
                         rollup_id, provider, account, seat, unit, window_kind, day,
                         min_used, max_used, last_used, last_observed_at, limit_value,
                         observation_count, rolled_at
@@ -460,21 +586,23 @@ class ObservationStore(Store):
                 )
                 summary["rollups_written"] += 1
             cursor = self.connection.execute(
-                """
-                DELETE FROM observations
+                f"""
+                DELETE FROM {self._t("observations")}
                 WHERE json_extract(payload, '$.signal.type') = 'collector_health' AND observed_at < ?
                 """,
                 (health_cutoff,),
             )
             summary["health_deleted"] = cursor.rowcount
-            cursor = self.connection.execute("DELETE FROM observations WHERE observed_at < ?", (obs_cutoff,))
+            cursor = self.connection.execute(
+                f"DELETE FROM {self._t('observations')} WHERE observed_at < ?", (obs_cutoff,)
+            )
             summary["observations_deleted"] = max(cursor.rowcount, 0)
             self.connection.commit()
         finally:
             self.connection.execute(
-                """
-                CREATE TRIGGER IF NOT EXISTS observations_no_delete
-                BEFORE DELETE ON observations
+                f"""
+                CREATE TRIGGER IF NOT EXISTS {self._t("observations_no_delete")}
+                BEFORE DELETE ON {self._t("observations")}
                 BEGIN
                     SELECT RAISE(ABORT, 'observation journal is append-only');
                 END
@@ -487,13 +615,15 @@ class ObservationStore(Store):
         return summary
 
     def ship_cursor(self, sink: str) -> int:
-        row = self.connection.execute("SELECT last_sequence FROM ship_state WHERE sink = ?", (sink,)).fetchone()
+        row = self.connection.execute(
+            f"SELECT last_sequence FROM {self._t('ship_state')} WHERE sink = ?", (sink,)
+        ).fetchone()
         return row["last_sequence"] if row else 0
 
     def advance_ship_cursor(self, sink: str, sequence: int) -> None:
         self.connection.execute(
-            """
-            INSERT INTO ship_state (sink, last_sequence, shipped_at) VALUES (?, ?, ?)
+            f"""
+            INSERT INTO {self._t("ship_state")} (sink, last_sequence, shipped_at) VALUES (?, ?, ?)
             ON CONFLICT (sink) DO UPDATE SET last_sequence = excluded.last_sequence,
                 shipped_at = excluded.shipped_at
             """,
@@ -503,7 +633,7 @@ class ObservationStore(Store):
 
     def unshipped_observations(self, after_sequence: int, limit: int) -> list[dict]:
         rows = self.connection.execute(
-            "SELECT sequence, payload FROM observations WHERE sequence > ? ORDER BY sequence LIMIT ?",
+            f"SELECT sequence, payload FROM {self._t('observations')} WHERE sequence > ? ORDER BY sequence LIMIT ?",
             (after_sequence, limit),
         ).fetchall()
         return [{"sequence": row["sequence"], "payload": json.loads(row["payload"])} for row in rows]
@@ -511,8 +641,8 @@ class ObservationStore(Store):
     def count_canary_observations(self, provider: str, account: str | None, seat: str, hours: int = 24) -> int:
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
         row = self.connection.execute(
-            """
-            SELECT COUNT(*) AS n FROM observations
+            f"""
+            SELECT COUNT(*) AS n FROM {self._t("observations")}
             WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
               AND observed_at >= ? AND payload LIKE '%"kind":"functional"%'
             """,
@@ -522,7 +652,7 @@ class ObservationStore(Store):
 
     def journal(self) -> list[dict]:
         rows = self.connection.execute(
-            "SELECT sequence, ingested_at, payload FROM observations ORDER BY sequence"
+            f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} ORDER BY sequence"
         ).fetchall()
         return [
             {"sequence": row["sequence"], "ingested_at": row["ingested_at"], "observation": json.loads(row["payload"])}
@@ -530,13 +660,13 @@ class ObservationStore(Store):
         ]
 
     def observation_count(self) -> int:
-        return self.connection.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+        return self.connection.execute(f"SELECT COUNT(*) FROM {self._t('observations')}").fetchone()[0]
 
     def seat_observations(self) -> dict[tuple[str, str | None, str], dict]:
         rows = self.connection.execute(
-            """
+            f"""
             SELECT provider, account, seat, COUNT(*) AS count, MAX(observed_at) AS latest_observed_at
-            FROM observations
+            FROM {self._t("observations")}
             GROUP BY provider, account, seat
             """
         ).fetchall()
@@ -548,42 +678,17 @@ class ObservationStore(Store):
             for row in rows
         }
 
-    @staticmethod
-    def _format_time(value) -> str:
-        return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-    def _lease_row(self, row) -> dict:
-        return {
-            "allocation_id": row["allocation_id"],
-            "identity": {"provider": row["provider"], "account": row["account"], "seat": row["seat"]},
-            "harness": row["harness"],
-            "estimated_cost": (
-                {"unit": row["estimated_unit"], "amount": row["estimated_amount"]}
-                if row["estimated_unit"] is not None and row["estimated_amount"] is not None
-                else None
-            ),
-            "issued_at": row["issued_at"],
-            "expires_at": row["expires_at"],
-            "released_at": row["released_at"],
-        }
-
-    @staticmethod
-    def lease_status(lease: dict, now) -> str:
-        if lease["released_at"]:
-            return "released"
-        return "active" if lease["expires_at"] > ObservationStore._format_time(now) else "expired"
-
     def active_leases(self, now) -> list[dict]:
-        now_iso = self._format_time(now)
+        now_iso = _format_time(now)
         rows = self.connection.execute(
-            """
-            SELECT * FROM allocations
+            f"""
+            SELECT * FROM {self._t("allocations")}
             WHERE released_at IS NULL AND expires_at > ?
             ORDER BY issued_at, allocation_id
             """,
             (now_iso,),
         ).fetchall()
-        return [self._lease_row(row) for row in rows]
+        return [_lease_row(row) for row in rows]
 
     def active_lease_reservations(self, provider: str, account: str | None, seat: str, now) -> list[dict]:
         return [
@@ -605,25 +710,23 @@ class ObservationStore(Store):
         now,
         remaining_capacity: float | None,
     ) -> dict:
-        from datetime import timedelta
-
         allocation_id = "alloc-" + uuid.uuid4().hex[:24]
-        issued_at = self._format_time(now)
-        expires_at = self._format_time(now + timedelta(seconds=ttl_seconds))
+        issued_at = _format_time(now)
+        expires_at = _format_time(now + timedelta(seconds=ttl_seconds))
         estimated_unit = estimated_cost.get("unit") if estimated_cost else None
         estimated_amount = estimated_cost.get("amount") if estimated_cost else None
         try:
             self.connection.execute("BEGIN IMMEDIATE")
             rows = self.connection.execute(
-                """
-                SELECT * FROM allocations
+                f"""
+                SELECT * FROM {self._t("allocations")}
                 WHERE provider = ? AND seat = ?
                   AND ((account IS NULL AND ? IS NULL) OR account = ?)
                   AND released_at IS NULL AND expires_at > ?
                 """,
                 (provider, seat, account, account, issued_at),
             ).fetchall()
-            active = [self._lease_row(row) for row in rows]
+            active = [_lease_row(row) for row in rows]
             unquantified = [
                 lease
                 for lease in active
@@ -640,8 +743,8 @@ class ObservationStore(Store):
                 if reserved + estimated_amount > remaining_capacity:
                     raise LeaseUnavailableError("active leases already reserve the remaining capacity")
             self.connection.execute(
-                """
-                INSERT INTO allocations (
+                f"""
+                INSERT INTO {self._t("allocations")} (
                     allocation_id, provider, account, seat, harness,
                     estimated_unit, estimated_amount, issued_at, expires_at, released_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
@@ -674,14 +777,16 @@ class ObservationStore(Store):
         }
 
     def get_allocation(self, allocation_id: str, now) -> dict | None:
-        row = self.connection.execute("SELECT * FROM allocations WHERE allocation_id = ?", (allocation_id,)).fetchone()
+        row = self.connection.execute(
+            f"SELECT * FROM {self._t('allocations')} WHERE allocation_id = ?", (allocation_id,)
+        ).fetchone()
         if row is None:
             return None
-        lease = self._lease_row(row)
-        lease["status"] = self.lease_status(lease, now)
+        lease = _lease_row(row)
+        lease["status"] = _lease_status(lease, now)
         report_rows = self.connection.execute(
-            """
-            SELECT * FROM allocation_consumption_reports
+            f"""
+            SELECT * FROM {self._t("allocation_consumption_reports")}
             WHERE allocation_id = ? ORDER BY reported_at, report_id
             """,
             (allocation_id,),
@@ -709,9 +814,9 @@ class ObservationStore(Store):
             return {"status": "released", "duplicate": True, "lease": lease}
         if lease["status"] == "expired":
             return {"status": "expired", "duplicate": False, "lease": lease}
-        released_at = self._format_time(now)
+        released_at = _format_time(now)
         self.connection.execute(
-            "UPDATE allocations SET released_at = ? WHERE allocation_id = ?",
+            f"UPDATE {self._t('allocations')} SET released_at = ? WHERE allocation_id = ?",
             (released_at, allocation_id),
         )
         self.connection.commit()
@@ -720,7 +825,9 @@ class ObservationStore(Store):
 
     def record_consumption(self, allocation_id: str, report: dict) -> dict | None:
         if (
-            self.connection.execute("SELECT 1 FROM allocations WHERE allocation_id = ?", (allocation_id,)).fetchone()
+            self.connection.execute(
+                f"SELECT 1 FROM {self._t('allocations')} WHERE allocation_id = ?", (allocation_id,)
+            ).fetchone()
             is None
         ):
             return None
@@ -730,9 +837,10 @@ class ObservationStore(Store):
         stored["allocation_id"] = allocation_id
         payload = json.dumps(stored, sort_keys=True, separators=(",", ":"))
         self.connection.execute(
-            """
-            INSERT INTO allocation_consumption_reports (report_id, allocation_id, reported_at, unit, amount, payload)
-            VALUES (?, ?, ?, ?, ?, ?)
+            f"""
+            INSERT INTO {self._t("allocation_consumption_reports")} (
+                report_id, allocation_id, reported_at, unit, amount, payload
+            ) VALUES (?, ?, ?, ?, ?, ?)
             """,
             (report_id, allocation_id, report["reported_at"], report["unit"], report["amount"], payload),
         )
@@ -743,6 +851,672 @@ class ObservationStore(Store):
         self.connection.close()
 
 
-# Naming parity with Underwright (IStore/SqliteStore). SqliteStore is the concrete
-# SQLite implementation of the Store ABC.
-SqliteStore = ObservationStore
+class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
+    """PostgreSQL implementation of the Store ABC. Requires psycopg (v3).
+
+    Uses a configurable table_prefix (default metewright_) so Metewright can
+    coexist in a shared database (e.g. alongside Underwright) without collisions
+    on tables, indexes, triggers, or views.
+    """
+
+    def __init__(self, dsn: str, *, table_prefix: str = "metewright_"):
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError as exc:
+            raise ImportError("PgStore requires psycopg (pip install psycopg[binary])") from exc
+        self._psycopg = psycopg
+        self._dict_row = dict_row
+        self.table_prefix = _normalize_table_prefix(table_prefix)
+        self._p = self.table_prefix
+        self.dsn = dsn
+        self.connection = psycopg.connect(dsn, autocommit=False, row_factory=dict_row)
+        self.initialize()
+
+    def _t(self, name: str) -> str:
+        return f"{self._p}{name}"
+
+    def _exec(self, sql, params=()):
+        return self.connection.execute(sql, params)
+
+    def initialize(self):
+        p = self._p
+        statements = [
+            f"""CREATE TABLE IF NOT EXISTS {p}observations (
+                sequence BIGSERIAL PRIMARY KEY,
+                observation_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                provider TEXT NOT NULL,
+                account TEXT,
+                seat TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                stale_after TEXT NOT NULL,
+                ingested_at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            )""",
+            (
+                f"CREATE INDEX IF NOT EXISTS {p}observations_identity_idx "
+                f"ON {p}observations(provider, account, seat, observed_at)"
+            ),
+            f"CREATE INDEX IF NOT EXISTS {p}observations_observed_at_idx ON {p}observations(observed_at)",
+            f"""CREATE OR REPLACE FUNCTION {p}observations_append_only() RETURNS trigger AS $$
+            BEGIN RAISE EXCEPTION 'observation journal is append-only'; END;
+            $$ LANGUAGE plpgsql""",
+            f"DROP TRIGGER IF EXISTS {p}observations_no_update ON {p}observations",
+            (
+                f"CREATE TRIGGER {p}observations_no_update BEFORE UPDATE ON {p}observations "
+                f"FOR EACH ROW EXECUTE FUNCTION {p}observations_append_only()"
+            ),
+            f"DROP TRIGGER IF EXISTS {p}observations_no_delete ON {p}observations",
+            (
+                f"CREATE TRIGGER {p}observations_no_delete BEFORE DELETE ON {p}observations "
+                f"FOR EACH ROW EXECUTE FUNCTION {p}observations_append_only()"
+            ),
+            f"""CREATE TABLE IF NOT EXISTS {p}allocations (
+                allocation_id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                account TEXT,
+                seat TEXT NOT NULL,
+                harness TEXT,
+                estimated_unit TEXT,
+                estimated_amount DOUBLE PRECISION,
+                issued_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                released_at TEXT
+            )""",
+            (
+                f"CREATE INDEX IF NOT EXISTS {p}allocations_seat_idx "
+                f"ON {p}allocations(provider, account, seat, expires_at)"
+            ),
+            f"""CREATE TABLE IF NOT EXISTS {p}allocation_consumption_reports (
+                report_id TEXT PRIMARY KEY,
+                allocation_id TEXT NOT NULL REFERENCES {p}allocations(allocation_id),
+                reported_at TEXT NOT NULL,
+                unit TEXT NOT NULL,
+                amount DOUBLE PRECISION NOT NULL CHECK(amount >= 0),
+                payload TEXT NOT NULL
+            )""",
+            (
+                f"CREATE INDEX IF NOT EXISTS {p}allocation_consumption_allocation_idx "
+                f"ON {p}allocation_consumption_reports(allocation_id, reported_at)"
+            ),
+            f"""CREATE TABLE IF NOT EXISTS {p}alert_markers (
+                provider TEXT NOT NULL,
+                account_key TEXT NOT NULL DEFAULT '',
+                seat TEXT NOT NULL,
+                to_state TEXT NOT NULL,
+                alerted_at TEXT NOT NULL,
+                PRIMARY KEY (provider, account_key, seat)
+            )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}alert_pending (
+                alert_key TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                sinks TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_attempt_at TEXT NOT NULL
+            )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}observation_rollups (
+                rollup_id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                account TEXT,
+                seat TEXT NOT NULL,
+                unit TEXT,
+                window_kind TEXT,
+                day TEXT NOT NULL,
+                min_used DOUBLE PRECISION,
+                max_used DOUBLE PRECISION,
+                last_used DOUBLE PRECISION,
+                last_observed_at TEXT,
+                limit_value DOUBLE PRECISION,
+                observation_count INTEGER NOT NULL,
+                rolled_at TEXT NOT NULL
+            )""",
+            (
+                f"CREATE INDEX IF NOT EXISTS {p}observation_rollups_identity_idx "
+                f"ON {p}observation_rollups(provider, account, seat, day)"
+            ),
+            f"""CREATE TABLE IF NOT EXISTS {p}ship_state (
+                sink TEXT PRIMARY KEY,
+                last_sequence BIGINT NOT NULL,
+                shipped_at TEXT NOT NULL
+            )""",
+        ]
+        for stmt in statements:
+            self._exec(stmt)
+        self.connection.commit()
+
+    def ingest(self, observation: dict) -> dict:
+        ingested = sanitize_observation(observation)
+        ingested_at = utc_now()
+        ingested["ingested_at"] = ingested_at
+        identity = observation["identity"]
+        payload = json.dumps(ingested, sort_keys=True, separators=(",", ":"))
+        row = self._exec(
+            f"""
+                INSERT INTO {self._t("observations")} (
+                    observation_id, idempotency_key, provider, account, seat,
+                    observed_at, stale_after, ingested_at, payload
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING sequence
+                """,
+            (
+                observation["observation_id"],
+                observation["idempotency_key"],
+                identity["provider"],
+                identity["account"],
+                identity["seat"],
+                observation["observed_at"],
+                observation["stale_after"],
+                ingested_at,
+                payload,
+            ),
+        ).fetchone()
+        if row is not None:
+            self.connection.commit()
+            seq = row["sequence"] if isinstance(row, dict) else row[0]
+            return {"sequence": seq, "ingested_at": ingested_at, "duplicate": False}
+        existing = self._exec(
+            f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} WHERE idempotency_key = %s",
+            (observation["idempotency_key"],),
+        ).fetchone()
+        stored = json.loads(existing["payload"])
+        stored_comparison = dict(stored)
+        new_comparison = dict(ingested)
+        stored_comparison.pop("ingested_at", None)
+        new_comparison.pop("ingested_at", None)
+        if stored_comparison != new_comparison:
+            self.connection.rollback()
+            raise IdempotencyConflictError("idempotency key was already used with a different observation")
+        self.connection.rollback()
+        return {"sequence": existing["sequence"], "ingested_at": existing["ingested_at"], "duplicate": True}
+
+    def identity_keys(self) -> set[tuple[str, str | None, str]]:
+        rows = self._exec(f"SELECT DISTINCT provider, account, seat FROM {self._t('observations')}").fetchall()
+        return {(row["provider"], row["account"], row["seat"]) for row in rows}
+
+    def observations_for_identity(self, provider: str, account: str | None, seat: str) -> list[dict]:
+        rows = self._exec(
+            f"""
+            SELECT payload FROM {self._t("observations")}
+            WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
+            ORDER BY observed_at, sequence
+            """,
+            (provider, seat, account, account),
+        ).fetchall()
+        return [json.loads(row["payload"]) for row in rows]
+
+    def journal(self) -> list[dict]:
+        rows = self._exec(
+            f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} ORDER BY sequence"
+        ).fetchall()
+        return [
+            {"sequence": row["sequence"], "ingested_at": row["ingested_at"], "observation": json.loads(row["payload"])}
+            for row in rows
+        ]
+
+    def observation_count(self) -> int:
+        row = self._exec(f"SELECT COUNT(*) AS n FROM {self._t('observations')}").fetchone()
+        return row["n"]
+
+    def seat_observations(self) -> dict[tuple[str, str | None, str], dict]:
+        rows = self._exec(
+            f"""
+            SELECT provider, account, seat, COUNT(*) AS count, MAX(observed_at) AS latest_observed_at
+            FROM {self._t("observations")}
+            GROUP BY provider, account, seat
+            """
+        ).fetchall()
+        return {
+            (row["provider"], row["account"], row["seat"]): {
+                "observation_count": row["count"],
+                "latest_observed_at": row["latest_observed_at"],
+            }
+            for row in rows
+        }
+
+    def active_leases(self, now) -> list[dict]:
+        now_iso = _format_time(now)
+        rows = self._exec(
+            f"""
+            SELECT * FROM {self._t("allocations")}
+            WHERE released_at IS NULL AND expires_at > %s ORDER BY issued_at, allocation_id
+            """,
+            (now_iso,),
+        ).fetchall()
+        return [_lease_row(row) for row in rows]
+
+    def active_lease_reservations(self, provider: str, account: str | None, seat: str, now) -> list[dict]:
+        return [
+            lease
+            for lease in self.active_leases(now)
+            if lease["identity"]["provider"] == provider
+            and lease["identity"]["account"] == account
+            and lease["identity"]["seat"] == seat
+        ]
+
+    def issue_lease(
+        self,
+        provider: str,
+        account: str | None,
+        seat: str,
+        harness: str | None,
+        estimated_cost: dict | None,
+        ttl_seconds: int,
+        now,
+        remaining_capacity: float | None,
+    ) -> dict:
+        allocation_id = "alloc-" + uuid.uuid4().hex[:24]
+        issued_at = _format_time(now)
+        expires_at = _format_time(now + timedelta(seconds=ttl_seconds))
+        estimated_unit = estimated_cost.get("unit") if estimated_cost else None
+        estimated_amount = estimated_cost.get("amount") if estimated_cost else None
+        try:
+            rows = self._exec(
+                f"""SELECT * FROM {self._t("allocations")}
+                WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
+                  AND released_at IS NULL AND expires_at > %s FOR UPDATE""",
+                (provider, seat, account, account, issued_at),
+            ).fetchall()
+            active = [_lease_row(row) for row in rows]
+            unquantified = [
+                lease
+                for lease in active
+                if lease["estimated_cost"] is None
+                or estimated_cost is None
+                or lease["estimated_cost"]["unit"] != estimated_unit
+            ]
+            if unquantified:
+                raise LeaseUnavailableError("seat already has an active unquantified or unit-incompatible lease")
+            if estimated_cost is not None:
+                reserved = sum(lease["estimated_cost"]["amount"] for lease in active)
+                if remaining_capacity is None:
+                    raise LeaseUnavailableError("remaining capacity is unknown; cannot issue a quantified lease safely")
+                if reserved + estimated_amount > remaining_capacity:
+                    raise LeaseUnavailableError("active leases already reserve the remaining capacity")
+            self._exec(
+                f"""INSERT INTO {self._t("allocations")} (
+                    allocation_id, provider, account, seat, harness,
+                    estimated_unit, estimated_amount, issued_at, expires_at, released_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NULL)""",
+                (
+                    allocation_id,
+                    provider,
+                    account,
+                    seat,
+                    harness,
+                    estimated_unit,
+                    estimated_amount,
+                    issued_at,
+                    expires_at,
+                ),
+            )
+            self.connection.commit()
+        except Exception:
+            self.connection.rollback()
+            raise
+        return {
+            "allocation_id": allocation_id,
+            "identity": {"provider": provider, "account": account, "seat": seat},
+            "harness": harness,
+            "estimated_cost": estimated_cost,
+            "status": "active",
+            "issued_at": issued_at,
+            "expires_at": expires_at,
+            "advisory": True,
+        }
+
+    def get_allocation(self, allocation_id: str, now) -> dict | None:
+        row = self._exec(
+            f"SELECT * FROM {self._t('allocations')} WHERE allocation_id = %s", (allocation_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        lease = _lease_row(row)
+        lease["status"] = _lease_status(lease, now)
+        report_rows = self._exec(
+            f"SELECT * FROM {self._t('allocation_consumption_reports')} WHERE allocation_id = %s ORDER BY reported_at, report_id",  # noqa: E501
+            (allocation_id,),
+        ).fetchall()
+        reports = [json.loads(r["payload"]) for r in report_rows]
+        totals = {}
+        for report in reports:
+            key = report["unit"]
+            totals[key] = totals.get(key, 0) + report["amount"]
+        return {
+            "schema_version": "metewright.allocation.v1",
+            "lease": lease,
+            "consumption": {
+                "reports": reports,
+                "totals": [{"unit": unit, "amount": amount} for unit, amount in sorted(totals.items())],
+            },
+        }
+
+    def release_lease(self, allocation_id: str, now) -> dict | None:
+        current = self.get_allocation(allocation_id, now)
+        if current is None:
+            return None
+        lease = current["lease"]
+        if lease["status"] == "released":
+            return {"status": "released", "duplicate": True, "lease": lease}
+        if lease["status"] == "expired":
+            return {"status": "expired", "duplicate": False, "lease": lease}
+        released_at = _format_time(now)
+        self._exec(
+            f"UPDATE {self._t('allocations')} SET released_at = %s WHERE allocation_id = %s",
+            (released_at, allocation_id),
+        )
+        self.connection.commit()
+        updated = self.get_allocation(allocation_id, now)["lease"]
+        return {"status": "released", "duplicate": False, "lease": updated}
+
+    def record_consumption(self, allocation_id: str, report: dict) -> dict | None:
+        if (
+            self._exec(f"SELECT 1 FROM {self._t('allocations')} WHERE allocation_id = %s", (allocation_id,)).fetchone()
+            is None
+        ):
+            return None
+        report_id = "report-" + uuid.uuid4().hex[:24]
+        stored = dict(report)
+        stored["report_id"] = report_id
+        stored["allocation_id"] = allocation_id
+        payload = json.dumps(stored, sort_keys=True, separators=(",", ":"))
+        self._exec(
+            f"INSERT INTO {self._t('allocation_consumption_reports')} (report_id, allocation_id, reported_at, unit, amount, payload) VALUES (%s, %s, %s, %s, %s, %s)",  # noqa: E501
+            (report_id, allocation_id, report["reported_at"], report["unit"], report["amount"], payload),
+        )
+        self.connection.commit()
+        return {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
+
+    def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
+        rows = self._exec(
+            f"""
+            SELECT payload FROM {self._t("observations")}
+            WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
+            ORDER BY observed_at DESC, sequence DESC
+            """,
+            (provider, seat, account, account),
+        ).fetchall()
+        for row in rows:
+            payload = json.loads(row["payload"])
+            if payload["signal"].get("type") == "seat_state":
+                return payload
+        return None
+
+    def alert_marker(self, provider: str, account: str | None, seat: str) -> dict | None:
+        row = self._exec(
+            f"SELECT to_state, alerted_at FROM {self._t('alert_markers')} "
+            "WHERE provider = %s AND account_key = %s AND seat = %s",
+            (provider, account or "", seat),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_alert_marker(
+        self, provider: str, account: str | None, seat: str, to_state: str, alerted_at: str
+    ) -> None:
+        self._exec(
+            f"""
+            INSERT INTO {self._t("alert_markers")} (provider, account_key, seat, to_state, alerted_at)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (provider, account_key, seat)
+            DO UPDATE SET to_state = excluded.to_state, alerted_at = excluded.alerted_at
+            """,
+            (provider, account or "", seat, to_state, alerted_at),
+        )
+        self.connection.commit()
+
+    def add_pending_alert(self, alert_key: str, payload: dict, sinks: list[str]) -> None:
+        self._exec(
+            f"""
+            INSERT INTO {self._t("alert_pending")} (alert_key, payload, sinks, attempts, last_attempt_at)
+            VALUES (%s, %s, %s, 0, %s)
+            ON CONFLICT (alert_key) DO UPDATE SET sinks = excluded.sinks
+            """,
+            (alert_key, json.dumps(payload, sort_keys=True), json.dumps(sinks), utc_now()),
+        )
+        self.connection.commit()
+
+    def pending_alerts(self) -> list[dict]:
+        rows = self._exec(
+            f"SELECT alert_key, payload, sinks, attempts, last_attempt_at FROM {self._t('alert_pending')}"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_pending_alert(self, alert_key: str, sinks: list[str], attempts: int, last_attempt_at: str) -> None:
+        self._exec(
+            f"UPDATE {self._t('alert_pending')} SET sinks = %s, attempts = %s, last_attempt_at = %s "
+            "WHERE alert_key = %s",
+            (json.dumps(sinks), attempts, last_attempt_at, alert_key),
+        )
+        self.connection.commit()
+
+    def delete_pending_alert(self, alert_key: str) -> None:
+        self._exec(f"DELETE FROM {self._t('alert_pending')} WHERE alert_key = %s", (alert_key,))
+        self.connection.commit()
+
+    def db_bytes(self) -> int:
+        row = self._exec(
+            """
+            SELECT COALESCE(SUM(pg_total_relation_size(
+                quote_ident(schemaname) || '.' || quote_ident(tablename))), 0) AS n
+            FROM pg_tables WHERE tablename LIKE %s
+            """,
+            (f"{self._p}%",),
+        ).fetchone()
+        return int(row["n"])
+
+    def rollup_count(self) -> int:
+        return self._exec(f"SELECT COUNT(*) AS n FROM {self._t('observation_rollups')}").fetchone()["n"]
+
+    def prune(
+        self,
+        *,
+        health_days: int,
+        observation_days: int,
+        rollup_days: int,
+        dry_run: bool = False,
+        export_path: str | None = None,
+    ) -> dict:
+        now = datetime.now(timezone.utc)
+        health_cutoff = (now - timedelta(days=health_days)).isoformat()
+        obs_cutoff = (now - timedelta(days=observation_days)).isoformat()
+        rollup_cutoff = (now - timedelta(days=rollup_days)).isoformat()
+
+        health_old = self._exec(
+            f"""
+            SELECT COUNT(*) AS n FROM {self._t("observations")}
+            WHERE payload::jsonb #>> '{{signal,type}}' = 'collector_health' AND observed_at < %s
+            """,
+            (health_cutoff,),
+        ).fetchone()["n"]
+        old_rows = self._exec(
+            f"SELECT payload FROM {self._t('observations')} WHERE observed_at < %s", (obs_cutoff,)
+        ).fetchall()
+        expired = [json.loads(row["payload"]) for row in old_rows]
+
+        rollup_sources = self._exec(
+            f"""
+            SELECT payload FROM {self._t("observations")} WHERE observed_at < %s
+            AND payload::jsonb #>> '{{signal,type}}' = 'quota_usage'
+            """,
+            (rollup_cutoff,),
+        ).fetchall()
+        groups = {}
+        for row in rollup_sources:
+            payload = json.loads(row["payload"])
+            facts = payload["signal"].get("facts") or {}
+            used = facts.get("used")
+            if not isinstance(used, (int, float)):
+                continue
+            identity = payload["identity"]
+            window = payload["signal"].get("window") or {}
+            day = payload["observed_at"][:10]
+            key = (
+                identity["provider"],
+                identity.get("account") or "",
+                identity["seat"],
+                str(payload["signal"].get("unit")),
+                str(window.get("kind")),
+                day,
+            )
+            group = groups.setdefault(
+                key,
+                {
+                    "count": 0,
+                    "min_used": None,
+                    "max_used": None,
+                    "last_used": None,
+                    "last_observed_at": "",
+                    "limit_value": facts.get("limit"),
+                },
+            )
+            group["count"] += 1
+            group["min_used"] = used if group["min_used"] is None else min(group["min_used"], used)
+            group["max_used"] = used if group["max_used"] is None else max(group["max_used"], used)
+            if payload["observed_at"] >= group["last_observed_at"]:
+                group["last_observed_at"] = payload["observed_at"]
+                group["last_used"] = used
+                group["limit_value"] = facts.get("limit")
+
+        summary = {
+            "dry_run": dry_run,
+            "health_rows_eligible": health_old,
+            "observations_eligible": len(expired),
+            "rollup_groups": len(groups),
+            "health_deleted": 0,
+            "observations_deleted": 0,
+            "rollups_written": 0,
+            "exported": 0,
+        }
+        if dry_run:
+            return summary
+
+        if export_path and expired:
+            with Path(export_path).expanduser().open("a", encoding="utf-8") as handle:
+                for observation in expired:
+                    handle.write(json.dumps(observation, sort_keys=True) + "\n")
+            summary["exported"] = len(expired)
+
+        rolled_at = utc_now()
+        self._exec(f"DROP TRIGGER IF EXISTS {self._t('observations_no_delete')} ON {self._t('observations')}")
+        try:
+            for (provider, account, seat, unit, wkind, day), group in groups.items():
+                rollup_id = hashlib.sha256(
+                    json.dumps([provider, account, seat, unit, wkind, day]).encode()
+                ).hexdigest()[:24]
+                self._exec(
+                    f"""
+                    INSERT INTO {self._t("observation_rollups")} (
+                        rollup_id, provider, account, seat, unit, window_kind, day,
+                        min_used, max_used, last_used, last_observed_at, limit_value,
+                        observation_count, rolled_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (rollup_id) DO UPDATE SET
+                        min_used = excluded.min_used, max_used = excluded.max_used,
+                        last_used = excluded.last_used, last_observed_at = excluded.last_observed_at,
+                        limit_value = excluded.limit_value,
+                        observation_count = excluded.observation_count, rolled_at = excluded.rolled_at
+                    """,
+                    (
+                        rollup_id,
+                        provider,
+                        account or None,
+                        seat,
+                        unit,
+                        wkind,
+                        day,
+                        group["min_used"],
+                        group["max_used"],
+                        group["last_used"],
+                        group["last_observed_at"],
+                        group["limit_value"],
+                        group["count"],
+                        rolled_at,
+                    ),
+                )
+                summary["rollups_written"] += 1
+            cursor = self._exec(
+                f"""
+                DELETE FROM {self._t("observations")}
+                WHERE payload::jsonb #>> '{{signal,type}}' = 'collector_health' AND observed_at < %s
+                """,
+                (health_cutoff,),
+            )
+            summary["health_deleted"] = max(cursor.rowcount, 0)
+            cursor = self._exec(f"DELETE FROM {self._t('observations')} WHERE observed_at < %s", (obs_cutoff,))
+            summary["observations_deleted"] = max(cursor.rowcount, 0)
+            self.connection.commit()
+        finally:
+            self._exec(
+                f"CREATE TRIGGER {self._t('observations_no_delete')} BEFORE DELETE ON {self._t('observations')} "
+                f"FOR EACH ROW EXECUTE FUNCTION {self._t('observations_append_only')}()"
+            )
+            self.connection.commit()
+        if summary["health_deleted"] + summary["observations_deleted"] > 100:
+            self.connection.commit()
+            self._exec(f"ANALYZE {self._t('observations')}")
+            self.connection.commit()
+        return summary
+
+    def ship_cursor(self, sink: str) -> int:
+        row = self._exec(f"SELECT last_sequence FROM {self._t('ship_state')} WHERE sink = %s", (sink,)).fetchone()
+        return row["last_sequence"] if row else 0
+
+    def advance_ship_cursor(self, sink: str, sequence: int) -> None:
+        self._exec(
+            f"""
+            INSERT INTO {self._t("ship_state")} (sink, last_sequence, shipped_at) VALUES (%s, %s, %s)
+            ON CONFLICT (sink) DO UPDATE SET last_sequence = excluded.last_sequence,
+                shipped_at = excluded.shipped_at
+            """,
+            (sink, sequence, utc_now()),
+        )
+        self.connection.commit()
+
+    def unshipped_observations(self, after_sequence: int, limit: int) -> list[dict]:
+        rows = self._exec(
+            f"SELECT sequence, payload FROM {self._t('observations')} WHERE sequence > %s ORDER BY sequence LIMIT %s",
+            (after_sequence, limit),
+        ).fetchall()
+        return [{"sequence": row["sequence"], "payload": json.loads(row["payload"])} for row in rows]
+
+    def count_canary_observations(self, provider: str, account: str | None, seat: str, hours: int = 24) -> int:
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        row = self._exec(
+            f"""
+            SELECT COUNT(*) AS n FROM {self._t("observations")}
+            WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
+              AND observed_at >= %s AND payload LIKE '%"kind":"functional"%'
+            """,
+            (provider, seat, account, account, since),
+        ).fetchone()
+        return row["n"]
+
+    def close(self):
+        self.connection.close()
+
+
+def open_store(config: dict | None = None, *, db_path: str | Path | None = None) -> Store:
+    """Open a Store from config or explicit db_path.
+
+    Config shape (optional):
+      {"store": {"backend": "sqlite"|"postgres", "db_path": "...", "dsn": "...", "table_prefix": "metewright_"}}
+    Defaults to SQLite at db_path (or DEFAULT_DB) with prefix 'metewright_'.
+    """
+    config = config or {}
+    store_cfg = config.get("store") or {}
+    backend = store_cfg.get("backend") or ("postgres" if store_cfg.get("dsn") else "sqlite")
+    prefix = store_cfg.get("table_prefix", "metewright_")
+    if backend == "postgres":
+        dsn = store_cfg.get("dsn")
+        if not dsn:
+            raise ValueError("store.backend=postgres requires store.dsn")
+        return PgStore(dsn, table_prefix=prefix)
+    if backend != "sqlite":
+        raise ValueError(f"unsupported store backend: {backend}")
+    path = db_path if db_path is not None else store_cfg.get("db_path", "~/.metewright/metewright.db")
+    return SqliteStore(path, table_prefix=prefix)
+
+
+# Naming parity with Underwright (IStore/SqliteStore).
+ObservationStore = SqliteStore

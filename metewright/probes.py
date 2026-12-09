@@ -129,6 +129,7 @@ def _float_option(options: dict, key: str, default: float) -> float:
 
 def base_observation(options: dict, signal: dict, provenance_kind: str, source: str) -> dict:
     observed_at = options.get("observed_at") or utc_now()
+    capture_nonce = options.get("capture_nonce") or uuid.uuid4().hex
     key_material = json.dumps(
         {
             "source": source,
@@ -136,6 +137,7 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
             "account": options.get("account") or "unknown",
             "seat": options.get("seat") or "unknown",
             "observed_at": observed_at,
+            "capture_nonce": capture_nonce,
             "signal": signal,
         },
         sort_keys=True,
@@ -2719,20 +2721,7 @@ class AntigravityUsageProbe(Probe):
         binary = find_agy_binary(options)
         if not binary:
             return {"available": False, "detail": "agy CLI not found"}
-        try:
-            result = subprocess.run(
-                [binary, "usage", "--help"],
-                text=True,
-                capture_output=True,
-                timeout=min(_float_option(options, "timeout", 10), 3.0),
-                env=os.environ.copy(),
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return {"available": False, "detail": f"cannot inspect agy usage: {type(exc).__name__}"}
-        available = result.returncode == 0
-        detail = "agy usage available" if available else "agy usage unavailable"
-        return {"available": available, "detail": detail}
+        return {"available": True, "detail": f"binary={binary}"}
 
     def collect(self, options: dict) -> ProbeResult:
         started = time.monotonic()
