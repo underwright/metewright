@@ -1193,6 +1193,14 @@ def copilot_reset_at(payload: dict, snapshot: dict | None = None) -> str | None:
     return parsed.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _copilot_quota_bearing(snapshot: dict) -> bool:
+    entitlement = snapshot.get("entitlement")
+    if isinstance(entitlement, (int, float)) and not isinstance(entitlement, bool) and entitlement > 0:
+        return True
+    remaining = snapshot.get("quota_remaining", snapshot.get("remaining"))
+    return isinstance(remaining, (int, float)) and not isinstance(remaining, bool)
+
+
 def copilot_percent_used(snapshot: dict) -> float | None:
     percent_remaining = snapshot.get("percent_remaining")
     if isinstance(percent_remaining, (int, float)) and not isinstance(percent_remaining, bool):
@@ -1326,10 +1334,12 @@ class CopilotInternalUserProbe(Probe):
             snapshot = snapshots[name]
             if not isinstance(snapshot, dict):
                 continue
-            if snapshot.get("has_quota") is False:
-                continue
             if snapshot.get("unlimited") is True:
+                if snapshot.get("has_quota") is False:
+                    continue
                 unlimited_kinds.append(name)
+                continue
+            if snapshot.get("has_quota") is False and not _copilot_quota_bearing(snapshot):
                 continue
             used = copilot_percent_used(snapshot)
             if used is None:

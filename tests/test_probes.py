@@ -978,3 +978,108 @@ def test_seat_state_obs_carries_binding_reset():
     )
     assert state_obs["signal"]["facts"]["reset_at"] == "2026-12-14T16:46:38Z"
     assert state_obs["signal"]["facts"]["state"] == "exhausted"
+
+
+def test_probe_options_merges_unique_seat_probe_options():
+    from metewright.cli import probe_options
+
+    config = {
+        "seats": [
+            {
+                "provider": "copilot",
+                "account": "default",
+                "seat": "primary",
+                "probes": [{"name": "copilot-internal-user-probe"}],
+            },
+            {
+                "provider": "copilot",
+                "account": "personal",
+                "seat": "primary",
+                "probes": [
+                    {
+                        "name": "copilot-internal-user-probe",
+                        "options": {"auth_env": "COPILOT_PERSONAL_TOKEN"},
+                    }
+                ],
+            },
+        ]
+    }
+    args = _collect_args(probe="copilot-internal-user-probe", seat="primary", account="personal")
+    options = probe_options(args, config)
+    assert options["copilot_token_env"] == "COPILOT_PERSONAL_TOKEN"
+
+
+def test_probe_options_ambiguous_match_skips_probe_options_merge():
+    from metewright.cli import probe_options
+
+    config = {
+        "seats": [
+            {
+                "provider": "copilot",
+                "account": "default",
+                "seat": "primary",
+                "probes": [{"name": "copilot-internal-user-probe"}],
+            },
+            {
+                "provider": "copilot",
+                "account": "personal",
+                "seat": "primary",
+                "probes": [
+                    {
+                        "name": "copilot-internal-user-probe",
+                        "options": {"auth_env": "COPILOT_PERSONAL_TOKEN"},
+                    }
+                ],
+            },
+        ]
+    }
+    args = _collect_args(probe="copilot-internal-user-probe", seat="primary")
+    options = probe_options(args, config)
+    assert options.get("copilot_token_env") is None
+
+
+def test_probe_options_unset_flags_do_not_clobber_merged_config():
+    from metewright.cli import probe_options
+
+    config = {
+        "seats": [
+            {
+                "provider": "copilot",
+                "account": "personal",
+                "seat": "primary",
+                "probes": [
+                    {
+                        "name": "copilot-internal-user-probe",
+                        "options": {"auth_env": "COPILOT_PERSONAL_TOKEN"},
+                    }
+                ],
+            }
+        ]
+    }
+    args = _collect_args(
+        probe="copilot-internal-user-probe",
+        seat="primary",
+        account="personal",
+        copilot_token_env="OVERRIDE_TOKEN_ENV",
+    )
+    options = probe_options(args, config)
+    assert options["copilot_token_env"] == "OVERRIDE_TOKEN_ENV"
+
+
+def test_probe_options_probe_without_configured_options_leaves_defaults():
+    from metewright.cli import probe_options
+
+    config = {
+        "seats": [
+            {
+                "provider": "claude",
+                "account": "work",
+                "seat": "primary",
+                "probes": [{"name": "claude-code-usage-probe"}],
+            }
+        ]
+    }
+    args = _collect_args(probe="claude-code-usage-probe")
+    options = probe_options(args, config)
+    assert options["provider"] == "claude"
+    assert options.get("copilot_token_env") is None

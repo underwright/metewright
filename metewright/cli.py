@@ -443,8 +443,23 @@ def probe_options(args, config: dict | None = None) -> dict:
         "stale_seconds": args.stale_seconds,
         "timeout": args.timeout,
     }
+    probe_name = getattr(args, "probe", None)
+    if config and provider and probe_name:
+        matched = [
+            item
+            for item in config.get("seats", [])
+            if item.get("provider") == provider
+            and item.get("seat") == options["seat"]
+            and (account is None or item.get("account") == account)
+        ]
+        if len(matched) == 1:
+            for probe in matched[0].get("probes", []):
+                if probe.get("name") == probe_name:
+                    options.update(normalize_probe_config(probe))
     for dest in CLI_FLAG_DESTS:
-        options[dest] = getattr(args, dest, None)
+        value = getattr(args, dest, None)
+        if value is not None:
+            options[dest] = value
     return options
 
 
