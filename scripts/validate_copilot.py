@@ -170,11 +170,30 @@ def main():
         skipped_db = tmp_path / "skipped.db"
         skipped = collect(skipped_db, "--copilot-recorded-response", str(skipped_file))
         skipped_kinds = {item["signal"]["facts"]["limit_kind"] for item in signal_entries(skipped_db, "quota_usage")}
-        skipped_ok = skipped.returncode == 0 and skipped_kinds == {"chat", "completions"}
+        skipped_ok = skipped.returncode == 0 and skipped_kinds == {"chat", "completions", "premium_interactions"}
         failures += not report(
-            "positive: snapshots without a quota are skipped instead of reported as exhausted",
+            "positive: has_quota false does not suppress a quota-bearing snapshot (individual plans report this way)",
             skipped_ok,
             skipped.stderr,
+        )
+
+        not_quota_payload = json.loads(FINITE_FIXTURE.read_text(encoding="utf-8"))
+        not_quota_snap = not_quota_payload["quota_snapshots"]["premium_interactions"]
+        not_quota_snap["has_quota"] = False
+        for key in ("entitlement", "quota_remaining", "remaining", "percent_remaining"):
+            not_quota_snap.pop(key, None)
+        not_quota_file = tmp_path / "not-quota.json"
+        not_quota_file.write_text(json.dumps(not_quota_payload), encoding="utf-8")
+        not_quota_db = tmp_path / "not-quota.db"
+        not_quota = collect(not_quota_db, "--copilot-recorded-response", str(not_quota_file))
+        not_quota_kinds = {
+            item["signal"]["facts"]["limit_kind"] for item in signal_entries(not_quota_db, "quota_usage")
+        }
+        not_quota_ok = not_quota.returncode == 0 and not_quota_kinds == {"chat", "completions"}
+        failures += not report(
+            "negative: has_quota false with no quota-bearing fields is skipped",
+            not_quota_ok,
+            not_quota.stderr,
         )
 
         per_snapshot_payload = json.loads(FINITE_FIXTURE.read_text(encoding="utf-8"))
