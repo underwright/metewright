@@ -1438,6 +1438,321 @@ class CopilotInternalUserProbe(Probe):
         ]
 
 
+DEVIN_CLOUD_SERVICE = "exa.seat_management_pb.SeatManagementService"
+DEVIN_COMPAT_VERSION = "1.108.2"
+DEVIN_DEFAULT_API_SERVER = "https://server.codeium.com"
+DEVIN_DEFAULT_CREDENTIALS = Path("~/.local/share/devin/credentials.toml")
+
+
+class DevinConfigurationError(Exception):
+    pass
+
+
+class DevinAuthError(Exception):
+    pass
+
+
+class DevinRateLimitedError(Exception):
+    pass
+
+
+def _devin_credentials_from_toml(path: Path) -> tuple[str | None, str | None]:
+    """Read the Devin CLI's flat `key = "value"` credentials file without a
+    TOML dependency (requires-python >= 3.10 predates tomllib)."""
+    api_key = api_server = None
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            match = re.match(r'^\s*(\w+)\s*=\s*"([^"]*)"', line)
+            if not match:
+                continue
+            if match.group(1) == "windsurf_api_key":
+                api_key = match.group(2)
+            elif match.group(1) == "api_server_url":
+                api_server = match.group(2)
+    except OSError:
+        return None, None
+    return api_key, api_server
+
+
+def find_devin_credential(options: dict) -> tuple[str | None, str | None, str | None]:
+    """(api_key, api_server_url, source) — explicit options first, then
+    DEVIN_API_KEY, then the CLI's credentials.toml."""
+    if options.get("devin_api_key"):
+        return options["devin_api_key"], options.get("devin_api_server_url"), "option:devin_api_key"
+    explicit_env = options.get("devin_api_key_env")
+    if explicit_env:
+        token = os.environ.get(explicit_env)
+        return (token, options.get("devin_api_server_url"), f"env:{explicit_env}") if token else (None, None, None)
+    token = os.environ.get("DEVIN_API_KEY")
+    if token:
+        return token, options.get("devin_api_server_url"), "env:DEVIN_API_KEY"
+    path = Path(options.get("devin_credentials_path") or DEVIN_DEFAULT_CREDENTIALS).expanduser()
+    api_key, api_server = _devin_credentials_from_toml(path)
+    if api_key:
+        return api_key, api_server, f"file:{path}"
+    return None, None, None
+
+
+def devin_user_status_url(options: dict, api_server: str | None) -> str:
+    override = options.get("devin_api_server_url")
+    if override:
+        host = urllib.parse.urlsplit(override).hostname
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise DevinConfigurationError(
+                "Devin api_server_url override is restricted to loopback test servers"
+            )
+        base = override
+    else:
+        base = api_server or DEVIN_DEFAULT_API_SERVER
+    return f"{base.rstrip('/')}/{DEVIN_CLOUD_SERVICE}/GetUserStatus"
+
+
+class DevinUsageProbe(Probe):
+    """Devin seat quota via the internal Connect RPC SeatManagementService/
+    GetUserStatus (gh-125). Reads the local `devin auth login` session —
+    credentials.toml windsurf_api_key, DEVIN_API_KEY, or explicit options —
+    and maps planStatus quota percentages into quota_usage windows. The RPC is
+    a non-generative read; the session token is sent only inside Connect
+    metadata, never persisted. Daily/weekly percent windows follow the
+    provider's own contract (hideDailyQuota folds daily into weekly)."""
+
+    name = "devin-usage-probe"
+    version = "0.1.0"
+
+    def discover(self, options: dict) -> dict:
+        if options.get("devin_recorded_response"):
+            available = Path(options["devin_recorded_response"]).is_file()
+            return {"available": available, "detail": "recorded response fixture"}
+        api_key, _server, source = find_devin_credential(options)
+        if api_key:
+            return {"available": True, "detail": f"credential source: {source}"}
+        explicit_env = options.get("devin_api_key_env")
+        if explicit_env:
+            return {"available": False, "detail": f"{explicit_env} is not set"}
+        return {
+            "available": False,
+            "detail": "no Devin credential (run `devin auth login` or set DEVIN_API_KEY)",
+        }
+
+    def collect(self, options: dict) -> ProbeResult:
+        started = time.monotonic()
+        try:
+            if options.get("devin_recorded_response"):
+                payload = json.loads(Path(options["devin_recorded_response"]).read_text(encoding="utf-8"))
+                method = "recorded-response"
+            else:
+                payload = self._fetch_live(options)
+                method = "devin-user-status-rpc"
+            observations = self._map_payload(payload, options)
+            return ProbeResult(observations, "ok", None, method, elapsed_ms(started))
+        except DevinConfigurationError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "misconfigured", str(exc))],
+                "error",
+                "misconfigured",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except DevinAuthError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "auth_expired", str(exc))],
+                "error",
+                "auth_expired",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except DevinRateLimitedError as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "rate_limited", str(exc))],
+                "error",
+                "rate_limited",
+                str(exc),
+                elapsed_ms(started),
+            )
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            failure_class = "aborted_or_timeout" if is_timeout(exc) else "provider_error"
+            detail = redact_text(str(exc))
+            return ProbeResult(
+                [failure_observation(options, self.name, failure_class, detail)],
+                "error",
+                failure_class,
+                detail,
+                elapsed_ms(started),
+            )
+
+    def _fetch_live(self, options: dict) -> dict:
+        api_key, api_server, source = find_devin_credential(options)
+        if not api_key:
+            raise DevinConfigurationError(
+                "no Devin credential; run `devin auth login`, set DEVIN_API_KEY, "
+                "or pass --devin-credentials-path/--devin-api-key"
+            )
+        request = urllib.request.Request(
+            devin_user_status_url(options, api_server),
+            data=json.dumps(
+                {
+                    "metadata": {
+                        "apiKey": api_key,
+                        "ideName": "devin",
+                        "ideVersion": DEVIN_COMPAT_VERSION,
+                        "extensionName": "devin",
+                        "extensionVersion": DEVIN_COMPAT_VERSION,
+                        "locale": "en",
+                    }
+                }
+            ).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "User-Agent": f"metewright/{self.version}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=_float_option(options, "timeout", 10)) as response:
+                body = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            if exc.code in {401, 403}:
+                raise DevinAuthError(f"Devin rejected the session key (HTTP {exc.code}) from {source}") from exc
+            if exc.code == 429:
+                raise DevinRateLimitedError("Devin rate-limited the user-status request") from exc
+            raise ValueError(f"Devin user-status request failed with HTTP {exc.code}") from exc
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Devin user-status endpoint returned invalid JSON") from exc
+
+    @staticmethod
+    def _unix_to_iso(value) -> str | None:
+        if not isinstance(value, (int, float, str)) or isinstance(value, bool):
+            return None
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError):
+            return None
+        if seconds <= 0:
+            return None
+        return datetime.fromtimestamp(seconds, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    @staticmethod
+    def _number(value) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value)
+
+    def _map_payload(self, payload: dict, options: dict) -> list[dict]:
+        if not isinstance(payload, dict):
+            raise ValueError("Devin user-status response is not an object")
+        user_status = payload.get("userStatus")
+        if not isinstance(user_status, dict):
+            raise ValueError("Devin user-status response did not contain userStatus")
+        plan_status = user_status.get("planStatus")
+        plan_status = plan_status if isinstance(plan_status, dict) else {}
+        plan_info = plan_status.get("planInfo")
+        plan_info = plan_info if isinstance(plan_info, dict) else {}
+        plan_name = plan_info.get("planName") if isinstance(plan_info.get("planName"), str) else None
+        hide_daily = plan_info.get("hideDailyQuota") is True
+        plan_facts = {
+            "plan_name": plan_name,
+            "billing_strategy": plan_info.get("billingStrategy"),
+            "plan_start": plan_status.get("planStart"),
+            "plan_end": plan_status.get("planEnd"),
+        }
+
+        daily_remaining = self._number(plan_status.get("dailyQuotaRemainingPercent"))
+        weekly_remaining = self._number(plan_status.get("weeklyQuotaRemainingPercent"))
+        daily_reset = self._unix_to_iso(plan_status.get("dailyQuotaResetAtUnix")) if not hide_daily else None
+        weekly_reset = self._unix_to_iso(plan_status.get("weeklyQuotaResetAtUnix"))
+
+        observations = []
+        exhausted = False
+        if not hide_daily and daily_remaining is not None:
+            observations.append(
+                _quota_window_obs(
+                    options,
+                    self.name,
+                    duration="P1D",
+                    limit_kind="daily",
+                    used=100.0 - daily_remaining,
+                    limit=100.0,
+                    reset_at=daily_reset,
+                    window_kind="daily",
+                    extra_facts={**plan_facts, "remaining_percent": daily_remaining},
+                )
+            )
+            exhausted = exhausted or daily_remaining <= 0
+        # Devin hides the daily bucket on some plans; the reported remaining
+        # percent then represents the weekly window instead.
+        weekly_value = weekly_remaining if weekly_remaining is not None else (daily_remaining if hide_daily else None)
+        if weekly_value is not None:
+            observations.append(
+                _quota_window_obs(
+                    options,
+                    self.name,
+                    duration="P1W",
+                    limit_kind="weekly",
+                    used=100.0 - weekly_value,
+                    limit=100.0,
+                    reset_at=weekly_reset,
+                    window_kind="weekly",
+                    extra_facts={**plan_facts, "remaining_percent": weekly_value},
+                )
+            )
+            exhausted = exhausted or weekly_value <= 0
+
+        overage_micros = plan_status.get("overageBalanceMicros")
+        if isinstance(overage_micros, (int, float, str)) and not isinstance(overage_micros, bool):
+            try:
+                overage_usd = max(0.0, float(overage_micros)) / 1_000_000.0
+            except (TypeError, ValueError):
+                overage_usd = None
+            if overage_usd is not None:
+                observations.append(
+                    _quota_window_obs(
+                        options,
+                        self.name,
+                        duration="P1M",
+                        limit_kind="overage_balance",
+                        used=0.0,
+                        limit=overage_usd,
+                        reset_at=None,
+                        unit="usd",
+                        window_kind="billing_period",
+                        extra_facts={
+                            **plan_facts,
+                            "overage_balance_micros": overage_micros,
+                            "note": "add-on overage balance, clamped to >=0",
+                        },
+                    )
+                )
+
+        if observations:
+            spent = any(
+                (f := (o["signal"]["facts"])).get("remaining") is not None and f["remaining"] <= 0 and f.get("limit")
+                for o in observations
+            )
+            exhausted = exhausted or spent
+            state, reason = _derived_seat_state(exhausted, "Devin")
+            observations.append(
+                _seat_state_obs(
+                    options,
+                    self.name,
+                    state,
+                    reason,
+                    {**plan_facts, "reset_at": _binding_reset(observations)},
+                )
+            )
+            return observations
+        return [
+            _seat_state_obs(
+                options,
+                self.name,
+                "unknown",
+                "Devin user-status response contained no usable quota windows",
+                plan_facts,
+            )
+        ]
+
+
 class CliStatusProbe(Probe):
     version = "0.1.0"
     binary_names: tuple[str, ...] = ()
@@ -1674,6 +1989,7 @@ def _quota_window_obs(
     limit: float,
     reset_at,
     unit: str = "percent",
+    window_kind: str = "rolling",
     extra_facts: dict | None = None,
 ) -> dict:
     facts = {
@@ -1690,7 +2006,7 @@ def _quota_window_obs(
         {
             "type": "quota_usage",
             "unit": unit,
-            "window": {"kind": "rolling", "duration": duration},
+            "window": {"kind": window_kind, "duration": duration},
             "facts": facts,
         },
         "probe",
