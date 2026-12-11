@@ -27,6 +27,24 @@ The v1 surface is intentionally small and orchestrator-neutral:
 - `GET /v1/allocations/{allocation_id}` — query lease facts and consumption attribution by allocation ID.
 - `POST /v1/allocations/{allocation_id}/release` — idempotently release an active lease.
 - `POST /v1/allocations/{allocation_id}/consumption` — append actual incremental consumption, including zero.
+- `GET /v1/seats` — enumerate configured + observed seat identities with current state,
+  per-window `windows`, freshness, and `latest_observed_at` (schema `metewright.seats.v1`).
+- `GET /v1/seats/{provider}/{seat}/series` — one usage series per quota window
+  (`metewright.series.v1`). Query params: `account`, `window` (filter to one series),
+  `from`/`to` (ISO-8601 bounds on `observed_at`), `bucket` (downsample interval like
+  `15m`, `1h`, `PT6H`; last point per bucket wins). Raw journal points carry
+  `source: "journal"`; when `from` precedes the oldest raw reading for the identity,
+  daily `observation_rollups` rows fill the gap as `source: "rollup"` series so
+  long-range queries do not silently truncate. Unknown identities return 404;
+  malformed ranges return 400.
+- `GET /v1/snapshots` — point-in-time fleet reconstruction. `?at=<instant>` returns the
+  fleet state reconstructed from freshest-prior evidence at that instant
+  (`metewright.fleet-snapshot.v1`); `?from=&to=` returns the fleet evaluated at every
+  distinct observation instant in the range, downsampled to 240 evenly spaced instants
+  (`metewright.fleet-snapshots.v1`). `at` cannot be combined with `from`/`to`.
+- `GET /v1/history` — raw observation export with the same filters as
+  `metewright history`: `provider`, `account`, `seat`, `signal` (type; `type` is an
+  accepted alias), `from`, `to` (`metewright.history.v1`).
 
 ## Facts, inference, freshness, and unknowns
 
@@ -106,4 +124,5 @@ Validate the executable contract and fixture behavior with:
 
 ```bash
 python scripts/validate_api.py
+python scripts/validate_series_api.py   # series/snapshots/history/seats (gh-110)
 ```

@@ -15,6 +15,14 @@ from metewright.api import (
 from metewright.dashboard import render_dashboard
 from metewright.derive import format_time, parse_time, utc_now
 from metewright.security import configured_token, read_authorized, sanitize_observation, write_authorization
+from metewright.series import (
+    history_document,
+    parse_bucket_seconds,
+    parse_range_param,
+    seats_document,
+    series_document,
+    snapshots_document,
+)
 from metewright.service import status_document
 from metewright.store import IdempotencyConflictError
 from metewright.validation import validate_observation
@@ -78,7 +86,14 @@ def make_handler(store, config):
                 self._send_html(200, render_dashboard(store, config, utc_now(), include_data=not auth_enabled))
                 return
             allocation_lookup = parsed.path.startswith("/v1/allocations/") and len(parsed.path.split("/")) == 4
-            if parsed.path not in {"/v1/status", "/v1/availability", "/v1/forecast"} and not allocation_lookup:
+            path_parts = parsed.path.strip("/").split("/")
+            series_lookup = len(path_parts) == 5 and path_parts[:2] == ["v1", "seats"] and path_parts[4] == "series"
+            if (
+                parsed.path
+                not in {"/v1/status", "/v1/availability", "/v1/forecast", "/v1/seats", "/v1/snapshots", "/v1/history"}
+                and not allocation_lookup
+                and not series_lookup
+            ):
                 self._send_json(404, {"error": "not_found"})
                 return
             if not self._read_allowed():
@@ -87,6 +102,89 @@ def make_handler(store, config):
             now = utc_now()
             if parsed.path == "/v1/status":
                 self._send_json(200, status_document(store, config))
+                return
+            if parsed.path == "/v1/seats":
+                self._send_json(200, seats_document(store, config), "private, no-cache")
+                return
+            if series_lookup:
+                provider = unquote(path_parts[2])
+                seat = unquote(path_parts[3])
+                account = query.get("account", [None])[0]
+                key, identity_error = resolve_identity_key(store, config, provider, seat, account)
+                if identity_error:
+                    self._send_json(400, {"error": "ambiguous_seat_account", "detail": identity_error})
+                    return
+                resolved_provider, resolved_account, resolved_seat = key
+                if not store.observations_for_identity(resolved_provider, resolved_account, resolved_seat) and (
+                    resolved_provider,
+                    resolved_account,
+                    resolved_seat,
+                ) not in {(s["provider"], s.get("account"), s["seat"]) for s in config.get("seats", [])}:
+                    self._send_json(404, {"error": "seat_not_found"})
+                    return
+                try:
+                    from_dt = parse_range_param(query.get("from", [None])[0], "from")
+                    to_dt = parse_range_param(query.get("to", [None])[0], "to")
+                    bucket_seconds = parse_bucket_seconds(query.get("bucket", [None])[0])
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_time_range", "detail": str(exc)})
+                    return
+                if from_dt and to_dt and from_dt > to_dt:
+                    self._send_json(400, {"error": "invalid_time_range", "detail": "from must not be after to"})
+                    return
+                document = series_document(
+                    store,
+                    resolved_provider,
+                    resolved_account,
+                    resolved_seat,
+                    window_filter=query.get("window", [None])[0],
+                    from_dt=from_dt,
+                    to_dt=to_dt,
+                    bucket_seconds=bucket_seconds,
+                )
+                self._send_json(200, document, "private, no-cache")
+                return
+            if parsed.path == "/v1/snapshots":
+                try:
+                    at = parse_range_param(query.get("at", [None])[0], "at")
+                    from_dt = parse_range_param(query.get("from", [None])[0], "from")
+                    to_dt = parse_range_param(query.get("to", [None])[0], "to")
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_time_range", "detail": str(exc)})
+                    return
+                if at is not None and (from_dt is not None or to_dt is not None):
+                    self._send_json(
+                        400,
+                        {"error": "invalid_time_range", "detail": "at cannot be combined with from/to"},
+                    )
+                    return
+                if from_dt and to_dt and from_dt > to_dt:
+                    self._send_json(400, {"error": "invalid_time_range", "detail": "from must not be after to"})
+                    return
+                self._send_json(
+                    200, snapshots_document(store, config, at=at, from_dt=from_dt, to_dt=to_dt), "private, no-cache"
+                )
+                return
+            if parsed.path == "/v1/history":
+                try:
+                    from_dt = parse_range_param(query.get("from", [None])[0], "from")
+                    to_dt = parse_range_param(query.get("to", [None])[0], "to")
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_time_range", "detail": str(exc)})
+                    return
+                self._send_json(
+                    200,
+                    history_document(
+                        store,
+                        provider=query.get("provider", [None])[0],
+                        seat=query.get("seat", [None])[0],
+                        account=query.get("account", [None])[0],
+                        signal_type=query.get("signal", [None])[0] or query.get("type", [None])[0],
+                        from_dt=from_dt,
+                        to_dt=to_dt,
+                    ),
+                    "private, no-cache",
+                )
                 return
             if allocation_lookup:
                 allocation_id = unquote(parsed.path.rsplit("/", 1)[1])
