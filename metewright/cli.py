@@ -20,7 +20,7 @@ from metewright.api import availability_response, resolve_identity_key
 from metewright.config import load_config, normalize_probe_config
 from metewright.derive import format_time, utc_now
 from metewright.ingest import ingest_validated
-from metewright.mcp import serve_mcp
+from metewright.mcp import parse_http_bind, serve_mcp, serve_mcp_http
 from metewright.metrics import compute_metrics, replay_from_journal
 from metewright.probes import PROBES, ProbeResult, base_observation, failure_observation, health_observation
 from metewright.registry import AGENT_BY_PROBE, CLI_FLAG_DESTS, CLI_FLAGS
@@ -254,8 +254,15 @@ def build_parser():
     add_common_arguments(metrics_parser)
     metrics_parser.add_argument("--replay", help="metewright.metrics-replay.v1 JSON file")
 
-    mcp_parser = subparsers.add_parser("mcp", help="serve the MCP stdio tool surface")
+    mcp_parser = subparsers.add_parser(
+        "mcp", help="serve the MCP stdio tool surface (or streamable HTTP with --http HOST:PORT)"
+    )
     add_common_arguments(mcp_parser)
+    mcp_parser.add_argument(
+        "--http",
+        metavar="HOST:PORT",
+        help="serve MCP over streamable HTTP at http://HOST:PORT/mcp instead of stdio",
+    )
 
     probes_parser = subparsers.add_parser("probes", help="list probe discovery status")
     add_common_arguments(probes_parser)
@@ -690,6 +697,18 @@ def run(argv=None) -> int:
                 return 2
             return 0
         if args.command == "mcp":
+            if args.http:
+                try:
+                    host, port = parse_http_bind(args.http)
+                except ValueError as exc:
+                    print(f"FAIL mcp: {exc}", file=sys.stderr)
+                    return 2
+                security_error = service_security_error(config, host)
+                if security_error:
+                    print(f"FAIL mcp: {security_error}", file=sys.stderr)
+                    return 2
+                serve_mcp_http(store, config, host, port)
+                return 0
             serve_mcp(store, config)
             return 0
         if args.command == "probes":

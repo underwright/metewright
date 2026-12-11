@@ -42,6 +42,38 @@ systemctl --user stop metewright-collector     # graceful drain: finishes the
                                              # in-flight probe, then exits
 ```
 
+## MCP tool surface
+
+Local harnesses keep the stdio path unchanged — the harness spawns the process:
+
+```json
+{"mcpServers": {"metewright": {"command": "metewright", "args": ["mcp"]}}}
+```
+
+Remote harnesses (other hosts, or anything that cannot spawn the process) use
+streamable HTTP:
+
+```sh
+metewright mcp --http 127.0.0.1:8781   # serves http://127.0.0.1:8781/mcp
+```
+
+```json
+{"mcpServers": {"metewright": {"type": "http", "url": "http://host:8781/mcp",
+  "headers": {"Authorization": "Bearer ${MW_READ_TOKEN}"}}}}
+```
+
+Auth reuses the HTTP service config (`service.auth.read_env` / `write_env`,
+`service.allow_remote`, `service.tls_terminating_proxy`) and the same secure
+defaults: non-loopback binds are refused unless `allow_remote` is set behind a
+TLS-terminating proxy, and a configured token env var that is unset fails startup.
+When tokens are configured, every HTTP request needs the read or write token
+(else `401`); `report_quota_observation` additionally needs the **write** token
+(a read token gets a `forbidden` tool error). The read tools are `quota_status`,
+`quota_forecast`, `agents_status`, and `pick_capacity`. All are advisory capacity
+facts; nothing is a lease.
+
+Validate with `python scripts/validate_mcp_http.py`.
+
 ## Lifecycle semantics
 
 - **Graceful drain**: SIGTERM/SIGINT finishes the in-flight probe, writes the
