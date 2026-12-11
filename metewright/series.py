@@ -6,7 +6,10 @@ on the journal plus `observation_rollups` — raw rows cover the retention
 window, rollups cover whatever was pruned before it.
 """
 
+import bisect
+
 from metewright.derive import (
+    CAPACITY_SIGNAL_TYPES,
     capacity_signal_key,
     format_time,
     group_observations,
@@ -218,26 +221,62 @@ def series_document(store, provider, account, seat, window_filter=None, from_dt=
     }
 
 
-def _fleet_snapshot_at(store, config, grouped, at):
+def _timed_group(journal):
+    """Group observations by identity as (times, observations, stale_times)
+    sorted by observed_at — timestamps parsed once, enabling bisect lookups."""
+    grouped = group_observations(journal)
+    timed = {}
+    for key, observations in grouped.items():
+        pairs = sorted(
+            (
+                (
+                    parse_time(o["observed_at"], "observed_at"),
+                    parse_time(o["stale_after"], "stale_after"),
+                    o,
+                )
+                for o in observations
+            ),
+            key=lambda pair: pair[0],
+        )
+        timed[key] = ([dt for dt, _, _ in pairs], [o for _, _, o in pairs], [st for _, st, _ in pairs])
+    return timed
+
+
+def _active_seat_configs(store, config):
+    """seat_config_map rows pre-parsed for instant comparisons (fetched once)."""
+    rows = []
+    for key, row in seat_config_map(store, config).items():
+        registered = row.get("registered_at") or row.get("created_at")
+        updated = row.get("updated_at")
+        rows.append(
+            {
+                "key": key,
+                "disabled": row["disabled"],
+                "registered_dt": parse_time(registered, "registered_at") if registered else None,
+                "updated_dt": parse_time(updated, "updated_at") if updated else None,
+            }
+        )
+    return rows
+
+
+def _fleet_snapshot_at(seat_configs, timed, at):
     """Fleet state reconstructed at instant `at` (freshest-prior evidence).
 
-    Registry seats join the enumeration only once registered (`created_at`),
-    and a disabled seat drops out only at instants at/after its disable time
-    (`updated_at`) — yesterday's snapshot still contains a seat disabled today.
+    `timed` is the per-identity (times, observations) index from _timed_group;
+    registry seats join once registered and drop out only at/after disable time.
     """
-    seat_configs = seat_config_map(store, config)
     active_keys = set()
-    for key, row in seat_configs.items():
-        registered_at = row.get("registered_at")
-        if registered_at and parse_time(registered_at, "registered_at") > at:
+    for row in seat_configs:
+        if row["registered_dt"] and row["registered_dt"] > at:
             continue
-        if row["disabled"] and row.get("updated_at") and parse_time(row["updated_at"], "updated_at") <= at:
+        if row["disabled"] and row["updated_dt"] and row["updated_dt"] <= at:
             continue
-        active_keys.add(key)
+        active_keys.add(row["key"])
     seats = []
-    for key in sorted(set(grouped) | active_keys):
+    for key in sorted(set(timed) | active_keys):
         provider, account, seat = key
-        prior = [o for o in grouped.get(key, []) if parse_time(o["observed_at"], "observed_at") <= at]
+        times, observations = timed.get(key, ([], []))[:2]
+        prior = observations[: bisect.bisect_right(times, at)]
         snapshot = snapshot_document(key, prior, at)
         seats.append(
             {
@@ -260,12 +299,20 @@ def snapshots_document(store, config, at=None, from_dt=None, to_dt=None):
     MAX_SNAPSHOT_POINTS evenly spaced instants when denser.
     """
     journal = [entry["observation"] for entry in store.journal()]
+    timed = _timed_group(journal)
     if to_dt is not None:
-        journal = [o for o in journal if parse_time(o["observed_at"], "observed_at") <= to_dt]
-    grouped = group_observations(journal)
+        timed = {
+            key: (
+                times[: bisect.bisect_right(times, to_dt)],
+                observations[: bisect.bisect_right(times, to_dt)],
+                stale[: bisect.bisect_right(times, to_dt)],
+            )
+            for key, (times, observations, stale) in timed.items()
+        }
+    seat_configs = _active_seat_configs(store, config)
 
     if at is not None:
-        seats = _fleet_snapshot_at(store, config, grouped, at)
+        seats = _fleet_snapshot_at(seat_configs, timed, at)
         return {
             "schema_version": "metewright.fleet-snapshot.v1",
             "generated_at": format_time(utc_now()),
@@ -273,23 +320,63 @@ def snapshots_document(store, config, at=None, from_dt=None, to_dt=None):
             "seats": seats,
         }
 
-    start = from_dt
     instants = sorted(
         {
-            parse_time(o["observed_at"], "observed_at")
-            for o in journal
-            if (start is None or parse_time(o["observed_at"], "observed_at") >= start)
-            and (to_dt is None or parse_time(o["observed_at"], "observed_at") <= to_dt)
+            time
+            for times, _, _ in timed.values()
+            for time in times
+            if (from_dt is None or time >= from_dt) and (to_dt is None or time <= to_dt)
         }
     )
     if len(instants) > MAX_SNAPSHOT_POINTS:
         stride = (len(instants) - 1) / (MAX_SNAPSHOT_POINTS - 1)
-        instants = [instants[round(i * stride)] for i in range(MAX_SNAPSHOT_POINTS)]
-        instants = sorted(set(instants))
-    snapshots = [
-        {"at": format_time(instant), "seats": _fleet_snapshot_at(store, config, grouped, instant)}
-        for instant in instants
-    ]
+        instants = sorted({instants[round(i * stride)] for i in range(MAX_SNAPSHOT_POINTS)})
+    # Sweep instants ascending. Per seat we carry forward an incremental view:
+    # `latest` = freshest observation per capacity-signal key, `fresh` = capacity
+    # observations whose stale_after still covers the current instant. The union
+    # is exactly the subset snapshot_document consults (latest_capacity_signals +
+    # fresh candidates), so the result is identical to deriving over full history
+    # — at O(new evidence) cost per instant instead of O(history). Rows are NOT
+    # reused across instants: evidence ages out between instants even when no new
+    # observations arrive, and fields like availability.at are instant-relative.
+    key_state = {}
+    snapshots = []
+    for instant in instants:
+        seats = []
+        active_keys = set()
+        for cfg in seat_configs:
+            if cfg["registered_dt"] and cfg["registered_dt"] > instant:
+                continue
+            if cfg["disabled"] and cfg["updated_dt"] and cfg["updated_dt"] <= instant:
+                continue
+            active_keys.add(cfg["key"])
+        for key in sorted(set(timed) | active_keys):
+            provider, account, seat = key
+            times, observations, stale = timed.get(key, ([], [], []))
+            index = bisect.bisect_right(times, instant)
+            state = key_state.setdefault(key, {"ptr": 0, "latest": {}, "fresh": []})
+            for obs, stale_at in zip(observations[state["ptr"] : index], stale[state["ptr"] : index]):
+                if obs["signal"]["type"] in CAPACITY_SIGNAL_TYPES:
+                    state["latest"][capacity_signal_key(obs["signal"])] = obs
+                    state["fresh"].append((obs, stale_at))
+            state["ptr"] = index
+            fresh = [(o, st) for o, st in state["fresh"] if st >= instant]
+            state["fresh"] = fresh
+            subset = {o["observation_id"]: o for o, _ in fresh}
+            for o in state["latest"].values():
+                subset.setdefault(o["observation_id"], o)
+            prior = sorted(subset.values(), key=lambda o: o["observed_at"])
+            snapshot = snapshot_document(key, prior, instant)
+            seat_row = {
+                "identity": {"provider": provider, "account": account, "seat": seat},
+                "state": snapshot["state"]["value"],
+                "reset_at": snapshot["reset_at"]["value"],
+                "windows": snapshot.get("windows", []),
+                "availability": snapshot["availability"],
+            }
+            seats.append(seat_row)
+            state["row"] = seat_row
+        snapshots.append({"at": format_time(instant), "seats": seats})
     return {
         "schema_version": "metewright.fleet-snapshots.v1",
         "from": format_time(from_dt) if from_dt else None,
