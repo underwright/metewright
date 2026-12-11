@@ -1083,3 +1083,69 @@ def test_probe_options_probe_without_configured_options_leaves_defaults():
     options = probe_options(args, config)
     assert options["provider"] == "claude"
     assert options.get("copilot_token_env") is None
+
+
+# ---- gh-126: claude probe emits seat_state from quota windows --------------
+
+def _claude_collect(tmp_path, payload):
+    from metewright.probes import ClaudeCodeUsageProbe
+
+    path = tmp_path / "claude-usage.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return ClaudeCodeUsageProbe().collect({"claude_recorded_response": str(path), "seat": "primary"})
+
+
+def test_claude_emits_seat_state_available(tmp_path):
+    result = _claude_collect(
+        tmp_path,
+        {
+            "five_hour": {"utilization": 40.0, "resets_at": "2026-12-12T00:00:00Z"},
+            "seven_day": {"utilization": 55.0, "resets_at": "2026-12-18T00:00:00Z"},
+        },
+    )
+    assert result.status == "ok"
+    assert seat(result) == "available"
+
+
+def test_claude_emits_seat_state_exhausted_with_reset(tmp_path):
+    result = _claude_collect(
+        tmp_path,
+        {
+            "five_hour": {"utilization": 40.0, "resets_at": "2026-12-12T00:00:00Z"},
+            "limits": [
+                {
+                    "kind": "weekly_all",
+                    "utilization": 100.0,
+                    "resets_at": "2026-12-18T00:00:00Z",
+                    "group": "weekly",
+                    "is_active": True,
+                }
+            ],
+        },
+    )
+    assert result.status == "ok"
+    assert seat(result) == "exhausted"
+    for o in result.observations:
+        if o["signal"]["type"] == "seat_state":
+            assert o["signal"]["facts"]["reset_at"] == "2026-12-18T00:00:00Z"
+
+
+def test_claude_inactive_spent_window_does_not_exhaust(tmp_path):
+    result = _claude_collect(
+        tmp_path,
+        {
+            "five_hour": {"utilization": 40.0, "resets_at": "2026-12-12T00:00:00Z"},
+            "seven_day": {"utilization": 55.0, "resets_at": "2026-12-18T00:00:00Z"},
+            "limits": [
+                {
+                    "kind": "seven_day_opus",
+                    "utilization": 100.0,
+                    "resets_at": "2026-12-18T00:00:00Z",
+                    "group": "weekly",
+                    "is_active": False,
+                }
+            ],
+        },
+    )
+    assert result.status == "ok"
+    assert seat(result) == "available"
