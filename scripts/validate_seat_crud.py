@@ -51,7 +51,12 @@ def report(name, ok, detail=""):
 
 def cli():
     exe = Path(sys.executable).with_name("metewright")
-    return [str(exe)] if exe.is_file() else [shutil.which("metewright") or "metewright"]
+    if exe.is_file():
+        return [str(exe)]
+    if shutil.which("metewright"):
+        return ["metewright"]
+    # No console script installed: run the package from this checkout.
+    return [sys.executable, "-m", "metewright"]
 
 
 def free_port():
@@ -165,7 +170,9 @@ def main() -> int:
             }
         )
     )
-    env = {**os.environ, "MW_SEAT_CRUD_WRITE": WRITE_TOKEN, "MW_SEAT_CRUD_READ": READ_TOKEN}
+    repo_root = str(Path(__file__).resolve().parents[1])
+    pythonpath = os.pathsep.join(p for p in (repo_root, os.environ.get("PYTHONPATH", "")) if p)
+    env = {**os.environ, "PYTHONPATH": pythonpath, "MW_SEAT_CRUD_WRITE": WRITE_TOKEN, "MW_SEAT_CRUD_READ": READ_TOKEN}
     new_key = ("apiprov", "team", "s1")
     server = Server(config_path, db_path, env)
     try:
