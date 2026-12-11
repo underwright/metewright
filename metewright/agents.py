@@ -19,9 +19,9 @@ from metewright.derive import (
     CAPACITY_SIGNAL_TYPES,
     derive_state,
     format_time,
-    latest_capacity_signals,
     observation_state,
     parse_time,
+    quota_windows_document,
     utc_now,
 )
 
@@ -38,12 +38,6 @@ STATUS_BY_STATE = {
 }
 REQUIRED_ITEM_KEYS = {"agent_id", "node", "harness", "provider", "account", "seat"}
 SUMMARY_KEYS = ("ready", "constrained", "exhausted", "blocked", "stale", "unknown", "missing")
-
-
-def _window_label(signal: dict) -> str:
-    facts = signal.get("facts", {})
-    window = signal.get("window") or {}
-    return str(facts.get("limit_kind") or facts.get("model") or window.get("duration") or window.get("kind") or "quota")
 
 
 def _nonempty_string(value) -> bool:
@@ -226,32 +220,7 @@ def _freshness(capacity_observations: list[dict], now) -> dict:
 
 
 def _quota_windows(capacity_observations: list[dict], now) -> list[dict]:
-    windows = []
-    for observation in latest_capacity_signals(capacity_observations):
-        signal = observation["signal"]
-        if signal["type"] != "quota_usage":
-            continue
-        facts = signal.get("facts", {})
-        used = facts.get("used")
-        limit = facts.get("limit")
-        remaining = limit - used if isinstance(used, (int, float)) and isinstance(limit, (int, float)) else None
-        windows.append(
-            {
-                "window_label": _window_label(signal),
-                "unit": signal.get("unit"),
-                "window": signal.get("window"),
-                "used": used,
-                "limit": limit,
-                "remaining": remaining,
-                "reset_at": facts.get("reset_at"),
-                "observed_at": observation["observed_at"],
-                "stale_after": observation["stale_after"],
-                "fresh": _is_fresh(observation, now),
-                "provenance": observation["provenance"],
-                "facts": facts,
-            }
-        )
-    return windows
+    return quota_windows_document(capacity_observations, now)
 
 
 def _aggregate_quota(windows: list[dict], now):

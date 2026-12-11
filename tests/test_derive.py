@@ -8,6 +8,7 @@ from metewright.derive import (
     derive_state,
     freshness_document,
     parse_time,
+    quota_windows_document,
     snapshot_document,
 )
 
@@ -119,6 +120,82 @@ def test_derive_state_unknown_never_masks_fresh_known():
     result = derive_state([quota, same_instant_unknown], now)
     assert result["state"] == "available"
     assert result["conflict"] is False
+
+
+def test_derive_state_multi_window_reset_at_deterministic():
+    # gh-109: two fresh windows reported in one cycle tie on freshness,
+    # precedence, and state. The seat-level reset_at must be the earliest
+    # upcoming reset, independent of observation order — never whichever
+    # window happened to iterate first.
+    now = parse_time("2026-12-05T00:30:00Z")
+    session = obs(
+        "quota_usage",
+        {"used": 40, "limit": 100, "reset_at": "2026-12-05T02:00:00Z", "limit_kind": "session"},
+    )
+    session["signal"]["window"] = {"kind": "rolling", "duration": "PT5H"}
+    weekly = obs(
+        "quota_usage",
+        {"used": 50, "limit": 100, "reset_at": "2026-12-07T00:00:00Z", "limit_kind": "weekly_all"},
+    )
+    weekly["signal"]["window"] = {"kind": "weekly", "duration": "P7D"}
+
+    forward = derive_state([session, weekly], now)
+    reverse = derive_state([weekly, session], now)
+    assert forward["reset_at"] == "2026-12-05T02:00:00Z"
+    assert reverse["reset_at"] == "2026-12-05T02:00:00Z"
+    assert forward["state"] == reverse["state"] == "available"
+
+
+def test_quota_windows_document_surfaces_all_windows():
+    now = parse_time("2026-12-05T00:30:00Z")
+    session = obs(
+        "quota_usage",
+        {"used": 40, "limit": 100, "reset_at": "2026-12-05T02:00:00Z", "limit_kind": "session"},
+    )
+    session["signal"]["window"] = {"kind": "rolling", "duration": "PT5H"}
+    weekly = obs(
+        "quota_usage",
+        {"used": 50, "limit": 100, "reset_at": "2026-12-07T00:00:00Z", "limit_kind": "weekly_all"},
+    )
+    weekly["signal"]["window"] = {"kind": "weekly", "duration": "P7D"}
+    stale = obs(
+        "quota_usage",
+        {"used": 10, "limit": 100, "reset_at": "2026-12-10T00:00:00Z", "limit_kind": "monthly"},
+        stale_after="2026-12-05T00:10:00Z",
+    )
+    stale["signal"]["window"] = {"kind": "monthly", "duration": "P30D"}
+
+    windows = quota_windows_document([weekly, session, stale], now)
+    assert [w["facts"]["limit_kind"] for w in windows] == ["session", "weekly_all", "monthly"]
+    resets = {w["facts"]["limit_kind"]: w["reset_at"] for w in windows}
+    assert resets == {
+        "session": "2026-12-05T02:00:00Z",
+        "weekly_all": "2026-12-07T00:00:00Z",
+        "monthly": "2026-12-10T00:00:00Z",
+    }
+    fresh = {w["facts"]["limit_kind"]: w["fresh"] for w in windows}
+    assert fresh == {"session": True, "weekly_all": True, "monthly": False}
+    assert all(w["state"] == "available" for w in windows)
+
+    snap = snapshot_document({"provider": "p", "account": "a", "seat": "s"}, [weekly, session, stale], now)
+    assert [w["facts"]["limit_kind"] for w in snap["windows"]] == ["session", "weekly_all", "monthly"]
+    assert snap["reset_at"]["value"] == "2026-12-05T02:00:00Z"
+
+
+def test_derive_state_reset_at_prefers_upcoming_over_past_and_none():
+    now = parse_time("2026-12-05T00:30:00Z")
+    upcoming = obs(
+        "quota_usage",
+        {"used": 10, "limit": 100, "reset_at": "2026-12-05T06:00:00Z", "limit_kind": "daily"},
+    )
+    passed = obs(
+        "quota_usage",
+        {"used": 10, "limit": 100, "reset_at": "2026-12-05T00:10:00Z", "limit_kind": "hourly"},
+    )
+    none = obs("quota_usage", {"used": 10, "limit": 100, "limit_kind": "none-reset"})
+    assert derive_state([none, passed, upcoming], now)["reset_at"] == "2026-12-05T06:00:00Z"
+    assert derive_state([none, passed], now)["reset_at"] == "2026-12-05T00:10:00Z"
+    assert derive_state([none], now)["reset_at"] is None
 
 
 def test_snapshot_and_freshness_document():
