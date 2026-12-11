@@ -372,10 +372,17 @@ esac
     )
     result = QoderUsageProbe().collect({**OPTS, "probe_bin": str(binary)})
     assert result.status == "ok"
-    assert states(result) == ["available"]
-    facts = result.observations[0]["signal"]["facts"]
+    # The plan-credit exhaustion must be journaled as a billing failure even
+    # though a fallback tier still serves — a bare "available" hid it.
+    kinds = [
+        (o["signal"]["type"], o["signal"]["facts"].get("class"), o["signal"]["facts"].get("state"))
+        for o in result.observations
+    ]
+    assert ("failure_observation", "billing_or_credits", None) in kinds
+    assert ("seat_state", None, "constrained") in kinds
+    facts = result.observations[-1]["signal"]["facts"]
     assert facts["working_model"] == "Efficient"
-    assert "default model rejected" in facts["reason"]
+    assert "still serves inference" in facts["reason"]
 
 
 def test_qoder_all_models_billing_stays_expired(tmp_path):
