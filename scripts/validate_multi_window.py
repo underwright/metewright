@@ -16,6 +16,7 @@ resetting sooner, weekly resetting later — both `available`), then checks
   (surfaced but not fresh evidence).
 
 On main before the fix, the positive case fails (no `windows` key)."""
+
 from __future__ import annotations
 
 import json
@@ -106,11 +107,7 @@ def seat_row(db: Path, config: Path) -> dict:
     r = run("status", "--db", str(db), "--config", str(config))
     ok("status exits 0", r.returncode == 0, r.stderr.strip() or r.stdout[-200:])
     doc = json.loads(r.stdout)
-    seats = [
-        s
-        for s in doc["seats"]
-        if s["identity"] == {"provider": "claude", "account": "work", "seat": "primary"}
-    ]
+    seats = [s for s in doc["seats"] if s["identity"] == {"provider": "claude", "account": "work", "seat": "primary"}]
     ok("claude/work/primary seat present", len(seats) == 1, json.dumps(doc["seats"])[:200])
     return seats[0]
 
@@ -129,18 +126,28 @@ def main() -> None:
 
     # Positive: every fresh quota window's reset is surfaced, none dropped.
     windows = seat.get("windows")
-    ok("seat row exposes windows list", isinstance(windows, list) and len(windows) == 2,
-       f"windows={json.dumps(windows)[:300] if windows is not None else 'ABSENT'}")
+    ok(
+        "seat row exposes windows list",
+        isinstance(windows, list) and len(windows) == 2,
+        f"windows={json.dumps(windows)[:300] if windows is not None else 'ABSENT'}",
+    )
     if isinstance(windows, list):
         seen = {w.get("limit_kind") or w.get("window_label"): w.get("reset_at") for w in windows}
         for kind, expected in resets.items():
-            ok(f"window {kind} reset surfaced", any(
-                (w.get("facts") or {}).get("limit_kind") == kind and w.get("reset_at") == expected for w in windows
-            ), f"seen={seen}")
+            ok(
+                f"window {kind} reset surfaced",
+                any(
+                    (w.get("facts") or {}).get("limit_kind") == kind and w.get("reset_at") == expected for w in windows
+                ),
+                f"seen={seen}",
+            )
 
     # Seat-level reset_at: deterministic — earliest upcoming fresh reset.
-    ok("seat reset_at is earliest upcoming (session)", seat.get("reset_at") == resets["session"],
-       f"reset_at={seat.get('reset_at')} expected={resets['session']}")
+    ok(
+        "seat reset_at is earliest upcoming (session)",
+        seat.get("reset_at") == resets["session"],
+        f"reset_at={seat.get('reset_at')} expected={resets['session']}",
+    )
 
     # Determinism: reversed insert order → identical verdict.
     db2 = build / "validate-multi-window-rev.db"
@@ -148,8 +155,11 @@ def main() -> None:
         db2.unlink()
     seed(db2, now, reverse=True)
     seat2 = seat_row(db2, config)
-    ok("reversed insert order gives same seat reset_at", seat2.get("reset_at") == seat.get("reset_at"),
-       f"fwd={seat.get('reset_at')} rev={seat2.get('reset_at')}")
+    ok(
+        "reversed insert order gives same seat reset_at",
+        seat2.get("reset_at") == seat.get("reset_at"),
+        f"fwd={seat.get('reset_at')} rev={seat2.get('reset_at')}",
+    )
     if isinstance(windows, list) and isinstance(seat2.get("windows"), list):
         fwd = sorted(json.dumps(w, sort_keys=True) for w in windows)
         rev = sorted(json.dumps(w, sort_keys=True) for w in seat2["windows"])
