@@ -160,6 +160,36 @@ class Store(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def seat_registry(self) -> list[dict]:
+        """All API-registered seat records (active and disabled), see metewright.seats."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_seat_record(self, provider: str, account: str | None, seat: str) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def put_seat_record(self, provider: str, account: str | None, seat: str, status: str, document: dict) -> dict:
+        """Insert or replace one registry row; returns the stored record with a ``created`` flag."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def delete_seat_record(self, provider: str, account: str | None, seat: str) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    def observation_exists(self, observation_id: str) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    def add_annotation(self, observation_id: str, note: str, author: str | None) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def annotations(self, observation_id: str | None = None) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
     def close(self) -> None:
         raise NotImplementedError
 
@@ -196,6 +226,28 @@ def _lease_status(lease: dict, now) -> str:
     if lease["released_at"]:
         return "released"
     return "active" if lease["expires_at"] > _format_time(now) else "expired"
+
+
+def _seat_record(row) -> dict:
+    return {
+        "provider": row["provider"],
+        "account": row["account"],
+        "seat": row["seat"],
+        "status": row["status"],
+        "document": json.loads(row["document"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _annotation_row(row) -> dict:
+    return {
+        "annotation_id": row["annotation_id"],
+        "observation_id": row["observation_id"],
+        "note": row["note"],
+        "author": row["author"],
+        "created_at": row["created_at"],
+    }
 
 
 class SqliteStore(Store):
@@ -324,6 +376,26 @@ class SqliteStore(Store):
                 last_sequence INTEGER NOT NULL,
                 shipped_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS {p}seats (
+                provider TEXT NOT NULL,
+                account_key TEXT NOT NULL DEFAULT '',
+                account TEXT,
+                seat TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('active', 'disabled')),
+                document TEXT NOT NULL CHECK (json_valid(document)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (provider, account_key, seat)
+            );
+            CREATE TABLE IF NOT EXISTS {p}observation_annotations (
+                annotation_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                observation_id TEXT NOT NULL,
+                note TEXT NOT NULL,
+                author TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS {p}observation_annotations_observation_idx
+            ON {p}observation_annotations(observation_id, annotation_id);
             """
         )
         self.connection.commit()
@@ -855,6 +927,80 @@ class SqliteStore(Store):
         self.connection.commit()
         return {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
 
+    def seat_registry(self) -> list[dict]:
+        rows = self.connection.execute(
+            f"SELECT * FROM {self._t('seats')} ORDER BY provider, account_key, seat"
+        ).fetchall()
+        return [_seat_record(row) for row in rows]
+
+    def get_seat_record(self, provider: str, account: str | None, seat: str) -> dict | None:
+        row = self.connection.execute(
+            f"SELECT * FROM {self._t('seats')} WHERE provider = ? AND account_key = ? AND seat = ?",
+            (provider, account or "", seat),
+        ).fetchone()
+        return _seat_record(row) if row else None
+
+    def put_seat_record(self, provider: str, account: str | None, seat: str, status: str, document: dict) -> dict:
+        now = utc_now()
+        existing = self.get_seat_record(provider, account, seat)
+        created_at = existing["created_at"] if existing else now
+        self.connection.execute(
+            f"DELETE FROM {self._t('seats')} WHERE provider = ? AND account_key = ? AND seat = ?",
+            (provider, account or "", seat),
+        )
+        self.connection.execute(
+            f"""
+            INSERT INTO {self._t("seats")} (
+                provider, account_key, account, seat, status, document, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (provider, account or "", account, seat, status, json.dumps(document, sort_keys=True), created_at, now),
+        )
+        self.connection.commit()
+        record = self.get_seat_record(provider, account, seat)
+        record["created"] = existing is None
+        return record
+
+    def delete_seat_record(self, provider: str, account: str | None, seat: str) -> bool:
+        cursor = self.connection.execute(
+            f"DELETE FROM {self._t('seats')} WHERE provider = ? AND account_key = ? AND seat = ?",
+            (provider, account or "", seat),
+        )
+        self.connection.commit()
+        return cursor.rowcount > 0
+
+    def observation_exists(self, observation_id: str) -> bool:
+        row = self.connection.execute(
+            f"SELECT 1 FROM {self._t('observations')} WHERE observation_id = ? LIMIT 1",
+            (observation_id,),
+        ).fetchone()
+        return row is not None
+
+    def add_annotation(self, observation_id: str, note: str, author: str | None) -> dict:
+        created_at = utc_now()
+        row = self.connection.execute(
+            f"""
+            INSERT INTO {self._t("observation_annotations")} (observation_id, note, author, created_at)
+            VALUES (?, ?, ?, ?) RETURNING *
+            """,
+            (observation_id, note, author, created_at),
+        ).fetchone()
+        result = _annotation_row(row)
+        self.connection.commit()
+        return result
+
+    def annotations(self, observation_id: str | None = None) -> list[dict]:
+        if observation_id is None:
+            rows = self.connection.execute(
+                f"SELECT * FROM {self._t('observation_annotations')} ORDER BY annotation_id"
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                f"SELECT * FROM {self._t('observation_annotations')} WHERE observation_id = ? ORDER BY annotation_id",
+                (observation_id,),
+            ).fetchall()
+        return [_annotation_row(row) for row in rows]
+
     def close(self):
         self.connection.close()
 
@@ -988,6 +1134,28 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                 last_sequence BIGINT NOT NULL,
                 shipped_at TEXT NOT NULL
             )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}seats (
+                provider TEXT NOT NULL,
+                account_key TEXT NOT NULL DEFAULT '',
+                account TEXT,
+                seat TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('active', 'disabled')),
+                document TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (provider, account_key, seat)
+            )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}observation_annotations (
+                annotation_id BIGSERIAL PRIMARY KEY,
+                observation_id TEXT NOT NULL,
+                note TEXT NOT NULL,
+                author TEXT,
+                created_at TEXT NOT NULL
+            )""",
+            (
+                f"CREATE INDEX IF NOT EXISTS {p}observation_annotations_observation_idx "
+                f"ON {p}observation_annotations(observation_id, annotation_id)"
+            ),
         ]
         for stmt in statements:
             self._exec(stmt)
@@ -1503,6 +1671,76 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
             (provider, seat, account, account, since),
         ).fetchone()
         return row["n"]
+
+    def seat_registry(self) -> list[dict]:
+        rows = self._exec(f"SELECT * FROM {self._t('seats')} ORDER BY provider, account_key, seat").fetchall()
+        return [_seat_record(row) for row in rows]
+
+    def get_seat_record(self, provider: str, account: str | None, seat: str) -> dict | None:
+        row = self._exec(
+            f"SELECT * FROM {self._t('seats')} WHERE provider = %s AND account_key = %s AND seat = %s",
+            (provider, account or "", seat),
+        ).fetchone()
+        return _seat_record(row) if row else None
+
+    def put_seat_record(self, provider: str, account: str | None, seat: str, status: str, document: dict) -> dict:
+        now = utc_now()
+        existing = self.get_seat_record(provider, account, seat)
+        created_at = existing["created_at"] if existing else now
+        self._exec(
+            f"DELETE FROM {self._t('seats')} WHERE provider = %s AND account_key = %s AND seat = %s",
+            (provider, account or "", seat),
+        )
+        self._exec(
+            f"""
+            INSERT INTO {self._t("seats")} (
+                provider, account_key, account, seat, status, document, created_at, updated_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (provider, account or "", account, seat, status, json.dumps(document, sort_keys=True), created_at, now),
+        )
+        self.connection.commit()
+        record = self.get_seat_record(provider, account, seat)
+        record["created"] = existing is None
+        return record
+
+    def delete_seat_record(self, provider: str, account: str | None, seat: str) -> bool:
+        cursor = self._exec(
+            f"DELETE FROM {self._t('seats')} WHERE provider = %s AND account_key = %s AND seat = %s",
+            (provider, account or "", seat),
+        )
+        self.connection.commit()
+        return cursor.rowcount > 0
+
+    def observation_exists(self, observation_id: str) -> bool:
+        row = self._exec(
+            f"SELECT 1 FROM {self._t('observations')} WHERE observation_id = %s LIMIT 1",
+            (observation_id,),
+        ).fetchone()
+        return row is not None
+
+    def add_annotation(self, observation_id: str, note: str, author: str | None) -> dict:
+        created_at = utc_now()
+        row = self._exec(
+            f"""
+            INSERT INTO {self._t("observation_annotations")} (observation_id, note, author, created_at)
+            VALUES (%s, %s, %s, %s) RETURNING *
+            """,
+            (observation_id, note, author, created_at),
+        ).fetchone()
+        result = _annotation_row(row)
+        self.connection.commit()
+        return result
+
+    def annotations(self, observation_id: str | None = None) -> list[dict]:
+        if observation_id is None:
+            rows = self._exec(f"SELECT * FROM {self._t('observation_annotations')} ORDER BY annotation_id").fetchall()
+        else:
+            rows = self._exec(
+                f"SELECT * FROM {self._t('observation_annotations')} WHERE observation_id = %s ORDER BY annotation_id",
+                (observation_id,),
+            ).fetchall()
+        return [_annotation_row(row) for row in rows]
 
     def close(self):
         self.connection.close()

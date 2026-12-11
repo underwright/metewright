@@ -11,6 +11,7 @@ from metewright.derive import (
     snapshot_document,
 )
 from metewright.predict import analyze_burn_rate
+from metewright.seats import disabled_identity_keys, effective_seats
 from metewright.store import LeaseUnavailableError
 
 MODEL_TIERS = {"light": 1, "medium": 2, "heavy": 3}
@@ -32,7 +33,8 @@ def configured_keys(config):
 
 def all_identity_keys(store, config):
     observed = store.identity_keys()
-    return sorted(configured_keys(config) | observed)
+    configured = {(seat["provider"], seat.get("account"), seat["seat"]) for seat in effective_seats(config, store)}
+    return sorted((configured | observed) - disabled_identity_keys(store))
 
 
 def parse_horizon(value):

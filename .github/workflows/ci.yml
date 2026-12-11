@@ -64,6 +64,9 @@ jobs:
       - name: Run HTTP API validation harness
         run: python scripts/validate_api.py
 
+      - name: Run seat registry write-API validation harness
+        run: python scripts/validate_seat_crud.py
+
       - name: Run prediction validation harness
         run: python scripts/validate_prediction.py
 

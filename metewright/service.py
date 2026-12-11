@@ -1,11 +1,13 @@
 from metewright.derive import CAPACITY_SIGNAL_TYPES, freshness_document, parse_time, snapshot_document
 from metewright.derive import utc_now as utc_now_dt
+from metewright.seats import disabled_identity_keys, effective_seats
 from metewright.store import utc_now
 
 
 def status_document(store, config: dict) -> dict:
-    observed = store.seat_observations()
-    configured_keys = {(seat["provider"], seat.get("account"), seat["seat"]) for seat in config.get("seats", [])}
+    disabled = disabled_identity_keys(store)
+    observed = {key: value for key, value in store.seat_observations().items() if key not in disabled}
+    configured_keys = {(seat["provider"], seat.get("account"), seat["seat"]) for seat in effective_seats(config, store)}
     keys = sorted(configured_keys | set(observed))
     seats = []
     now = utc_now_dt()
@@ -38,6 +40,7 @@ def status_document(store, config: dict) -> dict:
         "fleet": {
             "configured_seat_count": len(configured_keys),
             "observed_seat_count": len(observed),
+            "disabled_seat_count": len(disabled),
             "observation_count": store.observation_count(),
             "store": {"db_bytes": store.db_bytes(), "rollup_count": store.rollup_count()},
         },

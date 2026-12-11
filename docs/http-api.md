@@ -91,10 +91,45 @@ insufficient history produces no exhaustion prediction rather than a fabricated 
 only when repeated reset timestamps converge consistently. Validate these rules with
 `python scripts/validate_prediction.py`.
 
+## Seat registry and observation annotations (write API)
+
+`config.json` stays the **boot source** of seats. API writes land in a store-backed `seats`
+registry table (SQLite/Postgres, same prefix as the journal), so they survive restart and never
+touch the file collectors read. Every request derives the effective seat list as:
+
+1. config seats with no registry row are used unchanged;
+2. an `active` registry row overlays the matching config seat (registry fields win, other config
+   fields such as probes are kept) or adds a seat config does not list;
+3. a `disabled` registry row hides the seat from `/v1/status`, `/v1/forecast`, `/v1/pick`, and
+   identity resolution, and `/v1/availability` answers `410 seat_disabled`. Its journal rows are
+   untouched and remain readable (`metewright history`, and the read history API).
+
+Endpoints (all write-token gated; `401` without a token, `403` with the read token):
+
+- `PUT /v1/seats` (or `POST`) — upsert `{provider, account?, seat, capabilities?, plan?, model_family?,
+  node?, harness?, metadata?, alerts?}`. `201 created` / `200 updated`; re-PUT of a disabled seat
+  re-activates it. Invalid bodies (missing provider/seat, malformed capabilities, secret-like keys,
+  unknown fields such as `probes`) return `400 {"error": "invalid_seat", "details": [...]}`.
+  Probe/auth configuration stays in `config.json`.
+- `DELETE /v1/seats/{provider}/{seat}?account=` — soft delete (`status: disabled`). Add `hard=true` to
+  drop the registry row only when the journal has no observations for the seat (`409
+  seat_has_observations` otherwise). Unknown seat → `404`.
+- `POST /v1/observations/annotate` — `{observation_id, note, author?}` attaches an operator note
+  (redacted like observations) to a journal entry; `404` for an unknown observation.
+- `GET /v1/seats/registry` (read) — registry rows, including disabled seats.
+- `GET /v1/observations/annotations?observation_id=` (read) — annotations, optionally filtered.
+
+There is deliberately no `DELETE /v1/observations/{id}`: the journal is append-only
+(trigger-enforced) and answers `405 journal_append_only`. Retention pruning is the only sanctioned
+removal path.
+
+Validate with `python scripts/validate_seat_crud.py` (temp store + temp config; positive and
+negative cases, PASS/FAIL per case, non-zero exit on failure).
+
 ## Security and caching
 
 The endpoints use the bearer-auth rules in `docs/security-privacy-baseline.md` whenever service
-auth is configured. `POST /v1/observations`, lease-requested picks, allocation release, and consumption reports require write
+auth is configured. `POST /v1/observations`, seat registry writes, annotations, lease-requested picks, allocation release, and consumption reports require write
 authorization; reads and non-mutating `POST /v1/pick` require read or write authorization. Availability responses are private and cacheable only inside
 the evidence freshness window; mutation and pick responses are not cacheable.
 
