@@ -5,14 +5,15 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from metewright.agents import agents_status_document, validate_required
 from metewright.api import (
     availability_response,
+    disable_seat,
     forecast_document,
     parse_horizon,
     pick_document,
+    register_seat,
     resolve_identity_key,
     validate_annotate_request,
     validate_consumption_report,
     validate_pick_request,
-    validate_seat_request,
 )
 from metewright.dashboard import render_dashboard
 from metewright.derive import format_time, parse_time, utc_now
@@ -403,33 +404,11 @@ def make_handler(store, config):
             document = self._read_json_body()
             if document is None:
                 return
-            errors = validate_seat_request(document)
-            if errors:
-                self._send_json(400, {"error": "invalid_seat_request", "details": errors})
+            response, status_code, error = register_seat(store, config, document)
+            if error is not None:
+                self._send_json(status_code, error)
                 return
-            existed = (document["provider"], document.get("account"), document["seat"]) in seat_config_map(
-                store, config
-            )
-            row = store.upsert_seat(
-                document["provider"],
-                document.get("account"),
-                document["seat"],
-                capabilities=document.get("capabilities"),
-                plan=document.get("plan"),
-            )
-            if document.get("disabled") is True:
-                store.set_seat_disabled(document["provider"], document.get("account"), document["seat"], True)
-                row["disabled"] = True
-            self._send_json(
-                200 if existed else 201,
-                {
-                    "schema_version": "metewright.seat.v1",
-                    "status": "updated" if existed else "created",
-                    "identity": {"provider": row["provider"], "account": row["account"], "seat": row["seat"]},
-                    **{k: row[k] for k in ("capabilities", "plan", "disabled", "created_at", "updated_at")},
-                },
-                "no-store",
-            )
+            self._send_json(status_code, response, "no-store")
 
         def do_DELETE(self):
             parsed = urlsplit(self.path)
@@ -443,34 +422,11 @@ def make_handler(store, config):
             provider = unquote(path_parts[2])
             seat = unquote(path_parts[3])
             account = query.get("account", [None])[0]
-            key, identity_error = resolve_identity_key(store, config, provider, seat, account)
-            if identity_error:
-                self._send_json(400, {"error": "ambiguous_seat_account", "detail": identity_error})
+            response, status_code, error = disable_seat(store, config, provider, seat, account)
+            if error is not None:
+                self._send_json(status_code, error)
                 return
-            seat_config = seat_config_map(store, config).get(key)
-            if seat_config is None and not store.observations_for_identity(*key):
-                self._send_json(404, {"error": "seat_not_found"})
-                return
-            # Hard delete only for registry-only seats with no journal history;
-            # everything else is soft-disabled so history stays queryable.
-            has_history = bool(store.observations_for_identity(*key))
-            in_config = key in {(s["provider"], s.get("account"), s["seat"]) for s in config.get("seats", [])}
-            if not has_history and not in_config and seat_config is not None:
-                store.delete_seat(*key)
-                self._send_json(200, {"schema_version": "metewright.seat-delete.v1", "status": "deleted"}, "no-store")
-                return
-            if seat_config is None or "registry" not in seat_config.get("source", ""):
-                store.upsert_seat(key[0], key[1], key[2])
-            store.set_seat_disabled(*key, True)
-            self._send_json(
-                200,
-                {
-                    "schema_version": "metewright.seat-delete.v1",
-                    "status": "disabled",
-                    "identity": {"provider": key[0], "account": key[1], "seat": key[2]},
-                },
-                "no-store",
-            )
+            self._send_json(status_code, response, "no-store")
 
     return MetewrightHandler
 
