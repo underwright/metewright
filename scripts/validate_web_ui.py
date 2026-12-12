@@ -178,6 +178,15 @@ def main():
             )
             failures += not report("positive: SPA references series/snapshots/history/forecast APIs", endpoints_ok)
 
+            filters_ok = all(
+                e in page
+                for e in ('id="filter-state"', 'id="exhaust-within"', 'id="trend-window"', 'id="apply-filters"')
+            )
+            failures += not report(
+                "positive: fleet view exposes state/soon-exhaustion filters and trend-window control",
+                filters_ok,
+            )
+
             series = request_json(
                 base + "/v1/seats/claude/primary/series?account=work&from=" + iso(now - timedelta(hours=49)),
                 token=READ_TOKEN,

@@ -18,8 +18,11 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `harness@node` agents mapped to `(provider, account, seat)`. Returns `metewright.agents-status.v1`
   with per-agent status, `launchable`, reasons, freshness/provenance, reset, and every quota window.
   Missing/stale/conflicting/exhausted evidence is explicit and non-launchable.
-- `GET /v1/forecast?horizon=24h` — facts and `deterministic-burn-rate/v1` inference separated for every
+- `GET /v1/forecast?horizon=24h&window=6h` — facts and `deterministic-burn-rate/v1` inference separated for every
   configured/observed seat, including reset/projected-exhaustion timeline events and burn-rate-per-hour inference.
+  `window` (default `6h`, same duration syntax as `horizon`, ≤30d) sets the lookback window the burn trend is
+  computed over; each seat's inference echoes the applied `window_seconds`. Shorter windows react faster to
+  recent usage but need denser evidence — too-narrow windows return no projection rather than a fabricated one.
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured
   capability metadata, current state, freshness, topology, active lease reservations, and estimated
   cost fit. Without `lease`, the response is advisory only. With `lease`, the request is a write
@@ -136,7 +139,8 @@ task quality and outcome attribution remain the orchestrator's job. The join con
 
 ## Prediction semantics
 
-`deterministic-burn-rate/v1` uses only positive usage deltas inside a six-hour moving window. It requires at
+`deterministic-burn-rate/v1` uses only positive usage deltas inside a moving lookback window (six hours by
+default; the `/v1/forecast` `window` query parameter widens or narrows it). It requires at
 least three observations and two positive burn segments, weights segment rates by elapsed time, and derives
 confidence from observation density plus burn-rate variance. Sparse, stale, reset-boundary, or otherwise
 insufficient history produces no exhaustion prediction rather than a fabricated one. Reset cadence is learned

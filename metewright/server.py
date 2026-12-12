@@ -320,7 +320,19 @@ def make_handler(store, config):
             except ValueError as exc:
                 self._send_json(400, {"error": "invalid_horizon", "detail": str(exc)})
                 return
-            self._send_json(200, forecast_document(store, config, horizon_seconds, now), "private, max-age=15")
+            window = query.get("window", [None])[0]
+            window_seconds = None
+            if window:
+                try:
+                    window_seconds = parse_horizon(window)
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_window", "detail": str(exc)})
+                    return
+            self._send_json(
+                200,
+                forecast_document(store, config, horizon_seconds, now, window_seconds),
+                "private, max-age=15",
+            )
 
         @_traced_request
         def do_POST(self):

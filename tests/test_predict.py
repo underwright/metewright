@@ -112,3 +112,25 @@ def test_analyze_burn_rate_stale_and_exhaustion_prediction():
     ]
     after = analyze_burn_rate(soon_reset, now)
     assert after["prediction"] is None
+
+
+def test_analyze_burn_rate_configurable_window():
+    from datetime import timedelta
+
+    now = parse_time("2026-12-05T05:00:00Z")
+    observations = [
+        quota_obs(10, 100, "2026-12-05T00:00:00Z", reset_at="2026-12-05T20:00:00Z"),
+        quota_obs(20, 100, "2026-12-05T01:00:00Z", reset_at="2026-12-05T20:00:00Z"),
+        quota_obs(30, 100, "2026-12-05T02:00:00Z", reset_at="2026-12-05T20:00:00Z"),
+        quota_obs(40, 100, "2026-12-05T04:30:00Z", reset_at="2026-12-05T20:00:00Z"),
+        quota_obs(50, 100, "2026-12-05T05:00:00Z", reset_at="2026-12-05T20:00:00Z"),
+    ]
+    wide = analyze_burn_rate(observations, now)
+    assert wide["window_seconds"] == 21600
+    assert wide["prediction"] is not None
+
+    # a 45-minute lookback retains only the two newest points -> insufficient history
+    narrow = analyze_burn_rate(observations, now, window=timedelta(minutes=45))
+    assert narrow["window_seconds"] == 2700
+    assert narrow["prediction"] is None
+    assert "insufficient" in " ".join(narrow["assumptions"])
