@@ -249,7 +249,15 @@ def snapshot_document(identity, observations, now: datetime):
         state_stale_after = format_time(now)
     capacity_observations = [item for item in observations if item["signal"]["type"] in CAPACITY_SIGNAL_TYPES]
     observed_times = [parse_time(item["observed_at"], "observed_at") for item in capacity_observations]
-    signal_stale_times = [parse_time(item["stale_after"], "stale_after") for item in signals]
+    # Signals retain stale readings for visibility; the snapshot's validity
+    # horizon must come only from evidence that is fresh right now, or a
+    # retained stale signal pins the seat stale forever.
+    fresh_signal_stale_times = [
+        stale_after
+        for item in signals
+        if (stale_after := parse_time(item["stale_after"], "stale_after")) > now
+        and parse_time(item["observed_at"], "observed_at") - now <= CLOCK_SKEW_TOLERANCE
+    ]
     provider, account, seat = identity
     return {
         "schema_version": "metewright.snapshot.v1",
@@ -277,7 +285,7 @@ def snapshot_document(identity, observations, now: datetime):
         "availability": availability_projection(observations, now),
         "prediction": analyze_burn_rate(observations, now)["prediction"],
         "observed_at": format_time(max(observed_times)) if observed_times else format_time(now),
-        "stale_after": format_time(min(signal_stale_times)) if signal_stale_times else format_time(now),
+        "stale_after": format_time(min(fresh_signal_stale_times)) if fresh_signal_stale_times else format_time(now),
     }
 
 
