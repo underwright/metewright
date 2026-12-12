@@ -428,6 +428,22 @@ class ClaudeCodeUsageProbe(Probe):
                     self.name,
                 )
             )
+        # gh-126: consumers (underwright seat_states) key capacity on explicit
+        # seat_state signals — quota_usage alone is invisible to dispatch.
+        # A spent window only binds when active; inactive scoped windows are
+        # informational (e.g. weekly_opus while sonnet remains usable).
+        spent = any(
+            isinstance((facts := (obs.get("signal") or {}).get("facts") or {}).get("remaining"), (int, float))
+            and not isinstance(facts["remaining"], bool)
+            and facts["remaining"] <= 0
+            and facts.get("is_active") is not False
+            for obs in observations
+            if (obs.get("signal") or {}).get("type") == "quota_usage"
+        )
+        state, reason = _derived_seat_state(spent, "Claude")
+        observations.append(
+            _seat_state_obs(batch_options, self.name, state, reason, {"reset_at": _binding_reset(observations)})
+        )
         return observations
 
 
