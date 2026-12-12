@@ -64,6 +64,9 @@ jobs:
       - name: Run HTTP API validation harness
         run: python scripts/validate_api.py
 
+      - name: Run series API validation harness
+        run: python scripts/validate_series_api.py
+
       - name: Run prediction validation harness
         run: python scripts/validate_prediction.py
 
