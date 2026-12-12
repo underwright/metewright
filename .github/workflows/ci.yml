@@ -64,6 +64,12 @@ jobs:
       - name: Run HTTP API validation harness
         run: python scripts/validate_api.py
 
+      - name: Run series API validation harness
+        run: python scripts/validate_series_api.py
+
+      - name: Run seat CRUD validation harness
+        run: python scripts/validate_seat_crud.py
+
       - name: Run prediction validation harness
         run: python scripts/validate_prediction.py
 
@@ -75,6 +81,9 @@ jobs:
 
       - name: Run reset-time validation harness
         run: python scripts/validate_reset_times.py
+
+      - name: Run multi-window validation harness
+        run: python scripts/validate_multi_window.py
 
       - name: Run MCP validation harness
         run: python scripts/validate_mcp.py
