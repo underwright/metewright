@@ -178,12 +178,12 @@ def main():
             collect_ok = (
                 summary["status"] == "ok"
                 and summary["detail"] == "recorded-response"
-                and summary["observations_seen"] == 4
-                and len(summary["ingest_outcomes"]) == 5
+                and summary["observations_seen"] == 5
+                and len(summary["ingest_outcomes"]) == 6
                 and all(item["accepted"] for item in summary["ingest_outcomes"])
             )
         failures += not report(
-            "positive: replayable Claude Code collection emits and journals three quota windows plus account details",
+            "positive: replayable Claude Code collection emits and journals three quota windows plus seat state and account details",
             collect_ok,
             collect.stderr or collect.stdout,
         )
@@ -194,6 +194,7 @@ def main():
         journal_ok = (
             journal.returncode == 0
             and signal_types.count("quota_usage") == 3
+            and signal_types.count("seat_state") == 1
             and signal_types.count("account_details") == 1
             and signal_types.count("collector_health") == 1
         )
@@ -214,7 +215,8 @@ def main():
                 and snapshot["state"]["provenance"]["source"] == "claude-code-usage-probe"
                 and snapshot["identity"]["topology"][0]["node"] == "minipc"
                 and snapshot["identity"]["topology"][0]["harness"] == "claude-code"
-                and len(snapshot["signals"]) == 3
+                and len(snapshot["signals"]) == 4
+                and sum(1 for s in snapshot["signals"] if s["type"] == "seat_state") == 1
                 and snapshot["reset_at"]["value"] == session_reset
             )
         failures += not report(
@@ -277,7 +279,8 @@ def main():
                     availability_assertions(api[1], "available")
                     and api[1]["freshness"]["fresh"] is True
                     and api[1]["snapshot"]["state"]["provenance"]["source"] == "claude-code-usage-probe"
-                    and len(api[1]["snapshot"]["signals"]) == 3
+                    and len(api[1]["snapshot"]["signals"]) == 4
+                    and sum(1 for s in api[1]["snapshot"]["signals"] if s["type"] == "seat_state") == 1
                     and api[1]["snapshot"]["reset_at"]["value"] == session_reset
                 )
             failures += not report("positive: HTTP availability answers the same fresh seat state", api_ok, str(api))
