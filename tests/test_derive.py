@@ -138,6 +138,42 @@ def test_snapshot_and_freshness_document():
     assert "age_seconds" in fresh
 
 
+def test_snapshot_freshness_ignores_retained_stale_signals():
+    now = parse_time("2026-12-05T00:30:00Z")
+    observations = [
+        # Stale reading retained for visibility — must not pin the seat stale.
+        obs(
+            "quota_usage",
+            {"used": 10, "limit": 100, "limit_kind": "monthly"},
+            observed_at="2026-12-04T00:00:00Z",
+            stale_after="2026-12-04T01:00:00Z",
+        ),
+        obs("quota_usage", {"used": 40, "limit": 100, "limit_kind": "session", "reset_at": "2026-12-05T01:00:00Z"}),
+        obs("seat_state", {"state": "available"}),
+    ]
+    snap = snapshot_document({"provider": "p", "account": "a", "seat": "s"}, observations, now)
+    assert snap["stale_after"] == "2026-12-05T01:00:00.000Z"
+    fresh = freshness_document(snap, now)
+    assert fresh["fresh"] is True
+    assert fresh["stale"] is False
+
+
+def test_snapshot_freshness_stale_when_only_stale_signals():
+    now = parse_time("2026-12-05T00:30:00Z")
+    observations = [
+        obs(
+            "quota_usage",
+            {"used": 10, "limit": 100},
+            observed_at="2026-12-04T00:00:00Z",
+            stale_after="2026-12-04T01:00:00Z",
+        )
+    ]
+    snap = snapshot_document({"provider": "p", "account": "a", "seat": "s"}, observations, now)
+    fresh = freshness_document(snap, parse_time("2026-12-05T00:30:01Z"))
+    assert fresh["fresh"] is False
+    assert fresh["stale"] is True
+
+
 def test_availability_projection():
     now = parse_time("2026-12-05T00:30:00Z")
 
