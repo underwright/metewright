@@ -10,6 +10,10 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `metewright.observation.v1` document.
 - `GET /v1/status` — compact fleet rows used by the standalone dashboard, including derived
   state/reset, snapshot provenance, latest capacity-observation provenance, and freshness.
+  Each seat also carries `windows`: the latest reading per quota window (its own `reset_at`,
+  derived state, `fresh` flag), so multi-window seats never collapse to a single reset. The
+  seat-level `reset_at` is the earliest upcoming reset among the freshest, strongest evidence
+  tier for the derived state — deterministic, not iteration-order-dependent.
 - `POST /v1/agents/status` — Underwright-facing readiness for an explicit required list of
   `harness@node` agents mapped to `(provider, account, seat)`. Returns `metewright.agents-status.v1`
   with per-agent status, `launchable`, reasons, freshness/provenance, reset, and every quota window.

@@ -76,6 +76,9 @@ jobs:
       - name: Run reset-time validation harness
         run: python scripts/validate_reset_times.py
 
+      - name: Run multi-window validation harness
+        run: python scripts/validate_multi_window.py
+
       - name: Run MCP validation harness
         run: python scripts/validate_mcp.py
 
