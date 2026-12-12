@@ -6,7 +6,7 @@ empty, or garbage options -- an exception is a bug, not an outcome.
 
 import pytest
 
-from metewright.cli import run_collection_task
+from metewright.collection import run_collection_task
 from metewright.probes import PROBES
 from metewright.store import ObservationStore
 

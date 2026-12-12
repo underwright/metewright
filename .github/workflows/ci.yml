@@ -103,6 +103,9 @@ jobs:
       - name: Run web UI validation harness
         run: python scripts/validate_web_ui.py
 
+      - name: Run current-quotas/collect endpoint validation harness
+        run: python scripts/validate_current_quotas.py
+
       - name: Run store contract validation harness
         run: python scripts/validate_store_contract.py
 
