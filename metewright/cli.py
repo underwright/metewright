@@ -15,20 +15,21 @@ from metewright.agents import (
     parse_agent_arg,
     print_agents_status,
 )
-from metewright.alerts import emit_alerts, resolve_alerts, retry_pending_alerts
+from metewright.alerts import resolve_alerts
 from metewright.api import availability_response, resolve_identity_key
+from metewright.collection import configured_collections, run_collection_task
 from metewright.config import load_config, normalize_probe_config
 from metewright.derive import format_time, utc_now
 from metewright.ingest import ingest_validated
 from metewright.mcp import serve_mcp
 from metewright.metrics import compute_metrics, replay_from_journal
-from metewright.probes import PROBES, ProbeResult, base_observation, failure_observation, health_observation
+from metewright.probes import PROBES, base_observation
 from metewright.registry import AGENT_BY_PROBE, CLI_FLAG_DESTS, CLI_FLAGS
-from metewright.security import redact_text, sanitize_observation, service_config, service_security_error
+from metewright.security import sanitize_observation, service_config, service_security_error
 from metewright.server import serve
-from metewright.service import status_document
+from metewright.service import quotas_document, status_document, window_label
 from metewright.store import IdempotencyConflictError, open_store
-from metewright.telemetry import configure_logging, init_telemetry, span_status
+from metewright.telemetry import configure_logging, init_telemetry
 from metewright.validation import validate_observation
 
 log = logging.getLogger(__name__)
@@ -50,14 +51,6 @@ STARTER_CONFIG = {
 
 def print_json(document):
     print(json.dumps(document, indent=2))
-
-
-def _window_label(signal):
-    window = signal.get("window") or {}
-    facts = signal.get("facts", {})
-    duration = window.get("duration") or window.get("kind") or "-"
-    kind = facts.get("limit_kind") or facts.get("model")
-    return f"{duration}/{kind}" if kind else str(duration)
 
 
 def _history_readings(store, provider=None, account=None, seat=None, signal_type="quota_usage", since=None, until=None):
@@ -101,7 +94,7 @@ def _history_readings(store, provider=None, account=None, seat=None, signal_type
                 "provenance": observation.get("provenance"),
                 "unit": signal.get("unit"),
                 "window": signal.get("window"),
-                "window_label": _window_label(signal),
+                "window_label": window_label(signal),
                 "used": facts.get("used"),
                 "limit": facts.get("limit"),
                 "reset_at": facts.get("reset_at"),
@@ -121,71 +114,6 @@ def _history_readings(store, provider=None, account=None, seat=None, signal_type
         },
         "count": len(readings),
         "readings": readings,
-    }
-
-
-def _quota_lines(store, config):
-    from metewright.derive import latest_capacity_signals
-
-    status = status_document(store, config)
-    lines = []
-    for seat in status["seats"]:
-        ident = seat["identity"]
-        label = "/".join([x for x in [ident.get("provider"), ident.get("account"), ident.get("seat")] if x])
-        obs = store.observations_for_identity(ident["provider"], ident.get("account"), ident["seat"])
-        signals = latest_capacity_signals(obs)
-        quotas = [s for s in signals if s["signal"]["type"] == "quota_usage"]
-        freshness = seat.get("freshness", {})
-        fresh = "fresh" if freshness.get("fresh") else ("stale" if freshness.get("stale") else "unknown")
-        availability = seat.get("availability") or {}
-        avail = availability.get("at") or availability.get("basis") or "-"
-
-        if quotas:
-            for quota in quotas:
-                facts = quota["signal"].get("facts", {})
-                used = facts.get("used")
-                limit = facts.get("limit")
-                unit = quota["signal"].get("unit") or facts.get("unit") or ""
-                pct = ""
-                if isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit:
-                    remaining = facts.get("remaining")
-                    if not isinstance(remaining, (int, float)):
-                        remaining = limit - used
-                    rem_str = f"{remaining:,.0f}" if abs(remaining) >= 1000 else f"{remaining:g}"
-                    left = f", {rem_str} left" if unit != "percent" else ""
-                    pct = f" ({(used / limit) * 100:.0f}% used{left})"
-                quota_str = f"{used}/{limit} {unit}{pct}".strip()
-                reset = facts.get("reset_at") or seat.get("reset_at") or "-"
-                lines.append(
-                    {
-                        "seat": label,
-                        "state": seat.get("state"),
-                        "window": _window_label(quota["signal"]),
-                        "quota": quota_str,
-                        "reset_at": reset,
-                        "avail": avail,
-                        "freshness": fresh,
-                        "observations": seat.get("observation_count", 0),
-                    }
-                )
-        else:
-            lines.append(
-                {
-                    "seat": label,
-                    "state": seat.get("state"),
-                    "window": "-",
-                    "quota": "-",
-                    "reset_at": seat.get("reset_at") or "-",
-                    "avail": avail,
-                    "freshness": fresh,
-                    "observations": seat.get("observation_count", 0),
-                }
-            )
-    return {
-        "schema_version": "metewright.quotas.v1",
-        "generated_at": status["generated_at"],
-        "seats": lines,
-        "status": status,
     }
 
 
@@ -463,153 +391,12 @@ def probe_options(args, config: dict | None = None) -> dict:
     return options
 
 
-def configured_collections(config: dict) -> list[dict]:
-    tasks = []
-    for seat in config.get("seats", []):
-        for probe in seat.get("probes", []):
-            options = {
-                "provider": seat["provider"],
-                "account": seat.get("account"),
-                "seat": seat["seat"],
-                "node": seat.get("node"),
-                "harness": seat.get("harness"),
-                "stale_seconds": probe.get("stale_seconds") or 900,
-                "timeout": probe.get("timeout") or 10,
-            }
-            options.update(normalize_probe_config(probe))
-            options.setdefault("node", seat.get("node"))
-            options.setdefault("harness", seat.get("harness"))
-            tasks.append(
-                {"probe": probe["name"], "options": options, "seat": seat, "alerts": resolve_alerts(config, seat)}
-            )
-    return tasks
-
-
 def _write_health_file(path: str, document: dict) -> None:
     target = Path(path).expanduser()
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     tmp.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     tmp.replace(target)
-
-
-def _emit_alert_observation(store, options: dict, signal: dict, source: str) -> None:
-    outcome = ingest_validated(store, base_observation(options, signal, "inferred", source))
-    if not outcome["accepted"]:
-        log.warning("alert_emit observation rejected: %s", outcome)
-
-
-def run_collection_task(
-    store, probe_name: str, options: dict, alerts: dict | None = None, method: str = "collect"
-) -> dict:
-    tracer = init_telemetry()
-    probe_class = PROBES[probe_name]
-    probe = probe_class()
-    agent = AGENT_BY_PROBE.get(probe_name) or {}
-    if not options.get("provider") or options.get("provider") == "unknown":
-        options = {**options, "provider": agent.get("provider")}
-    if not options.get("harness"):
-        options = {**options, "harness": agent.get("harness")}
-    with tracer.start_as_current_span("probe.collect") as span:
-        span.set_attributes(
-            {
-                "probe.name": probe.name,
-                "probe.method": method,
-                "provider": str(options.get("provider") or ""),
-                "account": str(options.get("account") or ""),
-                "seat": str(options.get("seat") or ""),
-                "node": str(options.get("node") or ""),
-            }
-        )
-        try:
-            discovery = probe.discover(options)
-        except Exception as exc:
-            span.record_exception(exc)
-            log.exception("probe %s discover raised", probe.name)
-            discovery = {"available": False, "detail": f"discover crashed: {exc}"}
-        span.set_attribute("discovery.available", bool(discovery["available"]))
-        log.info(
-            "probe %s discovery available=%s detail=%s", probe.name, discovery["available"], discovery.get("detail")
-        )
-        if not discovery["available"]:
-            log.warning("probe %s unavailable: %s", probe.name, discovery["detail"])
-            result = ProbeResult(
-                [failure_observation(options, probe.name, "misconfigured", discovery["detail"])],
-                "error",
-                "misconfigured",
-                discovery["detail"],
-                0,
-            )
-        else:
-            try:
-                result = probe.canary(options) if method == "canary" else probe.collect(options)
-            except Exception as exc:
-                span.record_exception(exc)
-                log.exception("probe %s collect raised", probe.name)
-                result = ProbeResult(
-                    [failure_observation(options, probe.name, "unknown", str(exc))],
-                    "error",
-                    "unknown",
-                    str(exc),
-                    0,
-                )
-        span.set_attributes(
-            {
-                "probe.status": result.status,
-                "probe.error_class": result.error_class or "",
-                "observations.seen": len(result.observations),
-            }
-        )
-        span_status(span, result.status, result.error_class)
-        emitted_alerts = []
-        if alerts is not None:
-            emitted_alerts = emit_alerts(store, options, result.observations, alerts, _emit_alert_observation)
-        if result.status != "ok":
-            log.warning(
-                "probe %s finished status=%s error_class=%s detail=%s",
-                probe.name,
-                result.status,
-                result.error_class,
-                redact_text(str(result.detail))[:200] if result.detail else "",
-            )
-        else:
-            log.info("probe %s ok observations=%d method=%s", probe.name, len(result.observations), result.detail)
-    outcomes = []
-    rejected = 0
-    try:
-        for observation in [*result.observations, health_observation(options, probe, result)]:
-            outcome = ingest_validated(store, observation)
-            if not outcome["accepted"]:
-                rejected += 1
-                log.warning("ingest rejected observation for probe %s: %s", probe.name, outcome)
-            outcomes.append(outcome)
-    except Exception as exc:
-        log.exception("probe %s post-collect ingest/health path raised", probe.name)
-        outcomes.append({"accepted": False, "error": f"{type(exc).__name__}: {exc}"})
-        rejected += 1
-    if alerts is not None:
-        still_pending = retry_pending_alerts(store, alerts)
-        if still_pending:
-            log.warning("probe %s: %d alert delivery(ies) still pending", probe.name, still_pending)
-    if rejected:
-        log.warning("probe %s: %d observation(s) rejected on ingest", probe.name, rejected)
-    safe_discovery = dict(discovery)
-    if safe_discovery.get("detail"):
-        safe_discovery["detail"] = redact_text(str(safe_discovery["detail"]))
-    return {
-        "probe": probe.name,
-        "probe_version": probe.version,
-        "provider": options.get("provider"),
-        "account": options.get("account"),
-        "seat": options.get("seat"),
-        "discovery": safe_discovery,
-        "status": result.status,
-        "error_class": result.error_class,
-        "detail": redact_text(result.detail) if result.detail else result.detail,
-        "observations_seen": len(result.observations),
-        "ingest_outcomes": outcomes,
-        "alerts": emitted_alerts,
-    }
 
 
 def run_collection(store, args, config: dict | None = None) -> dict:
@@ -896,7 +683,7 @@ def run(argv=None) -> int:
                 ]
             else:
                 last_cycle = []
-            document = _quota_lines(store, config)
+            document = quotas_document(store, config)
             if args.json:
                 print_json({"collections": last_cycle, "quotas": document})
             else:

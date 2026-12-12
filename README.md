@@ -63,7 +63,7 @@ orchestrator can consult.
 - **Derived status/availability**: `status`/`availability` expose explicit state, freshness, provenance, and reset evidence; unknown/stale data is never silently promoted to usable.
 - **Required-agent status**: `metewright agents-status` maps an explicit `harness@node` list to seat identities and returns `metewright.agents-status.v1` (`status`, `launchable`, reasons, freshness, reset, every quota window); missing/stale/conflicting evidence is never launchable.
 - **Collection/probes**: config-driven probe collection (`collect`, `monitor`, `quotas`) with sanitized passive/active probe records.
-- **HTTP API + dashboard + MCP**: local `/v1` JSON API, standalone dashboard, and MCP stdio tools (`quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`).
+- **HTTP API + dashboard + MCP**: local `/v1` JSON API, standalone dashboard, and MCP stdio tools (`quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`, `current_quotas`, `collect_now`).
 - **Allocation/prediction primitives**: advisory pick/lease/consumption endpoints and deterministic burn-rate/reset parsing utilities.
 - **Storage backends**: SQLite (`store.backend=sqlite`, default) or Postgres (`store.backend=postgres`, DSN) with table-prefix coexistence for shared databases.
 
@@ -363,8 +363,8 @@ Agents can use the local MCP stdio surface directly:
 metewright mcp --db ~/.metewright/metewright.db --config ~/.metewright/config.json
 ```
 
-It exposes `quota_status`, `quota_forecast`, `report_quota_observation`, and `pick_capacity` as thin
-wrappers over the same store/service logic as the HTTP API. The transport is local stdio, not a network
+It exposes `quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`,
+`pick_capacity`, `current_quotas`, and `collect_now` as thin wrappers over the same store/service logic as the HTTP API. The transport is local stdio, not a network
 listener; only trusted local agents should be configured because observation reporting is a write path.
 See [`docs/mcp-tools.md`](docs/mcp-tools.md) and validate the real protocol surface with:
 

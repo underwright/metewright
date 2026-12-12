@@ -99,8 +99,22 @@ def test_rollups_for_identity_filters_range_and_account():
             observation_count, rolled_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        ("r1", "claude", "work", "primary", "requests", "weekly", "2026-12-01",
-         70, 90, 80, "2026-12-01T23:00:00Z", 100, 4, "2026-12-02T00:00:00Z"),
+        (
+            "r1",
+            "claude",
+            "work",
+            "primary",
+            "requests",
+            "weekly",
+            "2026-12-01",
+            70,
+            90,
+            80,
+            "2026-12-01T23:00:00Z",
+            100,
+            4,
+            "2026-12-02T00:00:00Z",
+        ),
     )
     store.connection.execute(
         """
@@ -110,8 +124,22 @@ def test_rollups_for_identity_filters_range_and_account():
             observation_count, rolled_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        ("r2", "claude", "work", "primary", "requests", "weekly", "2026-12-05",
-         60, 95, 95, "2026-12-05T23:00:00Z", 100, 6, "2026-12-06T00:00:00Z"),
+        (
+            "r2",
+            "claude",
+            "work",
+            "primary",
+            "requests",
+            "weekly",
+            "2026-12-05",
+            60,
+            95,
+            95,
+            "2026-12-05T23:00:00Z",
+            100,
+            6,
+            "2026-12-06T00:00:00Z",
+        ),
     )
     store.connection.commit()
     rows = store.rollups_for_identity("claude", "work", "primary")

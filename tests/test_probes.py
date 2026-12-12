@@ -105,7 +105,7 @@ def test_perplexity_missing_binary_is_misconfigured(tmp_path):
 
 
 def test_collect_fills_identity_from_manifest(tmp_path):
-    from metewright.cli import run_collection_task
+    from metewright.collection import run_collection_task
     from metewright.store import ObservationStore
 
     fixture = recorded(tmp_path, open("examples/observations/valid-quota-usage.json").read())
@@ -117,7 +117,7 @@ def test_collect_fills_identity_from_manifest(tmp_path):
 
 
 def test_collect_unknown_sentinel_filled_from_manifest(tmp_path):
-    from metewright.cli import run_collection_task
+    from metewright.collection import run_collection_task
     from metewright.store import ObservationStore
 
     fixture = recorded(tmp_path, open("examples/observations/valid-quota-usage.json").read())
@@ -128,7 +128,7 @@ def test_collect_unknown_sentinel_filled_from_manifest(tmp_path):
 
 
 def test_collect_explicit_provider_preserved(tmp_path):
-    from metewright.cli import run_collection_task
+    from metewright.collection import run_collection_task
     from metewright.store import ObservationStore
 
     fixture = recorded(tmp_path, open("examples/observations/valid-quota-usage.json").read())
@@ -1086,6 +1086,7 @@ def test_probe_options_probe_without_configured_options_leaves_defaults():
 
 
 # ---- gh-126: claude probe emits seat_state from quota windows --------------
+
 
 def _claude_collect(tmp_path, payload):
     from metewright.probes import ClaudeCodeUsageProbe

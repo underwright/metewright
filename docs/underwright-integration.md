@@ -11,7 +11,7 @@ These surfaces are implemented and validated:
 - `metewright history [--json]` — append-only timestamped readings (`metewright.history.v1`) for time-series/correlation (`captured_at` = when ingested, `observed_at` = source observation time).
 - `metewright status [--json]` / `metewright availability ...` — derived seat state with explicit freshness/provenance.
 - `metewright serve` — local `/v1` JSON API and dashboard (read-only evidence).
-- MCP stdio: `quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`.
+- MCP stdio: `quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`, `current_quotas`, `collect_now`.
 - Storage: SQLite default, or Postgres with table prefix for shared-DB coexistence.
 
 ### Collect and inspect

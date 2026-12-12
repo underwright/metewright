@@ -141,9 +141,17 @@ def main():
             print(f"FAIL MCP validation harness could not exercise stdio server: {exc}")
             return 1
 
-    expected_tools = ["agents_status", "pick_capacity", "quota_forecast", "quota_status", "report_quota_observation"]
+    expected_tools = [
+        "agents_status",
+        "collect_now",
+        "current_quotas",
+        "pick_capacity",
+        "quota_forecast",
+        "quota_status",
+        "report_quota_observation",
+    ]
     failures += not report(
-        "positive: MCP initialize and tools/list expose the five quota tools",
+        "positive: MCP initialize and tools/list expose the seven quota tools",
         results["initialized"].server_info.name == "metewright" and results["tool_names"] == expected_tools,
         json.dumps(results["tool_names"]),
     )

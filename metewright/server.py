@@ -14,6 +14,7 @@ from metewright.api import (
     validate_pick_request,
     validate_seat_request,
 )
+from metewright.collection import collect_now
 from metewright.dashboard import render_dashboard
 from metewright.derive import format_time, parse_time, utc_now
 from metewright.security import configured_token, read_authorized, sanitize_observation, write_authorization
@@ -25,7 +26,7 @@ from metewright.series import (
     series_document,
     snapshots_document,
 )
-from metewright.service import seat_config_map, status_document
+from metewright.service import quotas_document, seat_config_map, status_document
 from metewright.store import IdempotencyConflictError
 from metewright.validation import validate_observation
 
@@ -104,7 +105,15 @@ def make_handler(store, config):
             seat_lookup = len(path_parts) == 4 and path_parts[:2] == ["v1", "seats"]
             if (
                 parsed.path
-                not in {"/v1/status", "/v1/availability", "/v1/forecast", "/v1/seats", "/v1/snapshots", "/v1/history"}
+                not in {
+                    "/v1/status",
+                    "/v1/availability",
+                    "/v1/forecast",
+                    "/v1/seats",
+                    "/v1/snapshots",
+                    "/v1/history",
+                    "/v1/quotas",
+                }
                 and not allocation_lookup
                 and not series_lookup
                 and not seat_lookup
@@ -117,6 +126,9 @@ def make_handler(store, config):
             now = utc_now()
             if parsed.path == "/v1/status":
                 self._send_json(200, status_document(store, config))
+                return
+            if parsed.path == "/v1/quotas":
+                self._send_json(200, quotas_document(store, config), "private, no-cache")
                 return
             if parsed.path == "/v1/seats":
                 self._send_json(200, seats_document(store, config), "private, no-cache")
@@ -270,7 +282,14 @@ def make_handler(store, config):
             )
             allocation_post = allocation_action in {"release", "consumption"}
             if (
-                parsed.path not in {"/v1/observations", "/v1/observations/annotate", "/v1/pick", "/v1/agents/status"}
+                parsed.path
+                not in {
+                    "/v1/observations",
+                    "/v1/observations/annotate",
+                    "/v1/pick",
+                    "/v1/agents/status",
+                    "/v1/collect",
+                }
                 and not allocation_post
             ):
                 self._send_json(404, {"error": "not_found"})
@@ -311,6 +330,30 @@ def make_handler(store, config):
                     self._send_json(422, {"error": "invalid_required_agents", "details": errors})
                     return
                 self._send_json(200, agents_status_document(store, config, document, utc_now()), "no-store")
+                return
+            if parsed.path == "/v1/collect":
+                if not self._write_guard():
+                    return
+                body = {}
+                if self.headers.get("Content-Length"):
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                if not isinstance(body, dict):
+                    self._send_json(
+                        400, {"error": "invalid_collect_request", "details": ["body must be a JSON object"]}
+                    )
+                    return
+                probe_name = body.get("probe")
+                if probe_name is not None and not isinstance(probe_name, str):
+                    self._send_json(400, {"error": "invalid_collect_request", "details": ["probe must be a string"]})
+                    return
+                try:
+                    result = collect_now(store, config, probe_name)
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_collect_request", "details": [str(exc)]})
+                    return
+                self._send_json(200, result, "no-store")
                 return
             if parsed.path == "/v1/pick":
                 document = self._read_json_body()

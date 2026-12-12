@@ -68,6 +68,17 @@ __AUTH_NOTICE__
   <tbody id="fleet-rows">__ROWS__</tbody>
   </table>
   <p class="muted">Manual attestations are expiring evidence, not permanent overrides. Disable means the seat is operationally disabled until fresher evidence supersedes the attestation or it goes stale.</p>
+  <div class="toolbar" style="margin-top:1rem" aria-label="on-demand quota collection">
+    <button id="get-quotas" type="button">Get current quotas/state</button>
+    <span class="muted" id="quotas-note"></span>
+  </div>
+  <section id="quotas-panel" hidden>
+    <h2>Current quotas/state</h2>
+    <table aria-label="current quotas">
+    <thead><tr><th>Seat</th><th>State</th><th>Window</th><th>Quota</th><th>Reset</th><th>Availability</th><th>Freshness</th><th>Obs</th></tr></thead>
+    <tbody id="quotas-rows"></tbody>
+    </table>
+  </section>
 </section>
 
 <section id="view-timeline" hidden>
@@ -190,6 +201,39 @@ async function renderFleet(){
  document.getElementById('fleet-rows').replaceChildren(...collectRows(status,forecast).map(renderRow));
  updateCountdowns();
 }
+function renderQuotas(document_){
+ const panel=document.getElementById('quotas-panel');panel.hidden=false;
+ const rows=(document_.seats||[]).map(row=>{
+  const tr=el('tr','state-'+(row.state||'unknown')+(row.freshness==='stale'?' is-stale':''));
+  const stateCell=el('td');stateCell.append(el('span','pill state-'+(row.state||'unknown'),row.state||'unknown'));
+  tr.append(el('td','',row.seat),stateCell,el('td','',row.window||'-'),el('td','',row.quota||'-'),el('td','',row.reset_at||'-'),el('td','',row.avail||'-'),el('td','',row.freshness||'-'),el('td','',String(row.observations??0)));
+  return tr;
+ });
+ const tbody=document.getElementById('quotas-rows');tbody.replaceChildren(...rows);
+ updateCountdowns();
+}
+async function collectQuotas(){
+ const button=document.getElementById('get-quotas');button.disabled=true;
+ const note=document.getElementById('quotas-note');note.textContent='collecting from configured probes…';
+ try{
+  let document_=null;let collected=false;
+  try{document_=await fetchJson('/v1/collect',{method:'POST',headers:headers(true),body:'{}'});collected=true;}
+  catch(error){
+   if(error.message.startsWith('unauthorized')||error.message.startsWith('write_forbidden')){
+    document_=await fetchJson('/v1/quotas');
+    note.textContent='journaled state — a write token is required to collect now';
+   }else throw error;
+  }
+  if(collected){
+   const failures=(document_.collections||[]).filter(item=>item.status!=='ok');
+   note.textContent='collected at '+(document_.generated_at||'unknown')+(failures.length?' — probe issues: '+failures.map(item=>item.probe+' '+item.status).join(', '):' — all probes ok');
+  }
+  renderQuotas(collected?document_.quotas:document_);
+  await renderFleet().catch(()=>{});
+ }catch(error){show('Get current quotas failed: '+error.message,true);note.textContent='';}
+ finally{button.disabled=false;}
+}
+document.getElementById('get-quotas').addEventListener('click',collectQuotas);
 
 /* ---------- timeline view ---------- */
 let timelineData=null;
