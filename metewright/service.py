@@ -1,3 +1,6 @@
+import logging
+import time
+
 from metewright.derive import (
     CAPACITY_SIGNAL_TYPES,
     freshness_document,
@@ -7,6 +10,8 @@ from metewright.derive import (
 )
 from metewright.derive import utc_now as utc_now_dt
 from metewright.store import utc_now
+
+log = logging.getLogger(__name__)
 
 
 def window_label(signal):
@@ -59,6 +64,7 @@ def disabled_seat_keys(store) -> set:
 
 
 def status_document(store, config: dict) -> dict:
+    started = time.monotonic()
     observed = store.seat_observations()
     seat_configs = seat_config_map(store, config)
     configured_keys = {(seat["provider"], seat.get("account"), seat["seat"]) for seat in config.get("seats", [])}
@@ -98,7 +104,7 @@ def status_document(store, config: dict) -> dict:
                 "latest_observed_at": observed_info["latest_observed_at"],
             }
         )
-    return {
+    document = {
         "schema_version": "metewright.status.v1",
         "generated_at": utc_now(),
         "fleet": {
@@ -110,6 +116,14 @@ def status_document(store, config: dict) -> dict:
         },
         "seats": seats,
     }
+    log.debug(
+        "status_document: %d seats (%d configured, %d observed) in %.0fms",
+        len(seats),
+        len(configured_keys),
+        len(observed),
+        (time.monotonic() - started) * 1000,
+    )
+    return document
 
 
 def quotas_document(store, config: dict) -> dict:
