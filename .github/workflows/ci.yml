@@ -55,6 +55,9 @@ jobs:
       - name: Run Copilot provider validation harness
         run: python scripts/validate_copilot.py
 
+      - name: Run qoder probe validation harness
+        run: python scripts/validate_qoder_probe.py
+
       - name: Run Muse provider validation harness
         run: python scripts/validate_muse.py
 
