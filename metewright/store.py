@@ -128,6 +128,12 @@ class Store(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def rollups_for_identity(
+        self, provider: str, account: str | None, seat: str, from_day: str | None = None, to_day: str | None = None
+    ) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
     def prune(
         self,
         *,
@@ -461,6 +467,27 @@ class SqliteStore(Store):
 
     def rollup_count(self) -> int:
         return self.connection.execute(f"SELECT COUNT(*) AS n FROM {self._t('observation_rollups')}").fetchone()["n"]
+
+    def rollups_for_identity(
+        self, provider: str, account: str | None, seat: str, from_day: str | None = None, to_day: str | None = None
+    ) -> list[dict]:
+        query = f"""
+            SELECT provider, account, seat, unit, window_kind, day,
+                   min_used, max_used, last_used, last_observed_at, limit_value,
+                   observation_count, rolled_at
+            FROM {self._t("observation_rollups")}
+            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
+        """
+        params = [provider, seat, account, account]
+        if from_day is not None:
+            query += " AND day >= ?"
+            params.append(from_day)
+        if to_day is not None:
+            query += " AND day <= ?"
+            params.append(to_day)
+        query += " ORDER BY day"
+        rows = self.connection.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
 
     def prune(
         self,
@@ -1315,6 +1342,27 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
 
     def rollup_count(self) -> int:
         return self._exec(f"SELECT COUNT(*) AS n FROM {self._t('observation_rollups')}").fetchone()["n"]
+
+    def rollups_for_identity(
+        self, provider: str, account: str | None, seat: str, from_day: str | None = None, to_day: str | None = None
+    ) -> list[dict]:
+        query = f"""
+            SELECT provider, account, seat, unit, window_kind, day,
+                   min_used, max_used, last_used, last_observed_at, limit_value,
+                   observation_count, rolled_at
+            FROM {self._t("observation_rollups")}
+            WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
+        """
+        params = [provider, seat, account, account]
+        if from_day is not None:
+            query += " AND day >= %s"
+            params.append(from_day)
+        if to_day is not None:
+            query += " AND day <= %s"
+            params.append(to_day)
+        query += " ORDER BY day"
+        rows = self._exec(query, params).fetchall()
+        return [dict(row) for row in rows]
 
     def prune(
         self,

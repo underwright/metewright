@@ -77,7 +77,9 @@ def main():
         tmp_path = Path(tmp)
         db = tmp_path / "metewright.db"
 
-        empty = run_cli("status", "--db", str(db))
+        empty_config = tmp_path / "empty-config.json"
+        empty_config.write_text(json.dumps({"schema_version": "metewright.config.v1", "seats": []}), encoding="utf-8")
+        empty = run_cli("status", "--db", str(db), "--config", str(empty_config))
         empty_ok = empty.returncode == 0
         empty_detail = ""
         if empty_ok:

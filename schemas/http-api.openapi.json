@@ -1634,7 +1634,7 @@
                           },
                           "windows": {
                             "type": "array",
-                            "description": "Latest reading per quota window — every measured window surfaced, none collapsed into reset_at. Entries carry reset_at, per-window derived state, and a fresh flag; ordered by upcoming reset (soonest first, unknown last).",
+                            "description": "Latest reading per quota window \u2014 every measured window surfaced, none collapsed into reset_at. Entries carry reset_at, per-window derived state, and a fresh flag; ordered by upcoming reset (soonest first, unknown last).",
                             "items": {
                               "type": "object",
                               "properties": {
@@ -2012,6 +2012,772 @@
           },
           "422": {
             "description": "Invalid required-agent list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats": {
+      "get": {
+        "operationId": "listSeats",
+        "summary": "Enumerate configured + observed seat identities with current state (read-only, gh-110)",
+        "responses": {
+          "200": {
+            "description": "Seat list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "generated_at",
+                    "seat_count",
+                    "seats"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.seats.v1"
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "seat_count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "seats": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "identity",
+                          "state",
+                          "reset_at",
+                          "windows"
+                        ],
+                        "properties": {
+                          "identity": {
+                            "$ref": "#/components/schemas/Identity"
+                          },
+                          "state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ]
+                          },
+                          "reset_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "windows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            }
+                          },
+                          "freshness": {
+                            "type": "object"
+                          },
+                          "latest_observed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "availability": {
+                            "type": "object"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Read token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats/{provider}/{seat}/series": {
+      "get": {
+        "operationId": "getSeatSeries",
+        "summary": "Per-window usage time series for one seat (read-only, gh-110)",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "seat",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Filter to one series by limit_kind/window key"
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "ISO-8601 lower bound on observed_at (inclusive)"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "ISO-8601 upper bound on observed_at (inclusive)"
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Downsample interval (15m, 1h, PT6H); last point per bucket wins",
+            "examples": [
+              "1h",
+              "PT6H",
+              "1d"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-window time series",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "identity",
+                    "series"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.series.v1"
+                    },
+                    "identity": {
+                      "$ref": "#/components/schemas/Identity"
+                    },
+                    "from": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "to": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "bucket_seconds": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "series": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "key",
+                          "window_label",
+                          "source",
+                          "point_count",
+                          "points"
+                        ],
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "description": "Series identifier: limit_kind/model when present, else window label"
+                          },
+                          "window_label": {
+                            "type": "string"
+                          },
+                          "unit": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "window": {
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "source": {
+                            "enum": [
+                              "journal",
+                              "rollup"
+                            ],
+                            "description": "journal = raw observations; rollup = daily aggregate rows predating raw retention"
+                          },
+                          "point_count": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "points": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "observed_at": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                },
+                                "day": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "used": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "min_used": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "max_used": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "limit": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "remaining": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "reset_at": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "format": "date-time"
+                                },
+                                "state": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "observation_count": {
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "provenance": {
+                                  "type": "object"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed from/to/bucket, or ambiguous seat account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Read token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown seat identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/snapshots": {
+      "get": {
+        "operationId": "getFleetSnapshots",
+        "summary": "Point-in-time fleet reconstruction (read-only, gh-110)",
+        "description": "With `at`: fleet state reconstructed from the freshest evidence at that instant. With `from`/`to`: fleet state evaluated at every distinct observation instant in the range (max 240 evenly spaced).",
+        "parameters": [
+          {
+            "name": "at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "Single instant to reconstruct; cannot be combined with from/to"
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "ISO-8601 lower bound on observed_at (inclusive)"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "ISO-8601 upper bound on observed_at (inclusive)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fleet snapshot(s)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schema_version": {
+                      "enum": [
+                        "metewright.fleet-snapshot.v1",
+                        "metewright.fleet-snapshots.v1"
+                      ]
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "from": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "to": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "seats": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "identity",
+                          "state",
+                          "reset_at",
+                          "windows"
+                        ],
+                        "properties": {
+                          "identity": {
+                            "$ref": "#/components/schemas/Identity"
+                          },
+                          "state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ]
+                          },
+                          "reset_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "windows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            }
+                          },
+                          "freshness": {
+                            "type": "object"
+                          },
+                          "latest_observed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "availability": {
+                            "type": "object"
+                          }
+                        }
+                      }
+                    },
+                    "snapshots": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "at",
+                          "seats"
+                        ],
+                        "properties": {
+                          "at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "seats": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "identity",
+                                "state",
+                                "reset_at",
+                                "windows"
+                              ],
+                              "properties": {
+                                "identity": {
+                                  "$ref": "#/components/schemas/Identity"
+                                },
+                                "state": {
+                                  "enum": [
+                                    "available",
+                                    "constrained",
+                                    "exhausted",
+                                    "expired",
+                                    "disabled",
+                                    "unknown"
+                                  ]
+                                },
+                                "reset_at": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "format": "date-time"
+                                },
+                                "windows": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object"
+                                  }
+                                },
+                                "freshness": {
+                                  "type": "object"
+                                },
+                                "latest_observed_at": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "format": "date-time"
+                                },
+                                "availability": {
+                                  "type": "object"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed range or at combined with from/to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Read token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/history": {
+      "get": {
+        "operationId": "getHistory",
+        "summary": "Raw observation export with filters; parity with `metewright history` (read-only, gh-110)",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "seat",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "signal",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Signal type filter (e.g. quota_usage); 'type' is an accepted alias"
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "ISO-8601 lower bound on observed_at (inclusive)"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "ISO-8601 upper bound on observed_at (inclusive)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Filtered observation readings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "generated_at",
+                    "filters",
+                    "count",
+                    "readings"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.history.v1"
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "filters": {
+                      "type": "object"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "readings": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "observed_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "observation_id": {
+                            "type": "string"
+                          },
+                          "identity": {
+                            "$ref": "#/components/schemas/Identity"
+                          },
+                          "provenance": {
+                            "type": "object"
+                          },
+                          "unit": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "window": {
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "window_label": {
+                            "type": "string"
+                          },
+                          "used": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "limit": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "reset_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "facts": {
+                            "type": "object"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed from/to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Read token required",
             "content": {
               "application/json": {
                 "schema": {
