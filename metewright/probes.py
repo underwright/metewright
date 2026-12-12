@@ -1498,9 +1498,7 @@ def devin_user_status_url(options: dict, api_server: str | None) -> str:
     if override:
         host = urllib.parse.urlsplit(override).hostname
         if host not in {"127.0.0.1", "localhost", "::1"}:
-            raise DevinConfigurationError(
-                "Devin api_server_url override is restricted to loopback test servers"
-            )
+            raise DevinConfigurationError("Devin api_server_url override is restricted to loopback test servers")
         base = override
     else:
         base = api_server or DEVIN_DEFAULT_API_SERVER

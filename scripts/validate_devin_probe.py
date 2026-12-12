@@ -14,6 +14,7 @@ Requirements: the metewright console script on PATH or beside the running
 python (the project .venv). No live network: "live" cases hit a loopback
 Connect-RPC stub; fixtures simulate the provider response.
 """
+
 import json
 import os
 import shutil
@@ -223,9 +224,7 @@ def main():
         loopback = f"http://127.0.0.1:{server.server_address[1]}"
 
         creds = tmp_path / "credentials.toml"
-        creds.write_text(
-            f'windsurf_api_key = "{CANARY}"\napi_server_url = "{loopback}"\n', encoding="utf-8"
-        )
+        creds.write_text(f'windsurf_api_key = "{CANARY}"\napi_server_url = "{loopback}"\n', encoding="utf-8")
 
         live_db = tmp_path / "live.db"
         DevinHandler.behavior = "ok"
@@ -247,8 +246,10 @@ def main():
         )
 
         behavior_cases = (
-            ("auth", "auth_expired"), ("rate", "rate_limited"),
-            ("error", "provider_error"), ("malformed", "provider_error"),
+            ("auth", "auth_expired"),
+            ("rate", "rate_limited"),
+            ("error", "provider_error"),
+            ("malformed", "provider_error"),
         )
         for behavior, klass in behavior_cases:
             db = tmp_path / f"{behavior}.db"
