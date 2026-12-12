@@ -16,7 +16,7 @@ from metewright.derive import (
     utc_now,
     window_label,
 )
-from metewright.service import status_document
+from metewright.service import seat_config_map, status_document
 
 MAX_SNAPSHOT_POINTS = 240
 
@@ -61,6 +61,9 @@ def seats_document(store, config):
             "state": seat["state"],
             "reset_at": seat["reset_at"],
             "windows": seat.get("windows", []),
+            "capabilities": seat.get("capabilities"),
+            "plan": seat.get("plan"),
+            "source": seat.get("source"),
             "freshness": seat["freshness"],
             "latest_observed_at": seat["latest_observed_at"],
         }
@@ -216,9 +219,23 @@ def series_document(store, provider, account, seat, window_filter=None, from_dt=
 
 
 def _fleet_snapshot_at(store, config, grouped, at):
-    """Fleet state reconstructed at instant `at` (freshest-prior evidence)."""
+    """Fleet state reconstructed at instant `at` (freshest-prior evidence).
+
+    Registry seats join the enumeration only once registered (`created_at`),
+    and a disabled seat drops out only at instants at/after its disable time
+    (`updated_at`) — yesterday's snapshot still contains a seat disabled today.
+    """
+    seat_configs = seat_config_map(store, config)
+    active_keys = set()
+    for key, row in seat_configs.items():
+        registered_at = row.get("registered_at")
+        if registered_at and parse_time(registered_at, "registered_at") > at:
+            continue
+        if row["disabled"] and row.get("updated_at") and parse_time(row["updated_at"], "updated_at") <= at:
+            continue
+        active_keys.add(key)
     seats = []
-    for key in sorted(set(grouped) | {(s["provider"], s.get("account"), s["seat"]) for s in config.get("seats", [])}):
+    for key in sorted(set(grouped) | active_keys):
         provider, account, seat = key
         prior = [o for o in grouped.get(key, []) if parse_time(o["observed_at"], "observed_at") <= at]
         snapshot = snapshot_document(key, prior, at)
@@ -283,7 +300,12 @@ def snapshots_document(store, config, at=None, from_dt=None, to_dt=None):
 
 
 def history_document(store, provider=None, seat=None, account=None, signal_type=None, from_dt=None, to_dt=None):
-    """`/v1/history` — raw observation export, parity with `metewright history`."""
+    """`/v1/history` — raw observation export, parity with `metewright history`.
+
+    Operator notes posted via `/v1/observations/annotate` ride along as an
+    `annotations` list so timeline views render events, not just curves.
+    """
+    annotations = store.observation_annotations()
     readings = []
     for entry in store.journal():
         observation = entry["observation"]
@@ -307,6 +329,7 @@ def history_document(store, provider=None, seat=None, account=None, signal_type=
             {
                 "observed_at": observation["observed_at"],
                 "observation_id": observation["observation_id"],
+                "annotations": annotations.get(observation["observation_id"], []),
                 "identity": {
                     "provider": identity.get("provider"),
                     "account": identity.get("account"),
