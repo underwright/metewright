@@ -94,6 +94,9 @@ jobs:
       - name: Run dashboard validation harness
         run: python scripts/validate_dashboard.py
 
+      - name: Run web UI validation harness
+        run: python scripts/validate_web_ui.py
+
       - name: Run store contract validation harness
         run: python scripts/validate_store_contract.py
 
