@@ -183,7 +183,7 @@ def main():
                 and all(item["accepted"] for item in summary["ingest_outcomes"])
             )
         failures += not report(
-            "positive: replayable Claude Code collection emits and journals three quota windows plus seat state and account details",
+            "positive: replayable Claude Code collection journals quota windows, seat state, and account details",
             collect_ok,
             collect.stderr or collect.stdout,
         )
