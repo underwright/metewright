@@ -14,6 +14,10 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
+from opentelemetry.trace import Status, StatusCode
+
+from metewright.telemetry import init_telemetry
+
 log = logging.getLogger(__name__)
 
 SHIP_SCHEMA = "metewright.observation-batch.v1"
@@ -74,6 +78,27 @@ def _post_batch(
 
 
 def _ship_loop(store, endpoint: str, batch_size: int, timeout: float, token: str | None, node: str) -> dict:
+    started = time.monotonic()
+    with init_telemetry().start_as_current_span("ship.endpoint") as span:
+        span.set_attribute("ship.endpoint", endpoint)
+        result = _ship_loop_inner(store, endpoint, batch_size, timeout, token, node)
+        duration_ms = (time.monotonic() - started) * 1000
+        span.set_attributes(
+            {"ship.status": result["status"], "ship.shipped": result.get("shipped", 0), "ship.duration_ms": duration_ms}
+        )
+        if result["status"] != "ok":
+            span.set_status(Status(StatusCode.ERROR, result["status"]))
+        log.info(
+            "ship %s: status=%s shipped=%d in %.0fms",
+            endpoint,
+            result["status"],
+            result.get("shipped", 0),
+            duration_ms,
+        )
+        return result
+
+
+def _ship_loop_inner(store, endpoint: str, batch_size: int, timeout: float, token: str | None, node: str) -> dict:
     cursor = store.ship_cursor(endpoint)
     shipped = 0
     last_sequence = cursor

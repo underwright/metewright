@@ -87,6 +87,33 @@ fails — one dead member never blocks shipping to the rest. A total failure
 reports `failed_members` and `attempts` and leaves the cursor unadvanced, so
 the next run re-sends the same idempotency keys (safe to re-run).
 
+## Telemetry & diagnostics
+
+Diagnostics are designed to work with **stderr alone** — no collector required.
+
+- **Logging**: stderr at INFO by default (`MW_LOG_LEVEL=DEBUG` or `-v` for
+  DEBUG). stdout always stays pure JSON. Under the collector unit, stderr
+  lands in journald; `metewright serve` run by hand writes to its own
+  stderr (e.g. `nohup ... >> ~/.metewright/serve.log`).
+- **Per-request lines**: every HTTP request logs
+  `METHOD path -> status in N ms` (logger `metewright.server`) — enough to
+  spot slow endpoints and correlate failures without a tracer.
+- **Crash path**: an unhandled exception in a request handler logs the full
+  traceback (`unhandled error in METHOD path`) and answers
+  `500 {"error":"internal_error"}` instead of silently dropping the
+  connection. Client disconnects log a warning, not a crash.
+- **Perf signals**: `status_document` logs seats/derivation time at DEBUG;
+  `collect.cycle` and `ship.endpoint` carry durations on their spans and
+  INFO summaries.
+- **OpenTelemetry**: spans exist for `cli.<command>`, `http.request`
+  (method/path/status/duration), `collect.cycle` (task/ok/error counts,
+  duration), `probe.collect` (probe/discovery/result), `ship.endpoint`
+  (status/shipped/duration), `monitor` internals. Export when
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set (OTLP/HTTP) or `MW_OTEL_CONSOLE=1`
+  for local debugging; either way every span end is also logged at DEBUG.
+- **Validate**: `python scripts/validate_telemetry.py` and
+  `pytest tests/test_server_telemetry.py`.
+
 ## Seat-auth loop
 
 A seat whose credentials lapse reports `seat_state: expired`, which the

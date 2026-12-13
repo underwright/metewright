@@ -1,6 +1,11 @@
+import functools
 import json
+import logging
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
+
+from opentelemetry.trace import Status, StatusCode
 
 from metewright.agents import agents_status_document, validate_required
 from metewright.api import (
@@ -29,9 +34,51 @@ from metewright.series import (
 )
 from metewright.service import quotas_document, seat_config_map, status_document
 from metewright.store import IdempotencyConflictError
+from metewright.telemetry import init_telemetry
 from metewright.validation import validate_observation
 
 MAX_BODY_BYTES = 1024 * 1024
+
+log = logging.getLogger(__name__)
+
+
+def _traced_request(fn):
+    """Per-request telemetry: INFO log line + OTel span + 500 on unhandled error.
+
+    Every request logs `METHOD path -> status in N ms` so crash diagnosis and
+    slow-endpoint analysis work from stderr alone; the span carries the same
+    attributes for OTLP collectors. An unhandled exception is logged with a
+    traceback and answered 500 instead of silently dropping the connection.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(self):
+        method = fn.__name__[3:].upper()
+        path = urlsplit(self.path).path
+        started = time.monotonic()
+        self._mw_status = None
+        with init_telemetry().start_as_current_span("http.request") as span:
+            span.set_attributes({"http.method": method, "http.path": path})
+            try:
+                fn(self)
+            except (BrokenPipeError, ConnectionResetError):
+                log.warning("client disconnected mid-request: %s %s", method, path)
+            except Exception as exc:
+                span.record_exception(exc)
+                log.exception("unhandled error in %s %s", method, path)
+                if self._mw_status is None:
+                    try:
+                        self._send_json(500, {"error": "internal_error"})
+                    except Exception:
+                        log.warning("could not send 500 response for %s %s", method, path, exc_info=True)
+            duration_ms = (time.monotonic() - started) * 1000
+            status = self._mw_status or 0
+            span.set_attributes({"http.status_code": status, "http.duration_ms": round(duration_ms, 1)})
+            if status >= 500:
+                span.set_status(Status(StatusCode.ERROR, f"http {status}"))
+            log.info("%s %s -> %s in %.1fms", method, path, status or "-", duration_ms)
+
+    return wrapper
 
 
 def make_handler(store, config):
@@ -39,6 +86,7 @@ def make_handler(store, config):
         server_version = "metewright/0.1"
 
         def _send_json(self, status_code: int, payload: dict, cache_control: str | None = None):
+            self._mw_status = status_code
             body = json.dumps(payload, indent=2).encode("utf-8")
             self.send_response(status_code)
             self.send_header("Content-Type", "application/json")
@@ -49,6 +97,7 @@ def make_handler(store, config):
             self.wfile.write(body)
 
         def _send_html(self, status_code: int, body: str):
+            self._mw_status = status_code
             payload = body.encode("utf-8")
             self.send_response(status_code)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -93,6 +142,7 @@ def make_handler(store, config):
                 return False
             return True
 
+        @_traced_request
         def do_GET(self):
             parsed = urlsplit(self.path)
             query = parse_qs(parsed.query)
@@ -273,6 +323,7 @@ def make_handler(store, config):
                 return
             self._send_json(200, forecast_document(store, config, horizon_seconds, now), "private, max-age=15")
 
+        @_traced_request
         def do_POST(self):
             parsed = urlsplit(self.path)
             allocation_parts = parsed.path.strip("/").split("/")
@@ -437,6 +488,7 @@ def make_handler(store, config):
                 "no-store",
             )
 
+        @_traced_request
         def do_PUT(self):
             parsed = urlsplit(self.path)
             if parsed.path != "/v1/seats":
@@ -453,6 +505,7 @@ def make_handler(store, config):
                 return
             self._send_json(status_code, response, "no-store")
 
+        @_traced_request
         def do_DELETE(self):
             parsed = urlsplit(self.path)
             query = parse_qs(parsed.query)
@@ -478,6 +531,7 @@ def serve(store, config, host: str, port: int):
     server = HTTPServer((host, port), make_handler(store, config))
     actual_host, actual_port = server.server_address[:2]
     print(f"metewright serving http://{actual_host}:{actual_port}", flush=True)
+    log.info("metewright serving http://%s:%s", actual_host, actual_port)
     try:
         server.serve_forever()
     finally:

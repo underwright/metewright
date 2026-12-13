@@ -7,6 +7,7 @@ observations plus a collector-health record, and report per-task outcomes.
 """
 
 import logging
+import time
 
 from metewright.alerts import emit_alerts, resolve_alerts, retry_pending_alerts
 from metewright.config import normalize_probe_config
@@ -176,7 +177,22 @@ def collect_now(store, config: dict, probe_name: str | None = None) -> dict:
         tasks = [task for task in tasks if task["probe"] == probe_name]
     if not tasks:
         raise ValueError("no configured probes found in config")
-    collections = [run_collection_task(store, task["probe"], task["options"], task.get("alerts")) for task in tasks]
+    started = time.monotonic()
+    with init_telemetry().start_as_current_span("collect.cycle") as span:
+        span.set_attributes({"collect.tasks": len(tasks), "collect.probe_filter": probe_name or ""})
+        collections = [run_collection_task(store, task["probe"], task["options"], task.get("alerts")) for task in tasks]
+        errors = sum(1 for item in collections if item["status"] == "error")
+        duration_ms = (time.monotonic() - started) * 1000
+        span.set_attributes(
+            {"collect.ok": len(collections) - errors, "collect.errors": errors, "collect.duration_ms": duration_ms}
+        )
+    log.info(
+        "collect cycle complete: %d task(s), %d ok, %d error in %.0fms",
+        len(collections),
+        len(collections) - errors,
+        errors,
+        duration_ms,
+    )
     return {
         "schema_version": "metewright.collect.v1",
         "generated_at": format_time(utc_now()),

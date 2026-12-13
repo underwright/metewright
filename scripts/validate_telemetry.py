@@ -3,17 +3,26 @@
 
 Positive: a collect run emits structured stderr logs naming the probe, and
 DEBUG level surfaces span-completion diagnostics.
+Positive: `metewright serve` logs startup + per-request lines with
+method/path/status/duration, and DEBUG surfaces http.request span completion.
 Negative: a misconfigured probe emits WARNING lines carrying the error_class
 and a failure_observation log — while a clean run emits no ERROR lines.
 Stdout must stay pure JSON in every case.
+
+The unhandled-exception path (500 + traceback log) is unit-covered by
+tests/test_server_telemetry.py — it cannot be triggered from outside the
+process.
 """
 
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,7 +76,7 @@ def main() -> int:
         )
         failures += not report(
             "positive: INFO log names the probe and its result",
-            "metewright.cli" in ok_run.stderr and "fixture" in ok_run.stderr,
+            "metewright.collection" in ok_run.stderr and "fixture" in ok_run.stderr,
             (ok_run.stderr or "")[:200],
         )
         failures += not report(
@@ -123,6 +132,96 @@ def main() -> int:
             "positive: failure_observation creation is logged",
             "failure" in fail_run.stderr.lower(),
             (fail_run.stderr or "")[:300],
+        )
+
+        # HTTP surface: startup + per-request telemetry in server stderr.
+        serve_config = Path(tmp) / "config.json"
+        serve_config.write_text(json.dumps({"schema_version": "metewright.config.v1", "seats": []}), encoding="utf-8")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        serve_db = Path(tmp) / "serve.db"
+        server = subprocess.Popen(
+            [
+                *cli(),
+                "serve",
+                "--db",
+                str(serve_db),
+                "--config",
+                str(serve_config),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**os.environ},
+        )
+        try:
+            started = False
+            for _ in range(50):
+                if server.poll() is not None:
+                    break
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/status", timeout=2)
+                    started = True
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            failures += not report("positive: serve starts for request telemetry", started)
+            if started:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/status", timeout=5)
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/forecast", timeout=5)
+        finally:
+            server.terminate()
+            _, serve_err = server.communicate(timeout=10)
+        failures += not report(
+            "positive: serve logs startup bind line",
+            "metewright serving http://127.0.0.1" in serve_err,
+            (serve_err or "")[:200],
+        )
+        failures += not report(
+            "positive: per-request INFO lines carry method/path/status/duration",
+            "GET /v1/status -> 200" in serve_err and "ms" in serve_err and "GET /v1/forecast -> 200" in serve_err,
+            (serve_err or "")[:300],
+        )
+
+        server_debug = subprocess.Popen(
+            [
+                *cli(),
+                "serve",
+                "--db",
+                str(serve_db),
+                "--config",
+                str(serve_config),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "MW_LOG_LEVEL": "DEBUG"},
+        )
+        try:
+            for _ in range(50):
+                if server_debug.poll() is not None:
+                    break
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/status", timeout=2)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+        finally:
+            server_debug.terminate()
+            _, debug_err = server_debug.communicate(timeout=10)
+        failures += not report(
+            "positive: DEBUG surfaces http.request span completion with attrs",
+            "span http.request ended" in debug_err and "http.status_code" in debug_err,
+            (debug_err or "")[:300],
         )
 
     print()
