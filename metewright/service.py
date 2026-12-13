@@ -24,6 +24,7 @@ def status_document(store, config: dict) -> dict:
                 "identity": {"provider": provider, "account": account, "seat": seat},
                 "state": snapshot["state"]["value"],
                 "reset_at": snapshot["reset_at"]["value"],
+                "windows": snapshot["windows"],
                 "availability": snapshot["availability"],
                 "provenance": snapshot["state"]["provenance"],
                 "latest_provenance": latest_observation["provenance"] if latest_observation else None,

@@ -134,7 +134,7 @@ def derive_state(observations, now: datetime):
                 ),
             )
         ]
-    selected = sorted(strongest_candidates, key=lambda item: item["basis"])[0]
+    selected = min(strongest_candidates, key=lambda item: _selection_key(item, now))
     return {
         "state": selected["state"],
         "reset_at": selected["reset_at"],
@@ -198,6 +198,95 @@ def capacity_signal_key(signal):
     facts = signal.get("facts", {})
     window_identity = (facts.get("limit_kind"), facts.get("model")) if signal["type"] == "quota_usage" else (None, None)
     return (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"), *window_identity)
+
+
+def _selection_key(item, now: datetime):
+    """Deterministic seat-level `reset_at` pick among equally-strong candidates.
+
+    Candidates that tie on freshness, provenance precedence, and derived state
+    differ only by which quota window they measure (e.g. a 5h session bucket
+    and a weekly bucket reported in the same cycle). The seat-level `reset_at`
+    is the EARLIEST UPCOMING reset in that tier — the next point in time at
+    which any measured window replenishes. Candidates reporting no reset sort
+    last; ties fall back to signal identity and observation id so the result
+    never depends on iteration order. Every window's own reset is exposed
+    separately via `quota_windows_document` / the snapshot `windows` list.
+    """
+    reset_at = item["reset_at"]
+    if reset_at is None:
+        rank, stamp = 2, 0.0
+    else:
+        parsed = parse_time(reset_at, "facts.reset_at")
+        rank, stamp = (0, parsed.timestamp()) if parsed > now else (1, -parsed.timestamp())
+    signal = item["observation"]["signal"]
+    return (
+        rank,
+        stamp,
+        str(capacity_signal_key(signal)),
+        item["observation"].get("observation_id") or "",
+    )
+
+
+def window_label(signal) -> str:
+    facts = signal.get("facts", {})
+    window = signal.get("window") or {}
+    return str(facts.get("limit_kind") or facts.get("model") or window.get("duration") or window.get("kind") or "quota")
+
+
+def quota_windows_document(observations, now: datetime):
+    """Latest reading per quota window — every window surfaced, none dropped.
+
+    One entry per distinct capacity-signal key (type/unit/window/limit_kind/
+    model); each carries the window's own `reset_at`, its derived state, and
+    a `fresh` flag so consumers can weight evidence. Stale readings are
+    retained for visibility but flagged `fresh: false`. Ordered by upcoming
+    reset (soonest first, unknown last), then signal identity — a fully
+    deterministic order.
+    """
+    entries = []
+    for observation in latest_capacity_signals(observations):
+        signal = observation["signal"]
+        if signal["type"] != "quota_usage":
+            continue
+        observed_at = parse_time(observation["observed_at"], "observed_at")
+        stale_after = parse_time(observation["stale_after"], "stale_after")
+        facts = signal.get("facts", {})
+        used = facts.get("used")
+        limit = facts.get("limit")
+        remaining = limit - used if isinstance(used, (int, float)) and isinstance(limit, (int, float)) else None
+        state, _ = observation_state(observation)
+        entries.append(
+            (
+                capacity_signal_key(signal),
+                {
+                    "window_label": window_label(signal),
+                    "unit": signal.get("unit"),
+                    "window": signal.get("window"),
+                    "used": used,
+                    "limit": limit,
+                    "remaining": remaining,
+                    "state": state,
+                    "reset_at": facts.get("reset_at"),
+                    "observed_at": observation["observed_at"],
+                    "stale_after": observation["stale_after"],
+                    "fresh": observed_at - now <= CLOCK_SKEW_TOLERANCE and now <= stale_after,
+                    "provenance": observation["provenance"],
+                    "facts": facts,
+                },
+            )
+        )
+
+    def sort_key(pair):
+        key, entry = pair
+        reset_at = entry["reset_at"]
+        if reset_at is None:
+            rank, stamp = 2, 0.0
+        else:
+            parsed = parse_time(reset_at, "facts.reset_at")
+            rank, stamp = (0, parsed.timestamp()) if parsed > now else (1, -parsed.timestamp())
+        return (rank, stamp, str(key), entry["observed_at"])
+
+    return [entry for _, entry in sorted(entries, key=sort_key)]
 
 
 def latest_capacity_signals(observations):
@@ -273,6 +362,7 @@ def snapshot_document(identity, observations, now: datetime):
             "observed_at": state_observed_at,
             "stale_after": state_stale_after,
         },
+        "windows": quota_windows_document(observations, now),
         "signals": signals,
         "availability": availability_projection(observations, now),
         "prediction": analyze_burn_rate(observations, now)["prediction"],

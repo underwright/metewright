@@ -117,6 +117,89 @@
         }
       }
     },
+    "windows": {
+      "type": "array",
+      "description": "Latest reading per quota window — every measured window surfaced, none collapsed into the seat-level reset_at. Each entry carries its own reset_at, derived state, and a fresh flag; stale readings are retained but flagged. Ordered by upcoming reset (soonest first, unknown last), then signal identity. The seat-level reset_at is the earliest upcoming reset among the freshest, strongest evidence tier for the derived state.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "window_label",
+          "unit",
+          "window",
+          "used",
+          "limit",
+          "remaining",
+          "state",
+          "reset_at",
+          "observed_at",
+          "stale_after",
+          "fresh",
+          "provenance",
+          "facts"
+        ],
+        "properties": {
+          "window_label": {
+            "type": "string",
+            "description": "Human label: limit_kind, model, or window duration/kind."
+          },
+          "unit": {
+            "type": ["string", "null"]
+          },
+          "window": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["kind", "duration"],
+            "properties": {
+              "kind": {
+                "enum": ["rolling", "daily", "weekly", "monthly", "billing_period", "per_request", "unknown"]
+              },
+              "duration": {
+                "type": ["string", "null"],
+                "minLength": 1
+              }
+            }
+          },
+          "used": {
+            "type": ["number", "null"]
+          },
+          "limit": {
+            "type": ["number", "null"]
+          },
+          "remaining": {
+            "type": ["number", "null"],
+            "description": "limit - used when both are numeric."
+          },
+          "state": {
+            "enum": ["available", "constrained", "exhausted", "expired", "disabled", "unknown"],
+            "description": "Per-window derived state from this reading alone."
+          },
+          "reset_at": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stale_after": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "fresh": {
+            "type": "boolean",
+            "description": "Whether this reading is within its freshness window at snapshot time."
+          },
+          "provenance": {
+            "$ref": "#/$defs/provenance"
+          },
+          "facts": {
+            "type": "object",
+            "description": "Raw quota facts including group, limit_kind, and model when present."
+          }
+        }
+      }
+    },
     "signals": {
       "type": "array",
       "description": "Extensible capacity-signal list. quota_usage is the first signal type; later capacity classes add entries rather than migrating the snapshot shape.",
