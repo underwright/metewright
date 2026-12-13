@@ -13,6 +13,21 @@ Each provider/account/seat row shows:
 - deterministic burn rate and predicted exhaustion, explicitly labeled as inference;
 - manual attestation controls for `available`, `exhausted`, and `disabled`, with an optional reset time.
 
+## Fleet filtering and trend controls
+
+A filter toolbar above the fleet table narrows rows without reloading:
+
+- **Show** — `available`, `limited / constrained`, `exhausted`, `expired`, `unknown`, `disabled`,
+  `stale evidence`, or `may run out soon` (predicted exhaustion inside the configured threshold);
+- **Runs out <** — a duration such as `30m`, `2h`, `1d` restricting rows (and the exhaustion-risk ribbon)
+  to seats whose inferred `projected_exhausted_at` falls within it;
+- **Trend window** — the lookback window passed to `/v1/forecast?window=` for the burn-rate trend
+  (default `6h`). Shorter windows react faster to recent usage but require denser evidence; a window too
+  narrow to hold enough observations simply yields no projection rather than a fabricated one.
+
+Durations use `s`/`m`/`h`/`d` suffixes. Values persist for the browser session and the applied trend window
+is echoed per row (`inference (…, trend over 1h)`).
+
 The first page load is server-rendered when the service has no authentication configured, so fixture fleets are visible without JavaScript execution. The browser then refreshes `/v1/status` and `/v1/forecast?horizon=24h` every 30 seconds and re-renders rows using DOM text nodes rather than HTML injection.
 
 ## Authentication and data minimization

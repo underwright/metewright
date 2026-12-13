@@ -326,6 +326,47 @@ def main():
                 str(bad_horizon),
             )
 
+            wide_window = request_json(base + "/v1/forecast?horizon=24h&window=3h")
+            wide_ok = wide_window[0] == 200
+            wide_detail = str(wide_window)
+            if wide_ok:
+                seats = {item["identity"]["seat"]: item for item in wide_window[1]["seats"]}
+                inference = seats.get("primary", {}).get("inference", {})
+                wide_ok = (
+                    inference.get("window_seconds") == 10800 and inference.get("projected_exhausted_at") is not None
+                )
+                wide_detail = f"inference={inference}"
+            failures += not report(
+                "positive: forecast window=3h recomputes the burn trend over a 3-hour lookback",
+                wide_ok,
+                wide_detail,
+            )
+
+            narrow_window = request_json(base + "/v1/forecast?horizon=24h&window=10m")
+            narrow_ok = narrow_window[0] == 200
+            narrow_detail = str(narrow_window)
+            if narrow_ok:
+                seats = {item["identity"]["seat"]: item for item in narrow_window[1]["seats"]}
+                inference = seats.get("primary", {}).get("inference", {})
+                narrow_ok = (
+                    inference.get("window_seconds") == 600
+                    and inference.get("projected_exhausted_at") is None
+                    and inference.get("confidence") == "low"
+                )
+                narrow_detail = f"inference={inference}"
+            failures += not report(
+                "negative: forecast window too narrow to hold history yields no projection (window honored)",
+                narrow_ok,
+                narrow_detail,
+            )
+
+            bad_window = request_json(base + "/v1/forecast?horizon=24h&window=bogus")
+            failures += not report(
+                "negative: malformed forecast window is rejected",
+                bad_window[0] == 400 and bad_window[1].get("error") == "invalid_window",
+                str(bad_window),
+            )
+
             pick_request = {
                 "estimated_cost": {"unit": "requests", "amount": 10},
                 "requirements": {"min_context_tokens": 100000, "model_tier": "heavy", "features": ["vision"]},

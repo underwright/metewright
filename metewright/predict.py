@@ -51,8 +51,8 @@ def choose_series(groups):
     return sorted(candidates, key=lambda item: (item[0], item[1]))[-1][2]
 
 
-def positive_rates(series, now):
-    points = [item for item in series if now - WINDOW <= parse_time(item["observed_at"]) <= now + timedelta(minutes=5)]
+def positive_rates(series, now, window=WINDOW):
+    points = [item for item in series if now - window <= parse_time(item["observed_at"]) <= now + timedelta(minutes=5)]
     rates = []
     for previous, current in zip(points, points[1:]):
         elapsed = (parse_time(current["observed_at"]) - parse_time(previous["observed_at"])).total_seconds()
@@ -92,7 +92,15 @@ def learn_reset_cadence(observations):
     return {"seconds": mean, "confidence": "high" if variance <= 0.1 else "medium" if variance <= 0.3 else "low"}
 
 
-def analyze_burn_rate(observations, now):
+def _format_window(window):
+    seconds = window.total_seconds()
+    if seconds < 3600:
+        return f"{seconds / 60:g}m"
+    return f"{seconds / 3600:g}h"
+
+
+def analyze_burn_rate(observations, now, window=None):
+    window = window or WINDOW
     series = choose_series(grouped_quota(observations))
     result = {
         "prediction": None,
@@ -101,6 +109,7 @@ def analyze_burn_rate(observations, now):
         "latest_quota": series[-1] if series else None,
         "burn_rate_per_second": None,
         "reset_cadence": learn_reset_cadence(observations),
+        "window_seconds": int(window.total_seconds()),
     }
     if not series:
         result["assumptions"].append("no quota usage evidence")
@@ -109,7 +118,7 @@ def analyze_burn_rate(observations, now):
     if now > parse_time(latest["stale_after"]):
         result["assumptions"].append("latest quota evidence is stale")
         return result
-    points, rates = positive_rates(series, now)
+    points, rates = positive_rates(series, now, window)
     if len(points) < 3 or len(rates) < 2:
         result["assumptions"].append("insufficient burn-rate observations for exhaustion projection")
         return result
@@ -139,7 +148,7 @@ def analyze_burn_rate(observations, now):
     else:
         confidence = "low"
     result["confidence"] = confidence
-    result["assumptions"].append("current 6h moving-average burn rate remains constant")
+    result["assumptions"].append(f"current {_format_window(window)} moving-average burn rate remains constant")
     if result["reset_cadence"]:
         result["assumptions"].append(f"learned reset cadence is {round(result['reset_cadence']['seconds'])} seconds")
     result["prediction"] = {

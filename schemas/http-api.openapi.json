@@ -423,6 +423,14 @@
                         "null"
                       ],
                       "description": "Positive-weighted deterministic burn rate in quota units per hour; null when evidence is insufficient. Inference, not a fact."
+                    },
+                    "window_seconds": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1,
+                      "description": "Lookback window (seconds) the burn-rate trend was computed over; null when inference was skipped."
                     }
                   }
                 },
@@ -1175,6 +1183,21 @@
                 "7d"
               ]
             }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "6h",
+              "description": "Lookback window for the burn-rate trend, e.g. 30m, 1h, 6h. Shorter windows react faster but need denser evidence; too-narrow windows yield no projection.",
+              "examples": [
+                "30m",
+                "1h",
+                "6h"
+              ]
+            }
           }
         ],
         "responses": {
@@ -1276,6 +1299,14 @@
                                   "null"
                                 ],
                                 "description": "Positive-weighted deterministic burn rate in quota units per hour; null when evidence is insufficient. Inference, not a fact."
+                              },
+                              "window_seconds": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "minimum": 1,
+                                "description": "Lookback window (seconds) the burn-rate trend was computed over; null when inference was skipped."
                               }
                             }
                           },

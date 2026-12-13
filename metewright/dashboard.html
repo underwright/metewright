@@ -12,6 +12,8 @@ header{display:flex;justify-content:space-between;gap:1rem;align-items:start;fle
 h1{font-size:1.45rem;margin:.1rem 0}h2{font-size:1.05rem;margin:1.1rem 0 .4rem}.muted{color:#667085;font-size:.82rem}.inference{font-style:italic}
 a{color:var(--accent)}
 .toolbar{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;margin:.8rem 0;padding:.7rem;border:1px solid var(--line);border-radius:.55rem}
+.toolbar label{display:flex;gap:.35rem;align-items:center;font-size:.82rem;color:var(--muted)}
+.toolbar input,.toolbar select{font:inherit}
 input,button,select,textarea{font:inherit;border:1px solid var(--line);border-radius:.35rem;padding:.34rem .48rem;background:Canvas;color:CanvasText}
 textarea{font-family:ui-monospace,monospace;width:100%;min-height:5.5rem}
 button{cursor:pointer}button:hover{border-color:var(--accent)}button.danger{color:var(--bad)}
@@ -63,6 +65,25 @@ __AUTH_NOTICE__
   <div id="ops-strip" class="kv"></div>
   <h2>Exhaustion risk (next 24h, inference)</h2>
   <div id="forecast-ribbon" class="ribbon"></div>
+  <div class="toolbar" aria-label="fleet filters">
+    <label for="filter-state">Show
+      <select id="filter-state">
+        <option value="">all states</option>
+        <option value="available">available</option>
+        <option value="constrained">limited / constrained</option>
+        <option value="exhausted">exhausted</option>
+        <option value="expired">expired</option>
+        <option value="unknown">unknown</option>
+        <option value="disabled">disabled</option>
+        <option value="stale">stale evidence</option>
+        <option value="soon">may run out soon</option>
+      </select>
+    </label>
+    <label for="exhaust-within">Runs out &lt; <input id="exhaust-within" size="5" placeholder="24h" title="duration like 30m, 2h, 1d — restrict to seats predicted to exhaust within it"></label>
+    <label for="trend-window">Trend window <input id="trend-window" size="5" placeholder="6h" title="lookback window used for the burn-rate trend, e.g. 30m, 1h, 6h"></label>
+    <button id="apply-filters" type="button">Apply</button>
+    <span class="muted" id="filter-note"></span>
+  </div>
   <table aria-label="fleet capacity">
   <thead><tr><th>Provider / account / seat</th><th>State</th><th>Window resets</th><th>Last evidence provenance</th><th>Burn / predicted exhaustion</th><th>Last observation</th><th>Manual attestation</th></tr></thead>
   <tbody id="fleet-rows">__ROWS__</tbody>
@@ -155,11 +176,41 @@ function updateCountdowns(){document.querySelectorAll('[data-countdown]').forEac
 function esc(s){const d=document.createElement('div');d.textContent=s==null?'':String(s);return d.innerHTML;}
 
 /* ---------- fleet view ---------- */
+function parseDuration(v){
+ const s=(v||'').trim();if(!s)return null;
+ const m=s.match(/^(\d+(?:\.\d+)?)([smhd])$/);if(!m)return null;
+ return parseFloat(m[1])*{s:1,m:60,h:3600,d:86400}[m[2]];
+}
+function fmtDelta(seconds){
+ if(seconds<=0)return 'now';
+ const abs=Math.abs(seconds);
+ if(abs<3600)return Math.round(abs/60)+'m';
+ if(abs<86400)return (Math.round(abs/360)/10)+'h';
+ return (Math.round(abs/8640)/10)+'d';
+}
+function fmtDur(seconds){
+ if(!seconds)return '6h';
+ const m=seconds/60;
+ if(seconds<3600)return (Math.round(m*10)/10)+'m';
+ return (Math.round(seconds/360)/10)+'h';
+}
+function filters(){
+ return {
+  state:document.getElementById('filter-state').value,
+  within:parseDuration(document.getElementById('exhaust-within').value),
+  withinRaw:(document.getElementById('exhaust-within').value||'').trim(),
+  windowRaw:(document.getElementById('trend-window').value||'').trim(),
+ };
+}
+function secondsToExhaustion(row){
+ if(!row.projected_exhausted_at)return null;
+ return (new Date(row.projected_exhausted_at).getTime()-Date.now())/1000;
+}
 function collectRows(status,forecast){
  const forecasts=new Map((forecast.seats||[]).map(item=>[keyOf(item.identity),item]));
  return (status.seats||[]).map(seat=>{
   const item=forecasts.get(keyOf(seat.identity))||{};const inference=item.inference||{};
-  return {identity:seat.identity,state:seat.state,reset_at:seat.reset_at,windows:seat.windows||[],provenance:seat.latest_provenance||seat.provenance||{},freshness:seat.freshness||{},latest_observed_at:seat.latest_observed_at,observation_count:seat.observation_count,burn_rate_per_hour:inference.burn_rate_per_hour??null,projected_exhausted_at:inference.projected_exhausted_at??null,confidence:inference.confidence||'low',usage:(item.facts||{}).usage||{}};
+  return {identity:seat.identity,state:seat.state,reset_at:seat.reset_at,windows:seat.windows||[],provenance:seat.latest_provenance||seat.provenance||{},freshness:seat.freshness||{},latest_observed_at:seat.latest_observed_at,observation_count:seat.observation_count,burn_rate_per_hour:inference.burn_rate_per_hour??null,projected_exhausted_at:inference.projected_exhausted_at??null,confidence:inference.confidence||'low',window_seconds:inference.window_seconds??null,usage:(item.facts||{}).usage||{}};
  });
 }
 function renderRow(row){
@@ -171,7 +222,9 @@ function renderRow(row){
  for(const w of wins.slice(0,4)){const d=el('div');const c=el('span','',formatCountdown(w.reset_at));c.dataset.countdown=w.reset_at||'';const pct=w.used!=null&&w.limit?Math.round(100*w.used/w.limit):null;d.append(el('span','muted',(w.window_label||'reset')+' '+ (pct!=null?pct+'% ':'')),c);resetCell.append(d);}
  const provCell=el('td');provCell.append(el('span','badge',row.provenance.kind||'unknown'),el('div','muted',row.provenance.source||'unknown'));
  const burn=row.burn_rate_per_hour==null?'unknown':row.burn_rate_per_hour+'/h';
- const burnCell=el('td');burnCell.append(el('span','',burn),el('div','muted inference','inference ('+(row.confidence||'low')+' confidence): '+(row.projected_exhausted_at||'no projection')));
+ const toGo=secondsToExhaustion(row);
+ const when=toGo==null?'no projection':(toGo<=0?'exhaustion passed':'runs out in ~'+fmtDelta(toGo));
+ const burnCell=el('td');burnCell.append(el('span','',burn),el('div','muted inference','inference ('+(row.confidence||'low')+' confidence, trend over '+fmtDur(row.window_seconds)+'): '+when));
  const lastCell=el('td');lastCell.append(document.createTextNode(row.latest_observed_at||'never'),el('div','muted',(row.freshness.evidence_count||0)+' signal(s), '+(row.usage.unit||'no quota unit')));
  const controls=el('td','controls');controls.dataset.provider=row.identity.provider;controls.dataset.account=row.identity.account||'';controls.dataset.seat=row.identity.seat;
  const input=document.createElement('input');input.type='datetime-local';input.className='reset-input';input.setAttribute('aria-label','reset time for '+labelOf(row.identity));controls.append(input);
@@ -189,16 +242,27 @@ function renderOps(status){
   const cell=el('div');cell.append(el('b','',k),document.createTextNode(String(v)));strip.append(cell);
  }
 }
-function renderRibbon(forecast){
+function renderRibbon(forecast,withinSec){
  const ribbon=document.getElementById('forecast-ribbon');ribbon.replaceChildren();
- const items=(forecast.seats||[]).filter(s=>{const i=s.inference||{};return i.projected_exhausted_at||i.confidence==='high';});
- if(!items.length){ribbon.append(el('span','muted','no projected exhaustion in the next 24h'));return;}
- for(const seat of items){const i=seat.inference||{};const chip=el('span','chip');const when=i.projected_exhausted_at?('runs out ~'+i.projected_exhausted_at.slice(11,16)+'Z'):'no projection';chip.append(el('strong','',seat.identity.provider+'/'+seat.identity.seat),document.createTextNode(' '+when+' ('+(i.confidence||'low')+')'));ribbon.append(chip);}
+ const items=(forecast.seats||[]).filter(s=>{const i=s.inference||{};if(!i.projected_exhausted_at)return i.confidence==='high';if(withinSec==null)return true;return (new Date(i.projected_exhausted_at).getTime()-Date.now())/1000<=withinSec;});
+ if(!items.length){ribbon.append(el('span','muted',withinSec==null?'no projected exhaustion in the next 24h':'no projected exhaustion within '+document.getElementById('exhaust-within').value));return;}
+ for(const seat of items){const i=seat.inference||{};const chip=el('span','chip');const toGo=i.projected_exhausted_at?(new Date(i.projected_exhausted_at).getTime()-Date.now())/1000:null;const when=toGo==null?'no projection':(toGo<=0?'exhausted now':'runs out in ~'+fmtDelta(toGo));chip.append(el('strong','',seat.identity.provider+'/'+seat.identity.seat),document.createTextNode(' '+when+' ('+(i.confidence||'low')+')'));ribbon.append(chip);}
 }
 async function renderFleet(){
- const [status,forecast]=await Promise.all([fetchJson('/v1/status'),fetchJson('/v1/forecast?horizon=24h')]);
- renderOps(status);renderRibbon(forecast);
- document.getElementById('fleet-rows').replaceChildren(...collectRows(status,forecast).map(renderRow));
+ const f=filters();const note=document.getElementById('filter-note');
+ if(f.withinRaw&&f.within==null){note.textContent='unrecognised duration "'+f.withinRaw+'" — use 30m, 2h, 1d';return;}
+ if(f.windowRaw&&parseDuration(f.windowRaw)==null){note.textContent='unrecognised trend window "'+f.windowRaw+'" — use 30m, 1h, 6h';return;}
+ const q=f.windowRaw?'&window='+encodeURIComponent(f.windowRaw):'';
+ const [status,forecast]=await Promise.all([fetchJson('/v1/status'),fetchJson('/v1/forecast?horizon=24h'+q)]);
+ renderOps(status);renderRibbon(forecast,f.within);
+ let rows=collectRows(status,forecast);
+ const soonThreshold=f.within==null?86400:f.within;
+ if(f.state==='stale')rows=rows.filter(r=>r.freshness.stale);
+ else if(f.state==='soon')rows=rows.filter(r=>{const t=secondsToExhaustion(r);return t!=null&&t<=soonThreshold;});
+ else if(f.state)rows=rows.filter(r=>r.state===f.state);
+ if(f.state!=='soon'&&f.within!=null)rows=rows.filter(r=>{const t=secondsToExhaustion(r);return t!=null&&t<=f.within;});
+ document.getElementById('fleet-rows').replaceChildren(...rows.map(renderRow));
+ note.textContent=rows.length+' seat(s) shown'+(f.windowRaw?' · trend over '+f.windowRaw:'')+(f.within!=null?' · runs out < '+f.withinRaw:'');
  updateCountdowns();
 }
 function renderQuotas(document_){
@@ -234,6 +298,20 @@ async function collectQuotas(){
  finally{button.disabled=false;}
 }
 document.getElementById('get-quotas').addEventListener('click',collectQuotas);
+
+/* ---------- fleet filters ---------- */
+for(const [id,key] of [['filter-state','mw.filter.state'],['exhaust-within','mw.filter.within'],['trend-window','mw.filter.window']]){
+ const saved=sessionStorage.getItem(key);if(saved)document.getElementById(id).value=saved;
+}
+document.getElementById('apply-filters').addEventListener('click',()=>{
+ sessionStorage.setItem('mw.filter.state',document.getElementById('filter-state').value);
+ sessionStorage.setItem('mw.filter.within',document.getElementById('exhaust-within').value);
+ sessionStorage.setItem('mw.filter.window',document.getElementById('trend-window').value);
+ renderFleet().catch(e=>show(e.message,true));
+});
+for(const id of ['exhaust-within','trend-window']){
+ document.getElementById(id).addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('apply-filters').click();});
+}
 
 /* ---------- timeline view ---------- */
 let timelineData=null;

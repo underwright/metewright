@@ -10,6 +10,7 @@ from metewright.derive import (
     parse_time,
     snapshot_document,
 )
+from metewright.predict import WINDOW as BURN_WINDOW
 from metewright.predict import analyze_burn_rate
 from metewright.service import seat_config_map
 from metewright.store import LeaseUnavailableError
@@ -182,7 +183,7 @@ def latest_fresh_quota(observations, now):
     return sorted(candidates, key=lambda observation: parse_time(observation["observed_at"], "observed_at"))[-1]
 
 
-def forecast_document(store, config, horizon_seconds, now):
+def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
     observations = journal_observations(store)
     grouped = group_observations(observations)
     horizon_end = now + timedelta(seconds=horizon_seconds)
@@ -200,6 +201,8 @@ def forecast_document(store, config, horizon_seconds, now):
         timeline = []
         projected_exhausted_at = None
         burn_rate_per_hour = None
+        effective_window = timedelta(seconds=window_seconds) if window_seconds else BURN_WINDOW
+        inference_window_seconds = int(effective_window.total_seconds())
         assumptions = []
         confidence = "low"
         if latest_quota is not None:
@@ -222,7 +225,7 @@ def forecast_document(store, config, horizon_seconds, now):
                 reset_time = parse_time(reset_at, "facts.reset_at")
                 if now <= reset_time <= horizon_end:
                     timeline.append({"at": reset_at, "event": "quota_window_reset", "type": "fact"})
-            analysis = analyze_burn_rate(seat_observations, now)
+            analysis = analyze_burn_rate(seat_observations, now, effective_window)
             assumptions.extend(analysis["assumptions"])
             confidence = analysis["confidence"]
             if analysis["burn_rate_per_second"] is not None:
@@ -246,6 +249,7 @@ def forecast_document(store, config, horizon_seconds, now):
                     "projected_exhausted_at": projected_exhausted_at,
                     "burn_rate_per_hour": burn_rate_per_hour,
                     "confidence": confidence,
+                    "window_seconds": inference_window_seconds,
                     "assumptions": assumptions,
                 },
                 "timeline": timeline,
