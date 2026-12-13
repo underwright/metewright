@@ -31,6 +31,7 @@ def dashboard_rows(store, config, now):
                 "label": identity_label(seat["identity"]),
                 "state": seat["state"],
                 "reset_at": seat["reset_at"],
+                "windows": seat.get("windows", []),
                 "provenance": seat.get("latest_provenance") or seat["provenance"],
                 "freshness": seat["freshness"],
                 "latest_observed_at": seat["latest_observed_at"],
@@ -86,20 +87,32 @@ def render_row(row, now):
     provider = html.escape(str(identity["provider"]), quote=True)
     account = html.escape(str(identity.get("account") or ""), quote=True)
     seat = html.escape(str(identity["seat"]), quote=True)
-    reset_value = html.escape(reset_at or "", quote=True)
     state_html = html.escape(state, quote=True)
     row_class = "is-stale" if stale else "is-fresh"
     provenance_kind = html.escape(str(provenance.get("kind", "unknown")))
     provenance_source = html.escape(str(provenance.get("source", "unknown")))
     quota_unit = html.escape(str(usage.get("unit") or "no quota unit"))
     account_label = _text(identity.get("account"))
+    seat_href = f"#/seat/{provider}/{seat}" + (f"?account={account}" if account else "")
+    windows = row.get("windows") or [{"window_label": "reset", "reset_at": reset_at}]
+    window_cells = ""
+    for window in windows[:4]:
+        window_reset = html.escape(str(window.get("reset_at") or ""), quote=True)
+        used = window.get("used")
+        limit = window.get("limit")
+        pct = f"{round(100 * used / limit)}% " if used is not None and limit else ""
+        window_cells += (
+            f'<div><span class="muted">{html.escape(str(window.get("window_label") or "reset"))} '
+            f"{html.escape(pct)}</span>"
+            f'<span data-countdown="{window_reset}">{html.escape(_countdown(window.get("reset_at"), now))}</span></div>'
+        )
     lines = [
         f'<tr class="seat-row state-{state_html} {row_class}">',
-        f'  <td><strong>{provider}</strong><span class="muted"> / {account_label} / </span>{seat}</td>',
+        f'  <td><a href="{seat_href}"><strong>{provider}</strong></a>'
+        f'<span class="muted"> / {account_label} / </span>{seat}</td>',
         f'  <td><span class="pill state-{state_html}">{html.escape(state)}</span>'
         f'<span class="freshness">{stale_text}</span></td>',
-        f'  <td><span data-countdown="{reset_value}">{html.escape(_countdown(reset_at, now))}</span>'
-        f'<div class="muted">{_text(reset_at)}</div></td>',
+        f"  <td>{window_cells}</td>",
         f'  <td><span class="badge">{provenance_kind}</span><div class="muted">{provenance_source}</div></td>',
         f'  <td><span title="inference">{burn_text}</span>'
         f'<div class="muted inference">inference ({html.escape(row["confidence"])} confidence): '

@@ -5,17 +5,37 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Metewright fleet capacity</title>
 <style>
-:root{color-scheme:light dark;--ok:#157f3d;--warn:#9a6700;--bad:#b42318;--unknown:#57606a;--disabled:#6e7781;--line:#8884}
+:root{color-scheme:light dark;--ok:#157f3d;--warn:#9a6700;--bad:#b42318;--unknown:#57606a;--disabled:#6e7781;--line:#8884;--accent:#0969da}
 body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:Canvas;color:CanvasText}
 main{max-width:1420px;margin:0 auto;padding:1.25rem}
 header{display:flex;justify-content:space-between;gap:1rem;align-items:start;flex-wrap:wrap}
-h1{font-size:1.45rem;margin:.1rem 0}.muted{color:#667085;font-size:.82rem}.inference{font-style:italic}
+h1{font-size:1.45rem;margin:.1rem 0}h2{font-size:1.05rem;margin:1.1rem 0 .4rem}.muted{color:#667085;font-size:.82rem}.inference{font-style:italic}
+a{color:var(--accent)}
 .toolbar{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;margin:.8rem 0;padding:.7rem;border:1px solid var(--line);border-radius:.55rem}
-input,button{font:inherit;border:1px solid var(--line);border-radius:.35rem;padding:.34rem .48rem;background:Canvas;color:CanvasText}
-button{cursor:pointer}button:hover{border-color:#0969da}button.danger{color:var(--bad)}
+input,button,select,textarea{font:inherit;border:1px solid var(--line);border-radius:.35rem;padding:.34rem .48rem;background:Canvas;color:CanvasText}
+textarea{font-family:ui-monospace,monospace;width:100%;min-height:5.5rem}
+button{cursor:pointer}button:hover{border-color:var(--accent)}button.danger{color:var(--bad)}
 table{width:100%;border-collapse:collapse;margin-top:.8rem;font-size:.92rem}th,td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);padding:.58rem .45rem}th{font-size:.78rem;color:#667085;text-transform:uppercase;letter-spacing:.04em}
 .pill{display:inline-block;border-radius:999px;color:white;font-weight:650;padding:.18rem .52rem;text-transform:uppercase;font-size:.75rem}.state-available{background:var(--ok)}.state-constrained{background:var(--warn)}.state-exhausted,.state-expired{background:var(--bad)}.state-disabled{background:var(--disabled)}.state-unknown{background:var(--unknown)}
 tr.is-stale{opacity:.62;background:color-mix(in srgb,CanvasText 4%,Canvas)}.freshness{margin-left:.4rem;font-size:.76rem;color:#667085}.badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:.12rem .45rem;font-size:.76rem}.controls{min-width:19rem}.controls input{display:block;width:15rem;margin-bottom:.35rem}.controls button{margin:.1rem}.notice{border:1px solid var(--line);border-radius:.45rem;padding:.55rem;margin:.6rem 0}.error{color:var(--bad)}.success{color:var(--ok)}
+nav.views{display:flex;gap:.9rem;margin:.9rem 0 .2rem;border-bottom:1px solid var(--line)}
+nav.views a{padding:.35rem .1rem;text-decoration:none;color:CanvasText;border-bottom:2px solid transparent}
+nav.views a.active{border-bottom-color:var(--accent);color:var(--accent)}
+.ribbon{display:flex;gap:.5rem;flex-wrap:wrap;margin:.5rem 0}
+.ribbon .chip{border:1px solid var(--line);border-radius:.5rem;padding:.4rem .6rem;font-size:.82rem}
+.chart{border:1px solid var(--line);border-radius:.55rem;padding:.6rem;margin:.6rem 0}
+.chart svg{width:100%;height:150px;display:block}
+.chart .dotline{stroke:var(--accent);fill:none;stroke-width:1.6}
+.chart .resetline{stroke:var(--bad);stroke-dasharray:4 3;stroke-width:1}
+.chart .gridline{stroke:var(--line);stroke-width:.5}
+.chart circle.state-available{fill:var(--ok)}.chart circle.state-constrained{fill:var(--warn)}.chart circle.state-exhausted,.chart circle.state-expired{fill:var(--bad)}.chart circle.state-disabled,.chart circle.state-unknown,.chart circle{fill:var(--unknown)}
+.dot{display:inline-block;width:.8rem;height:.8rem;border-radius:50%;margin:.14rem}
+.dotstate{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.4rem 0}
+input[type=range]{width:min(36rem,90%)}
+.panel{border:1px solid var(--line);border-radius:.55rem;padding:.8rem;margin:.6rem 0}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.4rem;margin:.4rem 0}
+.kv div{border:1px solid var(--line);border-radius:.45rem;padding:.45rem}
+.kv b{display:block;font-size:.78rem;color:#667085;text-transform:uppercase;letter-spacing:.04em}
 @media(max-width:900px){table,thead,tbody,tr,td,th{display:block}thead{display:none}tr{border:1px solid var(--line);border-radius:.5rem;margin:.55rem 0}.controls{min-width:0}}
 </style>
 </head>
@@ -29,53 +49,115 @@ tr.is-stale{opacity:.62;background:color-mix(in srgb,CanvasText 4%,Canvas)}.fres
   <label>Bearer token <input id="token" type="password" autocomplete="off" placeholder="read or write token"></label>
   <button id="save-token" type="button">Use token</button>
   <button id="clear-token" type="button">Clear</button>
-  <span class="muted">Token is kept only in session storage. Manual attestations require write authorization when auth is configured.</span>
+  <span class="muted">Token is kept only in session storage. Writes (attestations, seat edits, annotations) require write authorization when auth is configured.</span>
 </section>
 __AUTH_NOTICE__
 <div id="message" class="notice" hidden></div>
-<table aria-label="fleet capacity">
-<thead><tr><th>Provider / account / seat</th><th>State</th><th>Reset countdown</th><th>Last evidence provenance</th><th>Burn / predicted exhaustion</th><th>Last observation</th><th>Manual attestation</th></tr></thead>
-<tbody id="fleet-rows">__ROWS__</tbody>
-</table>
-<p class="muted">Manual attestations are expiring evidence, not permanent overrides. Disable means the seat is operationally disabled until fresher evidence supersedes the attestation or it goes stale.</p>
+<nav class="views" id="nav">
+  <a href="#/" data-route="fleet">Fleet</a>
+  <a href="#/timeline" data-route="timeline">Timeline</a>
+  <a href="#/manage" data-route="manage">Manage seats</a>
+</nav>
+
+<section id="view-fleet">
+  <div id="ops-strip" class="kv"></div>
+  <h2>Exhaustion risk (next 24h, inference)</h2>
+  <div id="forecast-ribbon" class="ribbon"></div>
+  <table aria-label="fleet capacity">
+  <thead><tr><th>Provider / account / seat</th><th>State</th><th>Window resets</th><th>Last evidence provenance</th><th>Burn / predicted exhaustion</th><th>Last observation</th><th>Manual attestation</th></tr></thead>
+  <tbody id="fleet-rows">__ROWS__</tbody>
+  </table>
+  <p class="muted">Manual attestations are expiring evidence, not permanent overrides. Disable means the seat is operationally disabled until fresher evidence supersedes the attestation or it goes stale.</p>
+</section>
+
+<section id="view-timeline" hidden>
+  <h2>Fleet snapshots over time</h2>
+  <div class="panel">
+    <label class="muted">Range
+      <select id="timeline-range">
+        <option value="24">last 24h</option><option value="72" selected>last 72h</option><option value="168">last 7d</option>
+      </select>
+    </label>
+    <div style="margin-top:.6rem"><input id="timeline-slider" type="range" min="0" max="0" step="1" value="0">
+    <div class="muted" id="timeline-at">—</div></div>
+  </div>
+  <div id="timeline-seats"></div>
+</section>
+
+<section id="view-manage" hidden>
+  <h2>Register a seat</h2>
+  <div class="panel">
+    <div class="kv" style="grid-template-columns:repeat(3,1fr)">
+      <div><b>provider</b><input id="seat-provider" placeholder="claude"></div>
+      <div><b>account</b><input id="seat-account" placeholder="(optional)"></div>
+      <div><b>seat</b><input id="seat-seat" placeholder="primary"></div>
+    </div>
+    <label class="muted">capabilities (JSON, optional)</label>
+    <textarea id="seat-capabilities" placeholder='{"context_tokens":200000,"model_tier":"heavy","features":["vision","tools"]}'></textarea>
+    <label class="muted">plan / metadata (JSON, optional)</label>
+    <textarea id="seat-plan" placeholder='{"tier":"pro","seat_kind":"named"}'></textarea>
+    <button id="seat-create" type="button">Register seat</button>
+  </div>
+  <h2>Registered seats</h2>
+  <div id="manage-list"></div>
+</section>
+
+<section id="view-seat" hidden>
+  <p><a href="#/">&larr; fleet</a> &nbsp; <span id="seat-title"></span> <span id="seat-state" class="pill"></span></p>
+  <div class="kv" id="seat-facts"></div>
+  <h2>Usage series per window
+    <select id="seat-range">
+      <option value="48">48h</option><option value="168">7d</option><option value="720">30d</option>
+    </select>
+  </h2>
+  <div id="seat-charts"></div>
+  <h2>Seat management</h2>
+  <div class="panel">
+    <label class="muted">capabilities (JSON)</label><textarea id="seat-edit-caps"></textarea>
+    <label class="muted">plan (JSON)</label><textarea id="seat-edit-plan"></textarea>
+    <button id="seat-save" type="button">Save</button>
+    <button id="seat-disable" type="button" class="danger">Disable seat</button>
+  </div>
+  <h2>History</h2>
+  <div class="panel">
+    <label class="muted">annotate an observation</label>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap"><input id="annotate-id" placeholder="observation_id" style="flex:1;min-width:14rem"><input id="annotate-note" placeholder="note (e.g. seat-auth manually renewed)" style="flex:2;min-width:16rem"><button id="annotate-send" type="button">Annotate</button></div>
+  </div>
+  <div id="seat-history"></div>
+</section>
 </main>
 <script>
-const rowsBody=document.getElementById('fleet-rows');
 const message=document.getElementById('message');
 const tokenInput=document.getElementById('token');
 tokenInput.value=sessionStorage.getItem('metewrightBearerToken')||'';
-document.getElementById('save-token').addEventListener('click',()=>{sessionStorage.setItem('metewrightBearerToken',tokenInput.value);refresh();});
-document.getElementById('clear-token').addEventListener('click',()=>{sessionStorage.removeItem('metewrightBearerToken');tokenInput.value='';refresh();});
-document.getElementById('refresh').addEventListener('click',refresh);
+document.getElementById('save-token').addEventListener('click',()=>{sessionStorage.setItem('metewrightBearerToken',tokenInput.value);route();});
+document.getElementById('clear-token').addEventListener('click',()=>{sessionStorage.removeItem('metewrightBearerToken');tokenInput.value='';route();});
+document.getElementById('refresh').addEventListener('click',route);
 function show(text,isError=false){message.hidden=false;message.textContent=text;message.className='notice '+(isError?'error':'success');}
-function headers(){const token=sessionStorage.getItem('metewrightBearerToken');return token?{'Authorization':'Bearer '+token}:{};}
-function keyOf(identity){return [identity.provider,identity.account||'',identity.seat].join('\u0000');}
+function headers(json){const h={};const token=sessionStorage.getItem('metewrightBearerToken');if(token)h['Authorization']='Bearer '+token;if(json)h['Content-Type']='application/json';return h;}
+function keyOf(identity){return [identity.provider,identity.account||'',identity.seat].join(' ');}
 function labelOf(identity){return identity.provider+' / '+(identity.account||'no-account')+' / '+identity.seat;}
+function el(tag,className,text){const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;}
+async function fetchJson(url,options={}){const response=await fetch(url,{...options,headers:{...headers(),...(options.headers||{})}});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error((body.error||response.status)+(body.detail?': '+body.detail:''));return body;}
+function formatCountdown(iso){if(!iso)return 'unknown';const seconds=Math.floor((new Date(iso).getTime()-Date.now())/1000);if(!Number.isFinite(seconds))return 'unknown';if(seconds<=0)return 'passed';const hours=Math.floor(seconds/3600),minutes=Math.floor((seconds%3600)/60),secs=seconds%60;if(hours)return hours+'h '+minutes+'m';if(minutes)return minutes+'m '+secs+'s';return secs+'s';}
+function updateCountdowns(){document.querySelectorAll('[data-countdown]').forEach(node=>{node.textContent=formatCountdown(node.dataset.countdown);});}
+function esc(s){const d=document.createElement('div');d.textContent=s==null?'':String(s);return d.innerHTML;}
+
+/* ---------- fleet view ---------- */
 function collectRows(status,forecast){
  const forecasts=new Map((forecast.seats||[]).map(item=>[keyOf(item.identity),item]));
  return (status.seats||[]).map(seat=>{
-  const item=forecasts.get(keyOf(seat.identity))||{};
-  const inference=item.inference||{};
-  return {identity:seat.identity,state:seat.state,reset_at:seat.reset_at,provenance:seat.latest_provenance||seat.provenance||{},freshness:seat.freshness||{},latest_observed_at:seat.latest_observed_at,observation_count:seat.observation_count,burn_rate_per_hour:inference.burn_rate_per_hour??null,projected_exhausted_at:inference.projected_exhausted_at??null,confidence:inference.confidence||'low',usage:(item.facts||{}).usage||{}};
+  const item=forecasts.get(keyOf(seat.identity))||{};const inference=item.inference||{};
+  return {identity:seat.identity,state:seat.state,reset_at:seat.reset_at,windows:seat.windows||[],provenance:seat.latest_provenance||seat.provenance||{},freshness:seat.freshness||{},latest_observed_at:seat.latest_observed_at,observation_count:seat.observation_count,burn_rate_per_hour:inference.burn_rate_per_hour??null,projected_exhausted_at:inference.projected_exhausted_at??null,confidence:inference.confidence||'low',usage:(item.facts||{}).usage||{}};
  });
 }
-function el(tag,className,text){const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;}
-function formatCountdown(iso){
- if(!iso)return 'unknown';
- const seconds=Math.floor((new Date(iso).getTime()-Date.now())/1000);
- if(!Number.isFinite(seconds))return 'unknown';
- if(seconds<=0)return 'passed';
- const hours=Math.floor(seconds/3600),minutes=Math.floor((seconds%3600)/60),secs=seconds%60;
- if(hours)return hours+'h '+minutes+'m';
- if(minutes)return minutes+'m '+secs+'s';
- return secs+'s';
-}
-function updateCountdowns(){document.querySelectorAll('[data-countdown]').forEach(node=>{node.textContent=formatCountdown(node.dataset.countdown);});}
 function renderRow(row){
  const tr=el('tr','seat-row state-'+row.state+' '+(row.freshness.stale?'is-stale':'is-fresh'));
- const id=el('td');id.append(el('strong','',row.identity.provider),document.createTextNode(' / '+(row.identity.account||'no-account')+' / '+row.identity.seat));
+ const id=el('td');const link=el('a','',row.identity.provider);link.href='#/seat/'+encodeURIComponent(row.identity.provider)+'/'+encodeURIComponent(row.identity.seat)+(row.identity.account?'?account='+encodeURIComponent(row.identity.account):'');link.style.fontWeight='700';id.append(link,document.createTextNode(' / '+(row.identity.account||'no-account')+' / '+row.identity.seat));
  const stateCell=el('td');stateCell.append(el('span','pill state-'+row.state,row.state),el('span','freshness',row.freshness.stale?'stale':'fresh'));
- const resetCell=el('td');const countdown=el('span','',formatCountdown(row.reset_at));countdown.dataset.countdown=row.reset_at||'';resetCell.append(countdown,el('div','muted',row.reset_at||'—'));
+ const resetCell=el('td');
+ const wins=row.windows.length?row.windows:[{window_label:'reset',reset_at:row.reset_at,used:null,limit:null}];
+ for(const w of wins.slice(0,4)){const d=el('div');const c=el('span','',formatCountdown(w.reset_at));c.dataset.countdown=w.reset_at||'';const pct=w.used!=null&&w.limit?Math.round(100*w.used/w.limit):null;d.append(el('span','muted',(w.window_label||'reset')+' '+ (pct!=null?pct+'% ':'')),c);resetCell.append(d);}
  const provCell=el('td');provCell.append(el('span','badge',row.provenance.kind||'unknown'),el('div','muted',row.provenance.source||'unknown'));
  const burn=row.burn_rate_per_hour==null?'unknown':row.burn_rate_per_hour+'/h';
  const burnCell=el('td');burnCell.append(el('span','',burn),el('div','muted inference','inference ('+(row.confidence||'low')+' confidence): '+(row.projected_exhausted_at||'no projection')));
@@ -86,16 +168,161 @@ function renderRow(row){
  tr.append(id,stateCell,resetCell,provCell,burnCell,lastCell,controls);
  return tr;
 }
-async function fetchJson(url,options={}){const response=await fetch(url,{...options,headers:{...headers(),...(options.headers||{})}});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error((body.error||response.status)+(body.detail?': '+body.detail:''));return body;}
-async function refresh(){
- try{
-  const [status,forecast]=await Promise.all([fetchJson('/v1/status'),fetchJson('/v1/forecast?horizon=24h')]);
-  rowsBody.replaceChildren(...collectRows(status,forecast).map(renderRow));
-  updateCountdowns();
- }catch(error){show('Refresh failed: '+error.message,true);}
+function renderOps(status){
+ const strip=document.getElementById('ops-strip');strip.replaceChildren();
+ const fleet=status.fleet||{};const storeBlock=fleet.store||{};
+ const seats=status.seats||[];
+ const staleCount=seats.filter(s=>s.freshness&&s.freshness.stale).length;
+ const latest=seats.map(s=>s.latest_observed_at).filter(Boolean).sort().pop()||'never';
+ for(const [k,v] of [['seats',seats.length+' ('+(fleet.observed_seat_count||0)+' observed)'],['observations',fleet.observation_count??'—'],['stale seats',staleCount+'/'+seats.length],['last collect evidence',latest],['store',(storeBlock.db_bytes||0)+' bytes, '+(storeBlock.rollup_count||0)+' rollups'],['registry seats',fleet.registry_seat_count??0]]){
+  const cell=el('div');cell.append(el('b','',k),document.createTextNode(String(v)));strip.append(cell);
+ }
 }
+function renderRibbon(forecast){
+ const ribbon=document.getElementById('forecast-ribbon');ribbon.replaceChildren();
+ const items=(forecast.seats||[]).filter(s=>{const i=s.inference||{};return i.projected_exhausted_at||i.confidence==='high';});
+ if(!items.length){ribbon.append(el('span','muted','no projected exhaustion in the next 24h'));return;}
+ for(const seat of items){const i=seat.inference||{};const chip=el('span','chip');const when=i.projected_exhausted_at?('runs out ~'+i.projected_exhausted_at.slice(11,16)+'Z'):'no projection';chip.append(el('strong','',seat.identity.provider+'/'+seat.identity.seat),document.createTextNode(' '+when+' ('+(i.confidence||'low')+')'));ribbon.append(chip);}
+}
+async function renderFleet(){
+ const [status,forecast]=await Promise.all([fetchJson('/v1/status'),fetchJson('/v1/forecast?horizon=24h')]);
+ renderOps(status);renderRibbon(forecast);
+ document.getElementById('fleet-rows').replaceChildren(...collectRows(status,forecast).map(renderRow));
+ updateCountdowns();
+}
+
+/* ---------- timeline view ---------- */
+let timelineData=null;
+async function renderTimeline(){
+ const hours=Number(document.getElementById('timeline-range').value);
+ const from=new Date(Date.now()-hours*3600*1000).toISOString();
+ const to=new Date().toISOString();
+ const doc=await fetchJson('/v1/snapshots?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to));
+ timelineData=doc.snapshots||[];
+ const slider=document.getElementById('timeline-slider');
+ slider.max=Math.max(0,timelineData.length-1);slider.value=slider.max;
+ paintTimeline();
+}
+function paintTimeline(){
+ const slider=document.getElementById('timeline-slider');const i=Number(slider.value);
+ const snap=timelineData&&timelineData[i];const atEl=document.getElementById('timeline-at');const wrap=document.getElementById('timeline-seats');wrap.replaceChildren();
+ if(!snap){atEl.textContent='no snapshots in range';return;}
+ atEl.textContent='fleet state at '+snap.at;
+ for(const seat of snap.seats||[]){
+  const row=el('div','dotstate');
+  row.append(el('span','dot state-'+(seat.state||'unknown')));
+  row.append(el('strong','',labelOf(seat.identity)),el('span','muted',seat.state+' '+(seat.reset_at?('reset '+formatCountdown(seat.reset_at)):'')));
+  for(const w of (seat.windows||[]).slice(0,5)){const pct=w.used!=null&&w.limit?Math.round(100*w.used/w.limit):null;row.append(el('span','badge',(w.window_label||'window')+(pct!=null?' '+pct+'%':'')));}
+  wrap.append(row);
+ }
+}
+document.getElementById('timeline-slider').addEventListener('input',paintTimeline);
+document.getElementById('timeline-range').addEventListener('change',renderTimeline);
+
+/* ---------- manage view ---------- */
+async function renderManage(){
+ const doc=await fetchJson('/v1/seats');
+ const wrap=document.getElementById('manage-list');wrap.replaceChildren();
+ for(const seat of doc.seats||[]){
+  const row=el('div','panel');
+  const src=seat.source||'observed';
+  row.append(el('strong','',labelOf(seat.identity)),el('span','muted',' state: '+seat.state+' · source: '+src));
+  const link=el('a','',' detail →');link.href='#/seat/'+encodeURIComponent(seat.identity.provider)+'/'+encodeURIComponent(seat.identity.seat)+(seat.identity.account?'?account='+encodeURIComponent(seat.identity.account):'');row.append(link);
+  wrap.append(row);
+ }
+}
+document.getElementById('seat-create').addEventListener('click',async()=>{
+ try{
+  const body={provider:document.getElementById('seat-provider').value.trim(),seat:document.getElementById('seat-seat').value.trim()};
+  const account=document.getElementById('seat-account').value.trim();if(account)body.account=account;
+  const caps=document.getElementById('seat-capabilities').value.trim();if(caps)body.capabilities=JSON.parse(caps);
+  const plan=document.getElementById('seat-plan').value.trim();if(plan)body.plan=JSON.parse(plan);
+  const res=await fetchJson('/v1/seats',{method:'PUT',headers:headers(true),body:JSON.stringify(body)});
+  show('Seat '+(res.status||'saved')+': '+res.identity.provider+'/'+res.identity.seat);await renderManage();
+ }catch(error){show('Seat registration failed: '+error.message,true);}
+});
+
+/* ---------- seat detail view ---------- */
+let seatCtx=null;
+function parseSeatRoute(hash){const m=hash.match(/^#\/seat\/([^/?]+)\/([^/?]+)(?:\?account=([^&]+))?/);if(!m)return null;return{provider:decodeURIComponent(m[1]),seat:decodeURIComponent(m[2]),account:m[3]?decodeURIComponent(m[3]):null};}
+function accountParam(){return seatCtx&&seatCtx.account?'account='+encodeURIComponent(seatCtx.account):'';}
+async function renderSeat(){
+ document.getElementById('seat-title').textContent=labelOf(seatCtx);
+ const detail=await fetchJson('/v1/seats/'+encodeURIComponent(seatCtx.provider)+'/'+encodeURIComponent(seatCtx.seat)+(seatCtx.account?'?account='+encodeURIComponent(seatCtx.account):''));
+ const pill=document.getElementById('seat-state');
+ const facts=document.getElementById('seat-facts');facts.replaceChildren();
+ for(const [k,v] of [['source',detail.source||'—'],['disabled',String(!!detail.disabled)],['registered',detail.registered_at||'—'],['updated',detail.updated_at||'—']]){const cell=el('div');cell.append(el('b','',k),document.createTextNode(v));facts.append(cell);}
+ document.getElementById('seat-edit-caps').value=detail.capabilities?JSON.stringify(detail.capabilities,null,2):'';
+ document.getElementById('seat-edit-plan').value=detail.plan?JSON.stringify(detail.plan,null,2):'';
+ const hours=Number(document.getElementById('seat-range').value);
+ const from=new Date(Date.now()-hours*3600*1000).toISOString();
+ const q=(seatCtx.account?'&account='+encodeURIComponent(seatCtx.account):'');
+ const series=await fetchJson('/v1/seats/'+encodeURIComponent(seatCtx.provider)+'/'+encodeURIComponent(seatCtx.seat)+'/series?from='+encodeURIComponent(from)+q);
+ const charts=document.getElementById('seat-charts');charts.replaceChildren();
+ pill.className='pill';
+ let firstState=null;
+ if(!(series.series||[]).length){charts.append(el('div','muted','no series points in range'));}
+ for(const s of series.series||[]){charts.append(renderChart(s));if(!firstState&&s.points&&s.points.length)firstState=s.points[s.points.length-1].state;}
+ pill.textContent=firstState||'unknown';pill.classList.add('state-'+(firstState||'unknown'));
+ const hist=await fetchJson('/v1/history?provider='+encodeURIComponent(seatCtx.provider)+'&seat='+encodeURIComponent(seatCtx.seat)+(seatCtx.account?'&account='+encodeURIComponent(seatCtx.account):''));
+ renderHistory(hist.readings||[]);
+}
+function renderChart(series){
+ const panel=el('div','chart');panel.append(el('strong','',series.key+' '),el('span','muted',(series.unit||'')+' · '+series.point_count+' point(s) · source: '+series.source));
+ const pts=(series.points||[]).filter(p=>p.used!=null);
+ if(pts.length<1){panel.append(el('div','muted','no numeric points'));return panel;}
+ const W=900,H=130,pad=28;
+ const times=pts.map(p=>new Date(p.observed_at).getTime());
+ const t0=Math.min(...times),t1=Math.max(...times);
+ const maxV=Math.max(...pts.map(p=>Math.max(p.used||0,p.limit||0)),1);
+ const X=t=>pad+(t1>t0?(t-t0)/(t1-t0):0.5)*(W-2*pad);
+ const Y=v=>H-8-(v/maxV)*(H-40);
+ const reset=new Set();for(const p of pts){if(p.reset_at)reset.add(p.reset_at);}
+ let svg='<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">';
+ for(const g of [0,0.25,0.5,0.75,1]){svg+='<line class="gridline" x1="'+pad+'" x2="'+(W-pad)+'" y1="'+Y(maxV*g)+'" y2="'+Y(maxV*g)+'"/><text x="2" y="'+(Y(maxV*g)+3)+'" font-size="9" fill="#667085">'+Math.round(maxV*g)+'</text>';}
+ svg+='<polyline class="dotline" points="'+pts.map(p=>X(new Date(p.observed_at).getTime()).toFixed(1)+','+Y(p.used).toFixed(1)).join(' ')+'"/>';
+ for(const p of pts){const st=p.state||'unknown';svg+='<circle cx="'+X(new Date(p.observed_at).getTime()).toFixed(1)+'" cy="'+Y(p.used).toFixed(1)+'" r="3" class="state-'+st+'"/>';}
+ for(const r of reset){const rt=new Date(r).getTime();if(rt>=t0&&rt<=t1)svg+='<line class="resetline" x1="'+X(rt)+'" x2="'+X(rt)+'" y1="8" y2="'+(H-8)+'"/>';}
+ const last=pts[pts.length-1];if(last&&last.reset_at&&new Date(last.reset_at).getTime()>t1)svg+='<text x="'+(W-pad)+'" y="12" font-size="9" fill="#b42318" text-anchor="end">reset '+esc(last.reset_at.slice(0,16))+'Z ▸</text>';
+ svg+='</svg>';
+ const div=document.createElement('div');div.innerHTML=svg;panel.append(div);
+ const legend=el('div','muted','used '+pts[0].used+' → '+last.used+' / limit '+(last.limit||'?')+' · observed '+pts[0].observed_at.slice(0,16)+' → '+last.observed_at.slice(0,16)+'Z · dashed red = reset_at');panel.append(legend);
+ return panel;
+}
+function renderHistory(readings){
+ const wrap=document.getElementById('seat-history');wrap.replaceChildren();
+ for(const r of readings.slice().reverse().slice(0,60)){
+  const row=el('div','dotstate');
+  row.append(el('span','muted',(r.observed_at||'').slice(0,16)+'Z'),el('code','',r.observation_id),el('span','muted',(r.window_label||r.unit||r.type||'')+' '+(r.used!=null?('used '+r.used+(r.limit!=null?'/'+r.limit:'')):'')));
+  for(const a of r.annotations||[])row.append(el('span','badge','✎ '+a.note));
+  wrap.append(row);
+ }
+ if(!readings.length)wrap.append(el('div','muted','no readings'));
+}
+document.getElementById('seat-range').addEventListener('change',()=>{if(seatCtx)renderSeat().catch(e=>show(e.message,true));});
+document.getElementById('seat-save').addEventListener('click',async()=>{
+ try{
+  const body={provider:seatCtx.provider,seat:seatCtx.seat};
+  if(seatCtx.account!=null)body.account=seatCtx.account;
+  const caps=document.getElementById('seat-edit-caps').value.trim();body.capabilities=caps?JSON.parse(caps):null;
+  const plan=document.getElementById('seat-edit-plan').value.trim();body.plan=plan?JSON.parse(plan):null;
+  const res=await fetchJson('/v1/seats',{method:'PUT',headers:headers(true),body:JSON.stringify(body)});
+  show('Seat saved ('+(res.status||'updated')+').');await renderSeat();
+ }catch(error){show('Save failed: '+error.message,true);}
+});
+document.getElementById('seat-disable').addEventListener('click',async()=>{
+ if(!confirm('Disable '+labelOf(seatCtx)+'? It leaves active status; history stays queryable.'))return;
+ try{const res=await fetchJson('/v1/seats/'+encodeURIComponent(seatCtx.provider)+'/'+encodeURIComponent(seatCtx.seat)+(seatCtx.account?'?account='+encodeURIComponent(seatCtx.account):''),{method:'DELETE'});show('Seat '+res.status+'.');location.hash='#/';}
+ catch(error){show('Disable failed: '+error.message,true);}
+});
+document.getElementById('annotate-send').addEventListener('click',async()=>{
+ try{await fetchJson('/v1/observations/annotate',{method:'POST',headers:headers(true),body:JSON.stringify({observation_id:document.getElementById('annotate-id').value.trim(),note:document.getElementById('annotate-note').value.trim()})});show('Annotation recorded.');await renderSeat();}
+ catch(error){show('Annotate failed: '+error.message,true);}
+});
+
+/* ---------- attestations (fleet table) ---------- */
 function isoNowPlus(seconds){return new Date(Date.now()+seconds*1000).toISOString();}
-rowsBody.addEventListener('click',async event=>{
+document.getElementById('fleet-rows').addEventListener('click',async event=>{
  const button=event.target.closest('button.attest');if(!button)return;
  const controls=button.closest('.controls');
  const resetValue=controls.querySelector('.reset-input').value;
@@ -106,13 +333,31 @@ rowsBody.addEventListener('click',async event=>{
  const id=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+'-'+Math.random());
  const observation={schema_version:'metewright.observation.v1',observation_id:'obs-dashboard-'+id,idempotency_key:'dashboard-manual/'+provider+'/'+account+'/'+seat+'/'+id,identity:{provider:provider,account:account,seat:seat,observer:{node:null,harness:null}},provenance:{kind:'manual',source:'operator-dashboard'},observed_at:now,stale_after:isoNowPlus(3600),signal:{type:'seat_state',unit:null,window:null,facts:{state:state,reset_at:resetAt,reason:'manual dashboard attestation'}}};
  button.disabled=true;
- try{await fetchJson('/v1/observations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(observation)});show('Manual '+state+' attestation accepted for '+provider+' / '+seat+'.');await refresh();}
+ try{await fetchJson('/v1/observations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(observation)});show('Manual '+state+' attestation accepted for '+provider+' / '+seat+'.');await renderFleet();}
  catch(error){show('Attestation failed: '+error.message,true);}
  finally{button.disabled=false;}
 });
+
+/* ---------- router ---------- */
+const VIEWS={fleet:'view-fleet',timeline:'view-timeline',manage:'view-manage',seat:'view-seat'};
+async function route(){
+ const hash=location.hash||'#/';
+ const seat=parseSeatRoute(hash);
+ let view='fleet';
+ if(hash.startsWith('#/timeline'))view='timeline';else if(hash.startsWith('#/manage'))view='manage';else if(seat)view='seat';
+ for(const [name,id] of Object.entries(VIEWS))document.getElementById(id).hidden=name!==view;
+ document.querySelectorAll('nav.views a').forEach(a=>a.classList.toggle('active',a.dataset.route===view||(view==='seat'&&a.dataset.route==='fleet')));
+ try{
+  if(view==='fleet')await renderFleet();
+  else if(view==='timeline')await renderTimeline();
+  else if(view==='manage')await renderManage();
+  else if(view==='seat'){seatCtx=seat;await renderSeat();}
+ }catch(error){show('Load failed: '+error.message,true);}
+}
+window.addEventListener('hashchange',route);
 setInterval(updateCountdowns,1000);
-setInterval(refresh,30000);
-updateCountdowns();
+setInterval(()=>{if((location.hash||'#/')==='#/')renderFleet().catch(()=>{});},30000);
+route();
 </script>
 </body>
 </html>
