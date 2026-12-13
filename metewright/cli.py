@@ -254,8 +254,13 @@ def build_parser():
     add_common_arguments(metrics_parser)
     metrics_parser.add_argument("--replay", help="metewright.metrics-replay.v1 JSON file")
 
-    mcp_parser = subparsers.add_parser("mcp", help="serve the MCP stdio tool surface")
+    mcp_parser = subparsers.add_parser("mcp", help="serve the MCP tool surface")
     add_common_arguments(mcp_parser)
+    mcp_parser.add_argument(
+        "--http",
+        metavar="HOST:PORT",
+        help="serve over streamable-HTTP at HOST:PORT instead of stdio (bearer auth applies)",
+    )
 
     probes_parser = subparsers.add_parser("probes", help="list probe discovery status")
     add_common_arguments(probes_parser)
@@ -690,7 +695,20 @@ def run(argv=None) -> int:
                 return 2
             return 0
         if args.command == "mcp":
-            serve_mcp(store, config)
+            http = None
+            if args.http:
+                host, _, port_text = args.http.rpartition(":")
+                host = host or "127.0.0.1"
+                try:
+                    http = (host, int(port_text))
+                except ValueError:
+                    print("FAIL mcp: --http must be HOST:PORT", file=sys.stderr)
+                    return 2
+                security_error = service_security_error(config, host)
+                if security_error:
+                    print(f"FAIL mcp: {security_error}", file=sys.stderr)
+                    return 2
+            serve_mcp(store, config, http=http)
             return 0
         if args.command == "probes":
             options = probe_options(args, config)

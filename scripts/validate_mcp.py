@@ -141,9 +141,20 @@ def main():
             print(f"FAIL MCP validation harness could not exercise stdio server: {exc}")
             return 1
 
-    expected_tools = ["agents_status", "pick_capacity", "quota_forecast", "quota_status", "report_quota_observation"]
+    expected_tools = [
+        "agents_status",
+        "annotate_observation",
+        "disable_seat",
+        "fleet_snapshots",
+        "pick_capacity",
+        "quota_forecast",
+        "quota_status",
+        "register_seat",
+        "report_quota_observation",
+        "seat_series",
+    ]
     failures += not report(
-        "positive: MCP initialize and tools/list expose the five quota tools",
+        "positive: MCP initialize and tools/list expose the full tool surface",
         results["initialized"].server_info.name == "metewright" and results["tool_names"] == expected_tools,
         json.dumps(results["tool_names"]),
     )
@@ -257,7 +268,7 @@ def main():
     )
     failures += not report(
         "positive: metewright mcp CLI surface is discoverable",
-        cli_help.returncode == 0 and "serve the MCP stdio tool surface" in cli_help.stdout,
+        cli_help.returncode == 0 and "serve the MCP tool surface" in cli_help.stdout,
         cli_help.stderr.strip(),
     )
 

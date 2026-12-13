@@ -88,6 +88,9 @@ jobs:
       - name: Run MCP validation harness
         run: python scripts/validate_mcp.py
 
+      - name: Run MCP HTTP validation harness
+        run: python scripts/validate_mcp_http.py
+
       - name: Run allocation validation harness
         run: python scripts/validate_allocation.py
 

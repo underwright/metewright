@@ -101,6 +101,61 @@ def resolve_identity_key(store, config, provider, seat, account):
     return (provider, None, seat), None
 
 
+def register_seat(store, config, document):
+    """Shared PUT /v1/seats logic: validate + upsert a registry seat.
+
+    Returns (response_document, status_code, error_document)."""
+    errors = validate_seat_request(document)
+    if errors:
+        return None, 400, {"error": "invalid_seat_request", "details": errors}
+    existed = (document["provider"], document.get("account"), document["seat"]) in seat_config_map(store, config)
+    row = store.upsert_seat(
+        document["provider"],
+        document.get("account"),
+        document["seat"],
+        capabilities=document.get("capabilities"),
+        plan=document.get("plan"),
+    )
+    if document.get("disabled") is True:
+        store.set_seat_disabled(document["provider"], document.get("account"), document["seat"], True)
+        row["disabled"] = True
+    response = {
+        "schema_version": "metewright.seat.v1",
+        "status": "updated" if existed else "created",
+        "identity": {"provider": row["provider"], "account": row["account"], "seat": row["seat"]},
+        **{k: row[k] for k in ("capabilities", "plan", "disabled", "created_at", "updated_at")},
+    }
+    return response, 200 if existed else 201, None
+
+
+def disable_seat(store, config, provider, seat, account):
+    """Shared DELETE /v1/seats/{provider}/{seat} logic.
+
+    Returns (response_document, status_code, error_document)."""
+    key, identity_error = resolve_identity_key(store, config, provider, seat, account)
+    if identity_error:
+        return None, 400, {"error": "ambiguous_seat_account", "detail": identity_error}
+    seat_config = seat_config_map(store, config).get(key)
+    if seat_config is None and not store.observations_for_identity(*key):
+        return None, 404, {"error": "seat_not_found"}
+    # Hard delete only for registry-only seats with no journal history;
+    # everything else is soft-disabled so history stays queryable.
+    has_history = bool(store.observations_for_identity(*key))
+    in_config = key in configured_keys(config)
+    if not has_history and not in_config and seat_config is not None:
+        store.delete_seat(*key)
+        return {"schema_version": "metewright.seat-delete.v1", "status": "deleted"}, 200, None
+    if seat_config is None or "registry" not in seat_config.get("source", ""):
+        store.upsert_seat(key[0], key[1], key[2])
+    store.set_seat_disabled(*key, True)
+    response = {
+        "schema_version": "metewright.seat-delete.v1",
+        "status": "disabled",
+        "identity": {"provider": key[0], "account": key[1], "seat": key[2]},
+    }
+    return response, 200, None
+
+
 def availability_response(store, config, provider, seat, account, now):
     key = (provider, account, seat)
     snapshot = snapshot_document(key, store.observations_for_identity(provider, account, seat), now)

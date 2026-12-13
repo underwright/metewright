@@ -6,7 +6,7 @@ Metewright exposes the same capacity intelligence available over HTTP as a local
 metewright mcp --db ~/.metewright/metewright.db --config ~/.metewright/config.json
 ```
 
-The server uses the official Python MCP SDK and exposes five tools:
+The server uses the official Python MCP SDK and exposes these tools:
 
 | Tool | Purpose |
 | --- | --- |
@@ -15,12 +15,33 @@ The server uses the official Python MCP SDK and exposes five tools:
 | `agents_status(required)` | Launch readiness for an explicit required `harness@node` list mapped to seats (`metewright.agents-status.v1`) |
 | `report_quota_observation(observation)` | Validate, sanitize, and append one passive `metewright.observation.v1` observation |
 | `pick_capacity(requirements, estimated_cost?, constraints?)` | Shared advisory pre-flight seat ranking; this is not a lease or guarantee |
+| `seat_series(provider, seat, account?, from_time?, to_time?, window?, bucket?)` | Per-window usage time series for one seat (mirrors `GET /v1/seats/{p}/{s}/series`) |
+| `fleet_snapshots(from_time?, to_time?, at?)` | Reconstructed fleet state per instant in a range, or one instant (mirrors `GET /v1/snapshots`) |
+| `register_seat(provider, seat, account?, capabilities?, plan?)` | Register or update a seat's capabilities/plan (write; mirrors `PUT /v1/seats`) |
+| `disable_seat(provider, seat, account?)` | Disable a seat, keeping history queryable (write; mirrors `DELETE /v1/seats/{p}/{s}`) |
+| `annotate_observation(observation_id, note)` | Attach an operator note to an observation (write; mirrors `POST /v1/observations/annotate`) |
 
 The tools are thin wrappers over the same store and service functions as the HTTP API. They do not implement separate derivation, prediction, validation, or ranking logic.
 
+## Streamable-HTTP transport
+
+For remote consumers (harnesses on other hosts, anything that cannot spawn the process):
+
+```bash
+metewright mcp --http 127.0.0.1:8781 --db ~/.metewright/metewright.db --config ~/.metewright/config.json
+```
+
+The MCP endpoint is `http://HOST:PORT/mcp`. A harness MCP config points at that URL with a bearer token:
+
+```json
+{"mcpServers": {"metewright": {"url": "http://127.0.0.1:8781/mcp", "headers": {"Authorization": "Bearer $METEWRIGHT_READ_TOKEN"}}}}
+```
+
+Auth mirrors the HTTP service's split: when `service.auth.read_env`/`write_env` are configured, requests without a valid bearer token are refused; read tools work with either token while write tools (`report_quota_observation`, `register_seat`, `disable_seat`, `annotate_observation`) require the write-scoped token and return a `write_forbidden` tool error otherwise. With no tokens configured, the listener is open — keep it loopback-bound. The same secure-default remote-bind policy as `metewright serve` applies: non-loopback binds require `service.allow_remote` (and `service.tls_terminating_proxy` + `service.auth.write_env`).
+
 ## Trust and security boundary
 
-MCP transport is local stdio. The server does not open a network listener; access is controlled by the local MCP client configuration and operating-system user boundary. `report_quota_observation` is a write operation, so only trusted local agents should be configured to use this server. Remote HTTP authentication remains the separate remote-access path.
+Over stdio the server opens no network listener; access is controlled by the local MCP client configuration and operating-system user boundary. Over streamable-HTTP the bearer-token split above applies — `report_quota_observation` and the seat-registry tools are write operations, so only trusted agents should hold the write token.
 
 Tool responses preserve Metewright's core discipline: facts are labeled as facts, predictions and picks are advisory inference, stale evidence is explicit, and unknowns remain null/unknown rather than becoming fabricated availability. Malformed observations return structured validation errors and do not enter the append-only journal. Malformed forecast or pick arguments return anticipated MCP tool errors.
 
@@ -30,4 +51,10 @@ The validation harness starts the real stdio server with the official MCP client
 
 ```bash
 python scripts/validate_mcp.py
+```
+
+The HTTP transport harness starts `metewright mcp --http` with read/write tokens configured and drives a real streamable-HTTP client: handshake + tools/list parity, read tools under both tokens, write denial with the read token, and unauthenticated refusal:
+
+```bash
+python scripts/validate_mcp_http.py
 ```
