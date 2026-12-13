@@ -261,6 +261,47 @@
       "example_config": "examples/config/agents/cursor.json"
     },
     {
+      "provider": "devin",
+      "probe": "devin-usage-probe",
+      "probe_class": "DevinUsageProbe",
+      "harness": "devin-cli",
+      "binaries": [
+        "devin"
+      ],
+      "option_keys": [
+        "devin_recorded_response",
+        "devin_credentials_path",
+        "devin_api_server_url",
+        "devin_api_key",
+        "devin_api_key_env",
+        "recorded_response"
+      ],
+      "option_aliases": {
+        "recorded_response": "devin_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "devin_recorded_response"
+        },
+        {
+          "name": "devin_credentials_path"
+        },
+        {
+          "name": "devin_api_server_url",
+          "suppress": true
+        },
+        {
+          "name": "devin_api_key",
+          "suppress": true
+        },
+        {
+          "name": "devin_api_key_env",
+          "suppress": true
+        }
+      ],
+      "example_config": "examples/config/agents/devin.json"
+    },
+    {
       "provider": "grok",
       "probe": "grok-usage-probe",
       "probe_class": "GrokUsageProbe",

@@ -1,0 +1,17 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "devin",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "devin-cli",
+      "probes": [
+        {
+          "name": "devin-usage-probe"
+        }
+      ]
+    }
+  ]
+}

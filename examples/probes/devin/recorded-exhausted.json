@@ -1,0 +1,13 @@
+{
+  "userStatus": {
+    "name": "Example User",
+    "email": "user@example.test",
+    "planStatus": {
+      "planInfo": {"planName": "Pro", "billingStrategy": "BILLING_STRATEGY_QUOTA"},
+      "dailyQuotaRemainingPercent": 0,
+      "overageBalanceMicros": "0",
+      "dailyQuotaResetAtUnix": "1797062400",
+      "weeklyQuotaResetAtUnix": "1797148800"
+    }
+  }
+}
