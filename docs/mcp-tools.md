@@ -20,6 +20,8 @@ The server uses the official Python MCP SDK and exposes these tools:
 | `register_seat(provider, seat, account?, capabilities?, plan?)` | Register or update a seat's capabilities/plan (write; mirrors `PUT /v1/seats`) |
 | `disable_seat(provider, seat, account?)` | Disable a seat, keeping history queryable (write; mirrors `DELETE /v1/seats/{p}/{s}`) |
 | `annotate_observation(observation_id, note)` | Attach an operator note to an observation (write; mirrors `POST /v1/observations/annotate`) |
+| `current_quotas()` | Current per-seat quota windows and derived state from journaled evidence (`metewright.quotas.v1`) |
+| `collect_now(probe?)` | Run the configured probe cycle now and return per-probe outcomes plus refreshed quotas (`metewright.collect.v1`) |
 
 The tools are thin wrappers over the same store and service functions as the HTTP API. They do not implement separate derivation, prediction, validation, or ranking logic.
 
@@ -37,17 +39,17 @@ The MCP endpoint is `http://HOST:PORT/mcp`. A harness MCP config points at that 
 {"mcpServers": {"metewright": {"url": "http://127.0.0.1:8781/mcp", "headers": {"Authorization": "Bearer $METEWRIGHT_READ_TOKEN"}}}}
 ```
 
-Auth mirrors the HTTP service's split: when `service.auth.read_env`/`write_env` are configured, requests without a valid bearer token are refused; read tools work with either token while write tools (`report_quota_observation`, `register_seat`, `disable_seat`, `annotate_observation`) require the write-scoped token and return a `write_forbidden` tool error otherwise. With no tokens configured, the listener is open — keep it loopback-bound. The same secure-default remote-bind policy as `metewright serve` applies: non-loopback binds require `service.allow_remote` (and `service.tls_terminating_proxy` + `service.auth.write_env`).
+Auth mirrors the HTTP service's split: when `service.auth.read_env`/`write_env` are configured, requests without a valid bearer token are refused; read tools work with either token while write tools (`report_quota_observation`, `register_seat`, `disable_seat`, `annotate_observation`, `collect_now`) require the write-scoped token and return a `write_forbidden` tool error otherwise. With no tokens configured, the listener is open — keep it loopback-bound. The same secure-default remote-bind policy as `metewright serve` applies: non-loopback binds require `service.allow_remote` (and `service.tls_terminating_proxy` + `service.auth.write_env`).
 
 ## Trust and security boundary
 
-Over stdio the server opens no network listener; access is controlled by the local MCP client configuration and operating-system user boundary. Over streamable-HTTP the bearer-token split above applies — `report_quota_observation` and the seat-registry tools are write operations, so only trusted agents should hold the write token.
+Over stdio the server opens no network listener; access is controlled by the local MCP client configuration and operating-system user boundary. Over streamable-HTTP the bearer-token split above applies — `report_quota_observation`, the seat-registry tools, and `collect_now` are write operations (collecting invokes provider binaries), so only trusted agents should hold the write token.
 
 Tool responses preserve Metewright's core discipline: facts are labeled as facts, predictions and picks are advisory inference, stale evidence is explicit, and unknowns remain null/unknown rather than becoming fabricated availability. Malformed observations return structured validation errors and do not enter the append-only journal. Malformed forecast or pick arguments return anticipated MCP tool errors.
 
 ## Validation
 
-The validation harness starts the real stdio server with the official MCP client, checks initialize/tools-list, exercises all five tools, verifies idempotent ingestion, and checks negative input handling:
+The validation harness starts the real stdio server with the official MCP client, checks initialize/tools-list, exercises the full tool surface, verifies idempotent ingestion, and checks negative input handling:
 
 ```bash
 python scripts/validate_mcp.py

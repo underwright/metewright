@@ -62,6 +62,19 @@ The v1 surface is intentionally small and orchestrator-neutral:
 - `POST /v1/observations/annotate` — attach an operator note to an existing
   `observation_id` (write-gated); unknown ids return 404. Notes appear on
   `/v1/history` readings.
+- `GET /v1/quotas` — current per-seat quota windows and derived state from
+  journaled evidence (`metewright.quotas.v1`). Rows are the same
+  display-oriented lines `metewright quotas` prints; the embedded `status`
+  document carries structured per-seat detail. Read-gated; this reads the
+  journal and never runs probes.
+- `POST /v1/collect` — run the configured probe cycle on demand (write-gated;
+  collecting invokes provider binaries, the same side effect as
+  `metewright collect`). Synchronous: the request blocks until the cycle
+  finishes (bounded by each probe's configured `timeout`). Optional body
+  `{"probe": "<name>"}` narrows the cycle to one configured probe. Returns
+  `metewright.collect.v1` with per-probe `collections` outcomes plus the
+  refreshed `quotas` document. Unknown probe names and configs with no
+  probes return 400.
 
 ## Facts, inference, freshness, and unknowns
 
@@ -133,7 +146,7 @@ only when repeated reset timestamps converge consistently. Validate these rules 
 ## Security and caching
 
 The endpoints use the bearer-auth rules in `docs/security-privacy-baseline.md` whenever service
-auth is configured. `POST /v1/observations`, lease-requested picks, allocation release, and consumption reports require write
+auth is configured. `POST /v1/observations`, `POST /v1/collect`, lease-requested picks, allocation release, and consumption reports require write
 authorization; reads and non-mutating `POST /v1/pick` require read or write authorization. Availability responses are private and cacheable only inside
 the evidence freshness window; mutation and pick responses are not cacheable.
 

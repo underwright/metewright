@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from metewright.cli import _history_readings, _window_label
+from metewright.cli import _history_readings
 from metewright.ingest import ingest_validated
 from metewright.probes import base_observation
+from metewright.service import window_label as _window_label
 from metewright.store import SqliteStore
 
 IDENTITY = {"provider": "claude", "account": "work", "seat": "primary"}

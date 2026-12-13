@@ -3270,6 +3270,260 @@
           }
         }
       }
+    },
+    "/v1/quotas": {
+      "get": {
+        "operationId": "getQuotas",
+        "summary": "Current per-seat quota windows and derived state from journaled evidence",
+        "responses": {
+          "200": {
+            "description": "Current quotas document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "generated_at",
+                    "seats",
+                    "status"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.quotas.v1"
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "seats": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "seat",
+                          "state",
+                          "window",
+                          "quota",
+                          "reset_at",
+                          "avail",
+                          "freshness",
+                          "observations"
+                        ],
+                        "properties": {
+                          "seat": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "window": {
+                            "type": "string"
+                          },
+                          "quota": {
+                            "type": "string"
+                          },
+                          "reset_at": {
+                            "type": "string"
+                          },
+                          "avail": {
+                            "type": "string"
+                          },
+                          "freshness": {
+                            "enum": [
+                              "fresh",
+                              "stale",
+                              "unknown"
+                            ]
+                          },
+                          "observations": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        }
+                      }
+                    },
+                    "status": {
+                      "type": "object",
+                      "description": "Embedded metewright.status.v1 document for structured per-seat detail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Read token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/collect": {
+      "post": {
+        "operationId": "collectNow",
+        "summary": "Run the configured probe cycle on demand and return outcomes plus refreshed quotas",
+        "description": "Write-gated. Synchronous: the request blocks for the duration of the collection cycle (bounded by each probe's configured timeout). Optional body {\"probe\": \"<name>\"} narrows the cycle to one configured probe.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "probe": {
+                    "type": "string",
+                    "description": "Restrict the cycle to one configured probe name"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Collection outcomes plus refreshed quotas document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "generated_at",
+                    "collections",
+                    "quotas"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.collect.v1"
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "collections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "probe",
+                          "status",
+                          "observations_seen",
+                          "ingest_outcomes"
+                        ],
+                        "properties": {
+                          "probe": {
+                            "type": "string"
+                          },
+                          "probe_version": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "account": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "seat": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "status": {
+                            "enum": [
+                              "ok",
+                              "error",
+                              "skipped"
+                            ]
+                          },
+                          "error_class": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "detail": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "observations_seen": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "ingest_outcomes": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            }
+                          },
+                          "alerts": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "quotas": {
+                      "type": "object",
+                      "description": "metewright.quotas.v1 document computed after the cycle"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, unknown probe, or no configured probes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Write token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Presented credential lacks write scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

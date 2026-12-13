@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from metewright.cli import _quota_lines, print_quotas
+from metewright.cli import print_quotas
 from metewright.ingest import ingest_validated
+from metewright.service import quotas_document as _quota_lines
 from metewright.store import SqliteStore
 
 ROOT = Path(__file__).resolve().parents[1]

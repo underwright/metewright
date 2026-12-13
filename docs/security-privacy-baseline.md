@@ -83,7 +83,7 @@ HTTP API authorization:
   one unauthenticated UI exception and must never embed fleet data in that mode;
 - read endpoints, allocation lookup, and non-mutating advisory picks require
   `Authorization: Bearer <read-or-write-credential>` when auth is configured;
-- `POST /v1/observations`, lease-requested picks, allocation release, and consumption reports require
+- `POST /v1/observations`, `POST /v1/collect`, lease-requested picks, allocation release, and consumption reports require
   `Authorization: Bearer <write-credential>` when auth is configured because they mutate capacity state;
 - missing or malformed write auth returns `401`; a valid read-only credential used for a write returns `403`.
 

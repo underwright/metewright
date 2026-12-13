@@ -18,6 +18,7 @@ from metewright.api import (
     validate_annotate_request,
     validate_pick_request,
 )
+from metewright.collection import collect_now
 from metewright.derive import parse_time, utc_now
 from metewright.ingest import ingest_validated
 from metewright.security import configured_token, token_matches
@@ -27,7 +28,7 @@ from metewright.series import (
     series_document,
     snapshots_document,
 )
-from metewright.service import status_document
+from metewright.service import quotas_document, status_document
 
 INSTRUCTIONS = (
     "Metewright exposes advisory agent-capacity facts and inference. Unknown and stale evidence are explicit; "
@@ -275,6 +276,26 @@ def create_mcp_server(store, config, http: bool = False) -> MCPServer:
         if errors:
             raise ToolError("invalid pick request: " + "; ".join(errors))
         return pick_document(store, config, request, utc_now())
+
+    @server.tool(
+        name="current_quotas",
+        description="Current per-seat quota windows and derived state from the journaled evidence.",
+        structured_output=True,
+    )
+    async def current_quotas() -> dict[str, Any]:
+        return quotas_document(store, config)
+
+    @server.tool(
+        name="collect_now",
+        description="Run the configured probe cycle now and return per-probe outcomes plus refreshed quotas (write).",
+        structured_output=True,
+    )
+    async def collect_now_tool(probe: str | None = None) -> dict[str, Any]:
+        _require_write_scope()
+        try:
+            return collect_now(store, config, probe)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
 
     return server
 

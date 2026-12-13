@@ -144,6 +144,8 @@ def main():
     expected_tools = [
         "agents_status",
         "annotate_observation",
+        "collect_now",
+        "current_quotas",
         "disable_seat",
         "fleet_snapshots",
         "pick_capacity",

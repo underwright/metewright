@@ -1,6 +1,20 @@
-from metewright.derive import CAPACITY_SIGNAL_TYPES, freshness_document, parse_time, snapshot_document
+from metewright.derive import (
+    CAPACITY_SIGNAL_TYPES,
+    freshness_document,
+    latest_capacity_signals,
+    parse_time,
+    snapshot_document,
+)
 from metewright.derive import utc_now as utc_now_dt
 from metewright.store import utc_now
+
+
+def window_label(signal):
+    window = signal.get("window") or {}
+    facts = signal.get("facts", {})
+    duration = window.get("duration") or window.get("kind") or "-"
+    kind = facts.get("limit_kind") or facts.get("model")
+    return f"{duration}/{kind}" if kind else str(duration)
 
 
 def seat_registry_map(store) -> dict:
@@ -95,4 +109,72 @@ def status_document(store, config: dict) -> dict:
             "store": {"db_bytes": store.db_bytes(), "rollup_count": store.rollup_count()},
         },
         "seats": seats,
+    }
+
+
+def quotas_document(store, config: dict) -> dict:
+    """Per-seat quota window rows — the `metewright quotas` view as a document.
+
+    Row labels are pre-rendered for terminal/SPA display; the embedded status
+    document carries the structured per-seat state/freshness metadata.
+    """
+    status = status_document(store, config)
+    lines = []
+    for seat in status["seats"]:
+        ident = seat["identity"]
+        label = "/".join([x for x in [ident.get("provider"), ident.get("account"), ident.get("seat")] if x])
+        obs = store.observations_for_identity(ident["provider"], ident.get("account"), ident["seat"])
+        signals = latest_capacity_signals(obs)
+        quotas = [s for s in signals if s["signal"]["type"] == "quota_usage"]
+        freshness = seat.get("freshness", {})
+        fresh = "fresh" if freshness.get("fresh") else ("stale" if freshness.get("stale") else "unknown")
+        availability = seat.get("availability") or {}
+        avail = availability.get("at") or availability.get("basis") or "-"
+
+        if quotas:
+            for quota in quotas:
+                facts = quota["signal"].get("facts", {})
+                used = facts.get("used")
+                limit = facts.get("limit")
+                unit = quota["signal"].get("unit") or facts.get("unit") or ""
+                pct = ""
+                if isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit:
+                    remaining = facts.get("remaining")
+                    if not isinstance(remaining, (int, float)):
+                        remaining = limit - used
+                    rem_str = f"{remaining:,.0f}" if abs(remaining) >= 1000 else f"{remaining:g}"
+                    left = f", {rem_str} left" if unit != "percent" else ""
+                    pct = f" ({(used / limit) * 100:.0f}% used{left})"
+                quota_str = f"{used}/{limit} {unit}{pct}".strip()
+                reset = facts.get("reset_at") or seat.get("reset_at") or "-"
+                lines.append(
+                    {
+                        "seat": label,
+                        "state": seat.get("state"),
+                        "window": window_label(quota["signal"]),
+                        "quota": quota_str,
+                        "reset_at": reset,
+                        "avail": avail,
+                        "freshness": fresh,
+                        "observations": seat.get("observation_count", 0),
+                    }
+                )
+        else:
+            lines.append(
+                {
+                    "seat": label,
+                    "state": seat.get("state"),
+                    "window": "-",
+                    "quota": "-",
+                    "reset_at": seat.get("reset_at") or "-",
+                    "avail": avail,
+                    "freshness": fresh,
+                    "observations": seat.get("observation_count", 0),
+                }
+            )
+    return {
+        "schema_version": "metewright.quotas.v1",
+        "generated_at": status["generated_at"],
+        "seats": lines,
+        "status": status,
     }
