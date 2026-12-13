@@ -49,6 +49,9 @@ jobs:
       - name: Run monitor workflow validation harness
         run: python scripts/validate_monitor.py
 
+      - name: Run canary validation harness
+        run: python scripts/validate_canary.py
+
       - name: Run Codex provider validation harness
         run: python scripts/validate_codex.py
 

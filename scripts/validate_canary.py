@@ -122,7 +122,34 @@ def main() -> int:
             f"status={result['status']}",
         )
 
-        # Case 5: daily cap enforcement — pre-set cap of 1, second call skips.
+        # Case 5 (negative): qoder's micro-prompt burns plan credits, so its
+        # canary is billing-classed and must refuse without `canary`: true.
+        marker_q = tmp / "called-qoder"
+        spy_q = tmp / "spy-qoder"
+        spy_q.write_text(f'#!/usr/bin/env sh\ntouch "{marker_q}"\necho OK\n')
+        spy_q.chmod(0o755)
+        cfg = tmp / "qoder.json"
+        write_config(cfg, [seat("qoder-usage-probe", {"probe_bin": str(spy_q)})])
+        proc = run_canary(tmp / "qoder.db", cfg)
+        result = json.loads(proc.stdout)[0]
+        failures += not report(
+            "qoder canary refused without canary: true (no credit burned)",
+            result["status"] == "skipped" and "billing" in result["detail"] and not marker_q.exists(),
+            f"status={result['status']}",
+        )
+
+        # Case 6 (positive): qoder opt-in permits the call.
+        cfg = tmp / "qoder-optin.json"
+        write_config(cfg, [seat("qoder-usage-probe", {"probe_bin": str(spy_q), "canary": True})])
+        proc = run_canary(tmp / "qoder2.db", cfg)
+        result = json.loads(proc.stdout)[0]
+        failures += not report(
+            "qoder canary with canary:true executes",
+            result["status"] == "ok" and marker_q.exists(),
+            f"status={result['status']}",
+        )
+
+        # Case 7: daily cap enforcement — pre-set cap of 1, second call skips.
         cfg = tmp / "cap.json"
         write_config(
             cfg,

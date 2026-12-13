@@ -2234,6 +2234,7 @@ class CursorUsageProbe(ApiQuotaCliProbe):
 class QoderUsageProbe(ApiQuotaCliProbe):
     name = "qoder-usage-probe"
     canary_args = ("-p",)
+    canary_billing = True  # the micro-prompt burns plan credits per call
     binary_names = ("qodercli",)
     status_cmd = ["status"]
     provider_name = "Qoder"

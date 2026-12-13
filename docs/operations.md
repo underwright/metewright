@@ -103,8 +103,12 @@ class before re-authenticating.
 
 `metewright canary` runs real functional calls; billing-classed probes need
 `"canary": true` in their config probe options plus a per-day cap
-(`--max-per-day`, default 3). **qoder**: the free/default model tier can be
-exhausted while `Efficient`/`MiniMax-M4` still work — the usage probe already
-falls back across `--list-models`, but a canary pinned to the default tier
-reports a false `expired`. Check `working_model` in the seat's latest
-observation before treating a qoder canary failure as an auth problem.
+(`--max-per-day`, default 3). **qoder**: the canary micro-prompt itself
+consumes plan credits on every call, so `qoder-usage-probe` is billing-classed
+— it is refused without `"canary": true` and stays capped by
+`canary_max_calls_per_day`/`--max-per-day` when opted in. Separately, the
+free/default model tier can be exhausted while `Efficient`/`MiniMax-M4` still
+work — the usage probe already falls back across `--list-models`, but a canary
+pinned to the default tier reports a false `expired`. Check `working_model` in
+the seat's latest observation before treating a qoder canary failure as an
+auth problem.
