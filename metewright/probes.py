@@ -1925,7 +1925,7 @@ class QoderUsageProbe(ApiQuotaCliProbe):
             return None
         timeout = max(_float_option(options, "timeout", 10), 30)
         models = [None, *self._list_models(binary, timeout)]
-        last = None
+        billing_result = None
         for model in models:
             args = [binary, *(["-m", model] if model else []), "-p", "Reply with the single word OK."]
             try:
@@ -1936,9 +1936,24 @@ class QoderUsageProbe(ApiQuotaCliProbe):
             if result is None:
                 continue
             if not self._is_billing(result):
+                if billing_result:
+                    # Plan/default model rejected out of credits but a fallback
+                    # tier still serves: report BOTH facts — the billing failure
+                    # and the degraded residual capability — instead of hiding
+                    # the exhaustion behind a bare "available".
+                    return billing_result + [
+                        _seat_state_obs(
+                            options,
+                            self.name,
+                            "constrained",
+                            f"{self.provider_name} default model rejected (out of credits); "
+                            f"fallback model {model} still serves inference",
+                            extra_facts={"working_model": model},
+                        )
+                    ]
                 return result
-            last = result
-        return last
+            billing_result = billing_result or result
+        return billing_result
 
     @staticmethod
     def _list_models(binary: str, timeout: float) -> list[str]:
@@ -1961,11 +1976,26 @@ class QoderUsageProbe(ApiQuotaCliProbe):
                     return True
         return False
 
+    # Phrasings observed across qodercli versions/surfaces for credit exhaustion
+    # (headless 403 JSON and TUI-style "credit usage limit" copy).
+    _BILLING_PHRASES = (
+        "pricingurl",
+        "credit usage limit",
+        "credit limit",
+        "out of credits",
+        "no credits",
+        "insufficient credit",
+        "quota exceeded",
+        "upgrade your subscription",
+        "upgrade your plan",
+    )
+
     def _map_prompt_output(self, text: str, options: dict, model: str | None = None):
         lowered = text.lower()
-        if "pricingurl" in lowered or (
-            "403" in lowered and ("credit" in lowered or "quota" in lowered or "pricing" in lowered)
-        ):
+        billing = any(phrase in lowered for phrase in self._BILLING_PHRASES) or (
+            "403" in lowered and any(word in lowered for word in ("credit", "quota", "pricing"))
+        )
+        if billing:
             return [
                 failure_observation(
                     options,
@@ -1976,7 +2006,10 @@ class QoderUsageProbe(ApiQuotaCliProbe):
                     + f": {text.strip()[:200]}",
                 )
             ]
-        if "failed" not in lowered and "error" not in lowered and text.strip():
+        # The prompt asks for the single word OK; only a real OK round-trip is
+        # "available". Anything else (banner text, usage notices, empty) is not
+        # evidence of capacity — return None rather than a false positive.
+        if re.search(r"\bOK\b", text):
             return [
                 _seat_state_obs(
                     options,
