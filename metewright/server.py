@@ -9,13 +9,23 @@ from metewright.api import (
     parse_horizon,
     pick_document,
     resolve_identity_key,
+    validate_annotate_request,
     validate_consumption_report,
     validate_pick_request,
+    validate_seat_request,
 )
 from metewright.dashboard import render_dashboard
 from metewright.derive import format_time, parse_time, utc_now
 from metewright.security import configured_token, read_authorized, sanitize_observation, write_authorization
-from metewright.service import status_document
+from metewright.series import (
+    history_document,
+    parse_bucket_seconds,
+    parse_range_param,
+    seats_document,
+    series_document,
+    snapshots_document,
+)
+from metewright.service import seat_config_map, status_document
 from metewright.store import IdempotencyConflictError
 from metewright.validation import validate_observation
 
@@ -70,6 +80,17 @@ def make_handler(store, config):
         def _read_allowed(self):
             return read_authorized(config, self.headers.get("Authorization"))
 
+        def _write_guard(self):
+            """Enforce write auth; sends 401/403 and returns False when denied."""
+            write_auth = write_authorization(config, self.headers.get("Authorization"))
+            if write_auth == "unauthenticated":
+                self._send_json(401, {"error": "unauthorized"})
+                return False
+            if write_auth == "forbidden":
+                self._send_json(403, {"error": "write_forbidden"})
+                return False
+            return True
+
         def do_GET(self):
             parsed = urlsplit(self.path)
             query = parse_qs(parsed.query)
@@ -78,7 +99,16 @@ def make_handler(store, config):
                 self._send_html(200, render_dashboard(store, config, utc_now(), include_data=not auth_enabled))
                 return
             allocation_lookup = parsed.path.startswith("/v1/allocations/") and len(parsed.path.split("/")) == 4
-            if parsed.path not in {"/v1/status", "/v1/availability", "/v1/forecast"} and not allocation_lookup:
+            path_parts = parsed.path.strip("/").split("/")
+            series_lookup = len(path_parts) == 5 and path_parts[:2] == ["v1", "seats"] and path_parts[4] == "series"
+            seat_lookup = len(path_parts) == 4 and path_parts[:2] == ["v1", "seats"]
+            if (
+                parsed.path
+                not in {"/v1/status", "/v1/availability", "/v1/forecast", "/v1/seats", "/v1/snapshots", "/v1/history"}
+                and not allocation_lookup
+                and not series_lookup
+                and not seat_lookup
+            ):
                 self._send_json(404, {"error": "not_found"})
                 return
             if not self._read_allowed():
@@ -87,6 +117,112 @@ def make_handler(store, config):
             now = utc_now()
             if parsed.path == "/v1/status":
                 self._send_json(200, status_document(store, config))
+                return
+            if parsed.path == "/v1/seats":
+                self._send_json(200, seats_document(store, config), "private, no-cache")
+                return
+            if seat_lookup:
+                provider = unquote(path_parts[2])
+                seat = unquote(path_parts[3])
+                account = query.get("account", [None])[0]
+                key, identity_error = resolve_identity_key(store, config, provider, seat, account)
+                if identity_error:
+                    self._send_json(400, {"error": "ambiguous_seat_account", "detail": identity_error})
+                    return
+                seat_config = seat_config_map(store, config).get(key)
+                if seat_config is None:
+                    self._send_json(404, {"error": "seat_not_found"})
+                    return
+                provider, account, seat = key
+                self._send_json(
+                    200,
+                    {
+                        "schema_version": "metewright.seat.v1",
+                        "identity": {"provider": provider, "account": account, "seat": seat},
+                        **seat_config,
+                    },
+                    "private, no-cache",
+                )
+                return
+            if series_lookup:
+                provider = unquote(path_parts[2])
+                seat = unquote(path_parts[3])
+                account = query.get("account", [None])[0]
+                key, identity_error = resolve_identity_key(store, config, provider, seat, account)
+                if identity_error:
+                    self._send_json(400, {"error": "ambiguous_seat_account", "detail": identity_error})
+                    return
+                resolved_provider, resolved_account, resolved_seat = key
+                if not store.observations_for_identity(resolved_provider, resolved_account, resolved_seat) and (
+                    resolved_provider,
+                    resolved_account,
+                    resolved_seat,
+                ) not in {(s["provider"], s.get("account"), s["seat"]) for s in config.get("seats", [])}:
+                    self._send_json(404, {"error": "seat_not_found"})
+                    return
+                try:
+                    from_dt = parse_range_param(query.get("from", [None])[0], "from")
+                    to_dt = parse_range_param(query.get("to", [None])[0], "to")
+                    bucket_seconds = parse_bucket_seconds(query.get("bucket", [None])[0])
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_time_range", "detail": str(exc)})
+                    return
+                if from_dt and to_dt and from_dt > to_dt:
+                    self._send_json(400, {"error": "invalid_time_range", "detail": "from must not be after to"})
+                    return
+                document = series_document(
+                    store,
+                    resolved_provider,
+                    resolved_account,
+                    resolved_seat,
+                    window_filter=query.get("window", [None])[0],
+                    from_dt=from_dt,
+                    to_dt=to_dt,
+                    bucket_seconds=bucket_seconds,
+                )
+                self._send_json(200, document, "private, no-cache")
+                return
+            if parsed.path == "/v1/snapshots":
+                try:
+                    at = parse_range_param(query.get("at", [None])[0], "at")
+                    from_dt = parse_range_param(query.get("from", [None])[0], "from")
+                    to_dt = parse_range_param(query.get("to", [None])[0], "to")
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_time_range", "detail": str(exc)})
+                    return
+                if at is not None and (from_dt is not None or to_dt is not None):
+                    self._send_json(
+                        400,
+                        {"error": "invalid_time_range", "detail": "at cannot be combined with from/to"},
+                    )
+                    return
+                if from_dt and to_dt and from_dt > to_dt:
+                    self._send_json(400, {"error": "invalid_time_range", "detail": "from must not be after to"})
+                    return
+                self._send_json(
+                    200, snapshots_document(store, config, at=at, from_dt=from_dt, to_dt=to_dt), "private, no-cache"
+                )
+                return
+            if parsed.path == "/v1/history":
+                try:
+                    from_dt = parse_range_param(query.get("from", [None])[0], "from")
+                    to_dt = parse_range_param(query.get("to", [None])[0], "to")
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_time_range", "detail": str(exc)})
+                    return
+                self._send_json(
+                    200,
+                    history_document(
+                        store,
+                        provider=query.get("provider", [None])[0],
+                        seat=query.get("seat", [None])[0],
+                        account=query.get("account", [None])[0],
+                        signal_type=query.get("signal", [None])[0] or query.get("type", [None])[0],
+                        from_dt=from_dt,
+                        to_dt=to_dt,
+                    ),
+                    "private, no-cache",
+                )
                 return
             if allocation_lookup:
                 allocation_id = unquote(parsed.path.rsplit("/", 1)[1])
@@ -133,8 +269,35 @@ def make_handler(store, config):
                 else None
             )
             allocation_post = allocation_action in {"release", "consumption"}
-            if parsed.path not in {"/v1/observations", "/v1/pick", "/v1/agents/status"} and not allocation_post:
+            if (
+                parsed.path not in {"/v1/observations", "/v1/observations/annotate", "/v1/pick", "/v1/agents/status"}
+                and not allocation_post
+            ):
                 self._send_json(404, {"error": "not_found"})
+                return
+            if parsed.path == "/v1/observations/annotate":
+                if not self._write_guard():
+                    return
+                document = self._read_json_body()
+                if document is None:
+                    return
+                errors = validate_annotate_request(document)
+                if errors:
+                    self._send_json(400, {"error": "invalid_annotation_request", "details": errors})
+                    return
+                annotated = store.annotate_observation(document["observation_id"], document["note"])
+                if not annotated:
+                    self._send_json(404, {"error": "observation_not_found"})
+                    return
+                self._send_json(
+                    201,
+                    {
+                        "schema_version": "metewright.annotation.v1",
+                        "observation_id": document["observation_id"],
+                        "note": document["note"],
+                    },
+                    "no-store",
+                )
                 return
             if parsed.path == "/v1/agents/status":
                 if not self._read_allowed():
@@ -227,6 +390,85 @@ def make_handler(store, config):
             self._send_json(
                 200 if result["duplicate"] else 201,
                 {"status": "duplicate" if result["duplicate"] else "ingested", **result},
+                "no-store",
+            )
+
+        def do_PUT(self):
+            parsed = urlsplit(self.path)
+            if parsed.path != "/v1/seats":
+                self._send_json(404, {"error": "not_found"})
+                return
+            if not self._write_guard():
+                return
+            document = self._read_json_body()
+            if document is None:
+                return
+            errors = validate_seat_request(document)
+            if errors:
+                self._send_json(400, {"error": "invalid_seat_request", "details": errors})
+                return
+            existed = (document["provider"], document.get("account"), document["seat"]) in seat_config_map(
+                store, config
+            )
+            row = store.upsert_seat(
+                document["provider"],
+                document.get("account"),
+                document["seat"],
+                capabilities=document.get("capabilities"),
+                plan=document.get("plan"),
+            )
+            if document.get("disabled") is True:
+                store.set_seat_disabled(document["provider"], document.get("account"), document["seat"], True)
+                row["disabled"] = True
+            self._send_json(
+                200 if existed else 201,
+                {
+                    "schema_version": "metewright.seat.v1",
+                    "status": "updated" if existed else "created",
+                    "identity": {"provider": row["provider"], "account": row["account"], "seat": row["seat"]},
+                    **{k: row[k] for k in ("capabilities", "plan", "disabled", "created_at", "updated_at")},
+                },
+                "no-store",
+            )
+
+        def do_DELETE(self):
+            parsed = urlsplit(self.path)
+            query = parse_qs(parsed.query)
+            path_parts = parsed.path.strip("/").split("/")
+            if not (len(path_parts) == 4 and path_parts[:2] == ["v1", "seats"]):
+                self._send_json(404, {"error": "not_found"})
+                return
+            if not self._write_guard():
+                return
+            provider = unquote(path_parts[2])
+            seat = unquote(path_parts[3])
+            account = query.get("account", [None])[0]
+            key, identity_error = resolve_identity_key(store, config, provider, seat, account)
+            if identity_error:
+                self._send_json(400, {"error": "ambiguous_seat_account", "detail": identity_error})
+                return
+            seat_config = seat_config_map(store, config).get(key)
+            if seat_config is None and not store.observations_for_identity(*key):
+                self._send_json(404, {"error": "seat_not_found"})
+                return
+            # Hard delete only for registry-only seats with no journal history;
+            # everything else is soft-disabled so history stays queryable.
+            has_history = bool(store.observations_for_identity(*key))
+            in_config = key in {(s["provider"], s.get("account"), s["seat"]) for s in config.get("seats", [])}
+            if not has_history and not in_config and seat_config is not None:
+                store.delete_seat(*key)
+                self._send_json(200, {"schema_version": "metewright.seat-delete.v1", "status": "deleted"}, "no-store")
+                return
+            if seat_config is None or "registry" not in seat_config.get("source", ""):
+                store.upsert_seat(key[0], key[1], key[2])
+            store.set_seat_disabled(*key, True)
+            self._send_json(
+                200,
+                {
+                    "schema_version": "metewright.seat-delete.v1",
+                    "status": "disabled",
+                    "identity": {"provider": key[0], "account": key[1], "seat": key[2]},
+                },
                 "no-store",
             )
 
