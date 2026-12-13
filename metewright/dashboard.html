@@ -197,7 +197,11 @@ async function renderTimeline(){
  const hours=Number(document.getElementById('timeline-range').value);
  const from=new Date(Date.now()-hours*3600*1000).toISOString();
  const to=new Date().toISOString();
- const doc=await fetchJson('/v1/snapshots?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to));
+ const atEl=document.getElementById('timeline-at'),wrap=document.getElementById('timeline-seats');
+ wrap.replaceChildren();atEl.textContent='loading snapshots ('+hours+'h range can take a few seconds)…';
+ let doc;
+ try{doc=await fetchJson('/v1/snapshots?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to));}
+ catch(e){atEl.textContent='failed to load snapshots: '+e.message;return;}
  timelineData=doc.snapshots||[];
  const slider=document.getElementById('timeline-slider');
  slider.max=Math.max(0,timelineData.length-1);slider.value=slider.max;
