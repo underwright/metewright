@@ -11,6 +11,7 @@ from metewright.derive import (
     snapshot_document,
 )
 from metewright.predict import analyze_burn_rate
+from metewright.service import seat_config_map
 from metewright.store import LeaseUnavailableError
 
 MODEL_TIERS = {"light": 1, "medium": 2, "heavy": 3}
@@ -32,7 +33,42 @@ def configured_keys(config):
 
 def all_identity_keys(store, config):
     observed = store.identity_keys()
-    return sorted(configured_keys(config) | observed)
+    seat_configs = seat_config_map(store, config)
+    registry_keys = set(seat_configs)
+    disabled = {key for key, row in seat_configs.items() if row["disabled"]}
+    return sorted((configured_keys(config) | observed | registry_keys) - disabled)
+
+
+def validate_seat_request(document) -> list:
+    """PUT /v1/seats body: {provider, account?, seat, capabilities?, plan?, disabled?}."""
+    errors = []
+    if not isinstance(document, dict):
+        return ["seat request must be an object"]
+    for field in ("provider", "seat"):
+        value = document.get(field)
+        if not isinstance(value, str) or not value.strip():
+            errors.append(f"{field} is required and must be a non-empty string")
+    account = document.get("account")
+    if account is not None and not isinstance(account, str):
+        errors.append("account must be a string or null")
+    for field in ("capabilities", "plan"):
+        value = document.get(field)
+        if value is not None and not isinstance(value, dict):
+            errors.append(f"{field} must be an object")
+    if not isinstance(document.get("disabled", False), bool):
+        errors.append("disabled must be a boolean")
+    return errors
+
+
+def validate_annotate_request(document) -> list:
+    errors = []
+    if not isinstance(document, dict):
+        return ["annotation request must be an object"]
+    if not isinstance(document.get("observation_id"), str) or not document["observation_id"].strip():
+        errors.append("observation_id is required and must be a non-empty string")
+    if not isinstance(document.get("note"), str) or not document["note"].strip():
+        errors.append("note is required and must be a non-empty string")
+    return errors
 
 
 def parse_horizon(value):
@@ -315,7 +351,9 @@ def pick_document(store, config, request, now):
     requested_nodes = set(constraints.get("nodes", []))
     candidates = []
     excluded = []
-    for seat_config in config.get("seats", []):
+    for seat_config in seat_config_map(store, config).values():
+        if seat_config.get("disabled"):
+            continue
         key = (seat_config["provider"], seat_config.get("account"), seat_config["seat"])
         provider, account, seat = key
         identity = {"provider": provider, "account": account, "seat": seat}

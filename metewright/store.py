@@ -134,6 +134,42 @@ class Store(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def upsert_seat(
+        self,
+        provider: str,
+        account: str | None,
+        seat: str,
+        capabilities: dict | None = None,
+        plan: dict | None = None,
+        now: str | None = None,
+    ) -> dict:
+        """Register or update a seat in the mutable registry; returns the stored row."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def registry_seats(self) -> list[dict]:
+        """All registry rows (including disabled), keys normalized to (provider, account|None, seat)."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def set_seat_disabled(self, provider: str, account: str | None, seat: str, disabled: bool) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    def delete_seat(self, provider: str, account: str | None, seat: str) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    def annotate_observation(self, observation_id: str, note: str, now: str | None = None) -> bool:
+        """Attach an operator note to an existing observation. False when unknown id."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def observation_annotations(self) -> dict:
+        """{observation_id: [{"note": str, "created_at": str}, ...]}"""
+        raise NotImplementedError
+
+    @abstractmethod
     def prune(
         self,
         *,
@@ -176,6 +212,25 @@ def _normalize_table_prefix(prefix: str) -> str:
     if not prefix.replace("_", "").isalnum() or not prefix[0].isalpha():
         raise ValueError("table_prefix must be alphanumeric/underscore and start with a letter")
     return prefix
+
+
+def _seat_registry_row(row) -> dict:
+    capabilities = row["capabilities"]
+    plan = row["plan"]
+    if isinstance(capabilities, str):
+        capabilities = json.loads(capabilities)
+    if isinstance(plan, str):
+        plan = json.loads(plan)
+    return {
+        "provider": row["provider"],
+        "account": row["account_key"] or None,
+        "seat": row["seat"],
+        "capabilities": capabilities,
+        "plan": plan,
+        "disabled": bool(row["disabled"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
 
 
 def _lease_row(row) -> dict:
@@ -325,6 +380,23 @@ class SqliteStore(Store):
             );
             CREATE INDEX IF NOT EXISTS {p}observation_rollups_identity_idx
             ON {p}observation_rollups(provider, account, seat, day);
+            CREATE TABLE IF NOT EXISTS {p}seats (
+                provider TEXT NOT NULL,
+                account_key TEXT NOT NULL DEFAULT '',
+                seat TEXT NOT NULL,
+                capabilities TEXT,
+                plan TEXT,
+                disabled INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (provider, account_key, seat)
+            );
+            CREATE TABLE IF NOT EXISTS {p}observation_annotations (
+                observation_id TEXT NOT NULL,
+                note TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (observation_id, created_at)
+            );
             CREATE TABLE IF NOT EXISTS {p}ship_state (
                 sink TEXT PRIMARY KEY,
                 last_sequence INTEGER NOT NULL,
@@ -488,6 +560,88 @@ class SqliteStore(Store):
         query += " ORDER BY day"
         rows = self.connection.execute(query, params).fetchall()
         return [dict(row) for row in rows]
+
+    def _get_seat_row(self, provider: str, account: str | None, seat: str):
+        return self.connection.execute(
+            f"SELECT * FROM {self._t('seats')} WHERE provider = ? AND account_key = ? AND seat = ?",
+            (provider, account or "", seat),
+        ).fetchone()
+
+    def upsert_seat(
+        self,
+        provider: str,
+        account: str | None,
+        seat: str,
+        capabilities: dict | None = None,
+        plan: dict | None = None,
+        now: str | None = None,
+    ) -> dict:
+        stamp = now or utc_now()
+        capabilities_json = json.dumps(capabilities, sort_keys=True) if capabilities is not None else None
+        plan_json = json.dumps(plan, sort_keys=True) if plan is not None else None
+        self.connection.execute(
+            f"""
+            INSERT INTO {self._t("seats")}
+            (provider, account_key, seat, capabilities, plan, disabled, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+            ON CONFLICT (provider, account_key, seat)
+            DO UPDATE SET
+                capabilities = COALESCE(excluded.capabilities, {self._t("seats")}.capabilities),
+                plan = COALESCE(excluded.plan, {self._t("seats")}.plan),
+                updated_at = excluded.updated_at
+            """,
+            (provider, account or "", seat, capabilities_json, plan_json, stamp, stamp),
+        )
+        self.connection.commit()
+        return _seat_registry_row(self._get_seat_row(provider, account, seat))
+
+    def registry_seats(self) -> list[dict]:
+        rows = self.connection.execute(
+            f"SELECT * FROM {self._t('seats')} ORDER BY provider, account_key, seat"
+        ).fetchall()
+        return [_seat_registry_row(row) for row in rows]
+
+    def set_seat_disabled(self, provider: str, account: str | None, seat: str, disabled: bool) -> bool:
+        cursor = self.connection.execute(
+            f"UPDATE {self._t('seats')} SET disabled = ?, updated_at = ? "
+            "WHERE provider = ? AND account_key = ? AND seat = ?",
+            (1 if disabled else 0, utc_now(), provider, account or "", seat),
+        )
+        self.connection.commit()
+        return cursor.rowcount > 0
+
+    def delete_seat(self, provider: str, account: str | None, seat: str) -> bool:
+        cursor = self.connection.execute(
+            f"DELETE FROM {self._t('seats')} WHERE provider = ? AND account_key = ? AND seat = ?",
+            (provider, account or "", seat),
+        )
+        self.connection.commit()
+        return cursor.rowcount > 0
+
+    def annotate_observation(self, observation_id: str, note: str, now: str | None = None) -> bool:
+        exists = self.connection.execute(
+            f"SELECT 1 FROM {self._t('observations')} WHERE observation_id = ? LIMIT 1", (observation_id,)
+        ).fetchone()
+        if exists is None:
+            return False
+        self.connection.execute(
+            f"INSERT INTO {self._t('observation_annotations')} (observation_id, note, created_at) VALUES (?, ?, ?)",
+            (observation_id, note, now or utc_now()),
+        )
+        self.connection.commit()
+        return True
+
+    def observation_annotations(self) -> dict:
+        rows = self.connection.execute(
+            f"SELECT observation_id, note, created_at FROM {self._t('observation_annotations')} "
+            "ORDER BY observation_id, created_at"
+        ).fetchall()
+        annotations = {}
+        for row in rows:
+            annotations.setdefault(row["observation_id"], []).append(
+                {"note": row["note"], "created_at": row["created_at"]}
+            )
+        return annotations
 
     def prune(
         self,
@@ -1010,6 +1164,23 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                 f"CREATE INDEX IF NOT EXISTS {p}observation_rollups_identity_idx "
                 f"ON {p}observation_rollups(provider, account, seat, day)"
             ),
+            f"""CREATE TABLE IF NOT EXISTS {p}seats (
+                provider TEXT NOT NULL,
+                account_key TEXT NOT NULL DEFAULT '',
+                seat TEXT NOT NULL,
+                capabilities TEXT,
+                plan TEXT,
+                disabled INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (provider, account_key, seat)
+            )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}observation_annotations (
+                observation_id TEXT NOT NULL,
+                note TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (observation_id, created_at)
+            )""",
             f"""CREATE TABLE IF NOT EXISTS {p}ship_state (
                 sink TEXT PRIMARY KEY,
                 last_sequence BIGINT NOT NULL,
@@ -1363,6 +1534,86 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         query += " ORDER BY day"
         rows = self._exec(query, params).fetchall()
         return [dict(row) for row in rows]
+
+    def _get_seat_row(self, provider: str, account: str | None, seat: str):
+        return self._exec(
+            f"SELECT * FROM {self._t('seats')} WHERE provider = %s AND account_key = %s AND seat = %s",
+            (provider, account or "", seat),
+        ).fetchone()
+
+    def upsert_seat(
+        self,
+        provider: str,
+        account: str | None,
+        seat: str,
+        capabilities: dict | None = None,
+        plan: dict | None = None,
+        now: str | None = None,
+    ) -> dict:
+        stamp = now or utc_now()
+        capabilities_json = json.dumps(capabilities, sort_keys=True) if capabilities is not None else None
+        plan_json = json.dumps(plan, sort_keys=True) if plan is not None else None
+        self._exec(
+            f"""
+            INSERT INTO {self._t("seats")}
+            (provider, account_key, seat, capabilities, plan, disabled, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, 0, %s, %s)
+            ON CONFLICT (provider, account_key, seat)
+            DO UPDATE SET
+                capabilities = COALESCE(excluded.capabilities, {self._t("seats")}.capabilities),
+                plan = COALESCE(excluded.plan, {self._t("seats")}.plan),
+                updated_at = excluded.updated_at
+            """,
+            (provider, account or "", seat, capabilities_json, plan_json, stamp, stamp),
+        )
+        self.connection.commit()
+        return _seat_registry_row(self._get_seat_row(provider, account, seat))
+
+    def registry_seats(self) -> list[dict]:
+        rows = self._exec(f"SELECT * FROM {self._t('seats')} ORDER BY provider, account_key, seat").fetchall()
+        return [_seat_registry_row(row) for row in rows]
+
+    def set_seat_disabled(self, provider: str, account: str | None, seat: str, disabled: bool) -> bool:
+        cursor = self._exec(
+            f"UPDATE {self._t('seats')} SET disabled = %s, updated_at = %s "
+            "WHERE provider = %s AND account_key = %s AND seat = %s",
+            (1 if disabled else 0, utc_now(), provider, account or "", seat),
+        )
+        self.connection.commit()
+        return cursor.rowcount > 0
+
+    def delete_seat(self, provider: str, account: str | None, seat: str) -> bool:
+        cursor = self._exec(
+            f"DELETE FROM {self._t('seats')} WHERE provider = %s AND account_key = %s AND seat = %s",
+            (provider, account or "", seat),
+        )
+        self.connection.commit()
+        return cursor.rowcount > 0
+
+    def annotate_observation(self, observation_id: str, note: str, now: str | None = None) -> bool:
+        exists = self._exec(
+            f"SELECT 1 FROM {self._t('observations')} WHERE observation_id = %s LIMIT 1", (observation_id,)
+        ).fetchone()
+        if exists is None:
+            return False
+        self._exec(
+            f"INSERT INTO {self._t('observation_annotations')} (observation_id, note, created_at) VALUES (%s, %s, %s)",
+            (observation_id, note, now or utc_now()),
+        )
+        self.connection.commit()
+        return True
+
+    def observation_annotations(self) -> dict:
+        rows = self._exec(
+            f"SELECT observation_id, note, created_at FROM {self._t('observation_annotations')} "
+            "ORDER BY observation_id, created_at"
+        ).fetchall()
+        annotations = {}
+        for row in rows:
+            annotations.setdefault(row["observation_id"], []).append(
+                {"note": row["note"], "created_at": row["created_at"]}
+            )
+        return annotations
 
     def prune(
         self,

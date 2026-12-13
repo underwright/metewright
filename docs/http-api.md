@@ -44,7 +44,24 @@ The v1 surface is intentionally small and orchestrator-neutral:
   (`metewright.fleet-snapshots.v1`). `at` cannot be combined with `from`/`to`.
 - `GET /v1/history` — raw observation export with the same filters as
   `metewright history`: `provider`, `account`, `seat`, `signal` (type; `type` is an
-  accepted alias), `from`, `to` (`metewright.history.v1`).
+  accepted alias), `from`, `to` (`metewright.history.v1`). Readings carry an
+  `annotations` list of operator notes.
+- `PUT /v1/seats` — register/update a seat in the mutable `metewright_seats`
+  registry (write-gated). Body: `{provider, account?, seat, capabilities?, plan?,
+  disabled?}`. Registry seats union with `config.json` seats across
+  status/seats/pick/forecast; registry fields win per key. 201 created / 200
+  updated; the seat accepts observations immediately and survives restarts.
+- `GET /v1/seats/{provider}/{seat}?account=` — seat detail: merged
+  config+registry fields (`capabilities`, `plan`, `disabled`, `source`,
+  `registered_at`, `updated_at`).
+- `DELETE /v1/seats/{provider}/{seat}?account=` — decommission (write-gated).
+  A registry-only seat with zero observations is hard-deleted; anything else
+  (journal history or config-defined) is soft-disabled — it leaves the
+  status/seats/forecast/pick enumerations while `/v1/history` and series stay
+  queryable. `config.json` remains the boot source and is never rewritten.
+- `POST /v1/observations/annotate` — attach an operator note to an existing
+  `observation_id` (write-gated); unknown ids return 404. Notes appear on
+  `/v1/history` readings.
 
 ## Facts, inference, freshness, and unknowns
 
@@ -125,4 +142,5 @@ Validate the executable contract and fixture behavior with:
 ```bash
 python scripts/validate_api.py
 python scripts/validate_series_api.py   # series/snapshots/history/seats (gh-110)
+python scripts/validate_seat_crud.py    # seat registry CRUD + annotations (gh-111)
 ```

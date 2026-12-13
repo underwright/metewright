@@ -2121,6 +2121,184 @@
             }
           }
         }
+      },
+      "put": {
+        "operationId": "upsertSeat",
+        "summary": "Register or update a seat in the mutable registry (gh-111)",
+        "description": "Registry seats union with config.json seats across status/seats/pick/forecast; registry fields win per key. 201 on create, 200 on update.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider",
+                  "seat"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string"
+                  },
+                  "account": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "seat": {
+                    "type": "string"
+                  },
+                  "capabilities": {
+                    "type": "object"
+                  },
+                  "plan": {
+                    "type": "object",
+                    "description": "Non-secret plan/metadata (tier, seat_kind, ...)"
+                  },
+                  "disabled": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Seat updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.seat.v1"
+                    },
+                    "status": {
+                      "enum": [
+                        "created",
+                        "updated"
+                      ]
+                    },
+                    "identity": {
+                      "$ref": "#/components/schemas/Identity"
+                    },
+                    "capabilities": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "plan": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "disabled": {
+                      "type": "boolean"
+                    },
+                    "source": {
+                      "type": "string",
+                      "description": "config | registry | config+registry | observed"
+                    },
+                    "registered_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Seat created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.seat.v1"
+                    },
+                    "status": {
+                      "enum": [
+                        "created",
+                        "updated"
+                      ]
+                    },
+                    "identity": {
+                      "$ref": "#/components/schemas/Identity"
+                    },
+                    "capabilities": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "plan": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "disabled": {
+                      "type": "boolean"
+                    },
+                    "source": {
+                      "type": "string",
+                      "description": "config | registry | config+registry | observed"
+                    },
+                    "registered_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing provider/seat or malformed capabilities/plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Write token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Presented credential lacks write scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/seats/{provider}/{seat}/series": {
@@ -2778,6 +2956,310 @@
           },
           "401": {
             "description": "Read token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats/{provider}/{seat}": {
+      "get": {
+        "operationId": "getSeat",
+        "summary": "Seat registry/config detail (gh-111)",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "seat",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Seat detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.seat.v1"
+                    },
+                    "status": {
+                      "enum": [
+                        "created",
+                        "updated"
+                      ]
+                    },
+                    "identity": {
+                      "$ref": "#/components/schemas/Identity"
+                    },
+                    "capabilities": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "plan": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "disabled": {
+                      "type": "boolean"
+                    },
+                    "source": {
+                      "type": "string",
+                      "description": "config | registry | config+registry | observed"
+                    },
+                    "registered_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Ambiguous seat across accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Read token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown seat identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteSeat",
+        "summary": "Decommission a seat (gh-111)",
+        "description": "Registry-only seat with zero observations -> hard delete. Anything else (history or config-defined) -> soft-disable so history stays queryable; the seat leaves status/seats/forecast/pick enumerations.",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "seat",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Seat deleted or disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.seat-delete.v1"
+                    },
+                    "status": {
+                      "enum": [
+                        "deleted",
+                        "disabled"
+                      ]
+                    },
+                    "identity": {
+                      "$ref": "#/components/schemas/Identity"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Ambiguous seat across accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Write token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Presented credential lacks write scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown seat identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/observations/annotate": {
+      "post": {
+        "operationId": "annotateObservation",
+        "summary": "Attach an operator note to an observation (gh-111)",
+        "description": "Notes surface on history readings as `annotations` so timeline views render events, not just curves.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "observation_id",
+                  "note"
+                ],
+                "properties": {
+                  "observation_id": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Annotation recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.annotation.v1"
+                    },
+                    "observation_id": {
+                      "type": "string"
+                    },
+                    "note": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing observation_id/note",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Write token required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Presented credential lacks write scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown observation_id",
             "content": {
               "application/json": {
                 "schema": {
