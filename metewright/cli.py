@@ -447,7 +447,7 @@ def run(argv=None) -> int:
             if security_error:
                 print(f"FAIL serve: {security_error}", file=sys.stderr)
                 return 2
-            serve(store, config, host, port)
+            serve(store, config, host, port, config_path=args.config)
             return 0
         if args.command == "status":
             print_json(status_document(store, config))

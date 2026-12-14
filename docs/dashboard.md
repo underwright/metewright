@@ -30,6 +30,21 @@ is echoed per row (`inference (…, trend over 1h)`).
 
 The first page load is server-rendered when the service has no authentication configured, so fixture fleets are visible without JavaScript execution. The browser then refreshes `/v1/status` and `/v1/forecast?horizon=24h` every 30 seconds and re-renders rows using DOM text nodes rather than HTML injection.
 
+## Managing seats, probes, and config
+
+The **Manage seats** view registers seat identities (`PUT /v1/seats`) and soft-disables them
+(`DELETE /v1/seats/{provider}/{seat}`). A **Probe bindings** panel edits each seat's `probes[]`
+array through `PUT /v1/config`: probe names validate client-side against `GET /v1/probes` and the whole
+document validates server-side against `metewright.config.v1` (unknown probes, non-allowlisted options,
+and secret-like keys are refused and the file is left untouched). Seats listed union registry +
+`config.json` entries, so a registry-only seat can gain its first binding here.
+
+Writes persist atomically to the config file (previous file kept as `.bak`, temp+rename) and apply to
+the running server's in-memory config immediately for `seats`/`probes`/`capability_matrix`/`alerts`/
+`service.auth`; the response and UI flag `restart_required_for` sections (`store`, `ship`, `retention`,
+bind/security `service.*`). A collapsed *raw config* editor exposes the full document for those
+restart-gated sections. Config writes require write authorization when tokens are configured.
+
 ## Authentication and data minimization
 
 When bearer authentication is configured, the dashboard shell is public but contains no fleet data. The operator pastes a read or write token into the page; it is kept only in browser `sessionStorage` and sent as the `Authorization` header to same-origin API requests. `/v1/*` endpoints remain bearer-protected. Manual attestation is a write and therefore requires write authorization.

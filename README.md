@@ -63,7 +63,7 @@ orchestrator can consult.
 - **Derived status/availability**: `status`/`availability` expose explicit state, freshness, provenance, and reset evidence; unknown/stale data is never silently promoted to usable.
 - **Required-agent status**: `metewright agents-status` maps an explicit `harness@node` list to seat identities and returns `metewright.agents-status.v1` (`status`, `launchable`, reasons, freshness, reset, every quota window); missing/stale/conflicting evidence is never launchable.
 - **Collection/probes**: config-driven probe collection (`collect`, `monitor`, `quotas`) with sanitized passive/active probe records.
-- **HTTP API + dashboard + MCP**: local `/v1` JSON API, standalone dashboard, and MCP stdio tools (`quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`, `current_quotas`, `collect_now`).
+- **HTTP API + dashboard + MCP**: local `/v1` JSON API (status, quotas, forecast, seats registry, snapshots/timeline, series, history, annotations, agents-status, on-demand collect, pick/lease, and read/write operator config), a standalone dashboard, and MCP stdio tools (`quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`, `current_quotas`, `collect_now`).
 - **Allocation/prediction primitives**: advisory pick/lease/consumption endpoints and deterministic burn-rate/reset parsing utilities.
 - **Storage backends**: SQLite (`store.backend=sqlite`, default) or Postgres (`store.backend=postgres`, DSN) with table-prefix coexistence for shared databases.
 
@@ -342,6 +342,21 @@ and validate it with:
 ```bash
 python scripts/validate_dashboard.py
 ```
+
+## Adding seats and probes
+
+- **Register a seat** (identity, capabilities, plan metadata): use the dashboard's *Manage seats* view or
+  `PUT /v1/seats`. Registered seats appear in status/quotas/pick even before observations exist;
+  `DELETE /v1/seats/{provider}/{seat}` soft-disables one.
+- **Bind a probe** to a seat: use the *Probe bindings* panel in *Manage seats* — every seat gets a JSON
+  editor for its `probes[]` array, validated client-side against `GET /v1/probes` and server-side against
+  `metewright.config.v1`. `PUT /v1/config` persists to the config file atomically (with a `.bak`), refuses
+  secret-like keys, and applies `seats`/`probes`/`capability_matrix`/`alerts`/`service.auth` immediately;
+  `store`/`ship`/`retention`/`service` bind changes still need a restart. The same file
+  (`~/.metewright/config.json`) stays hand-editable — a *raw config* editor in the same view covers the
+  restart-gated sections.
+- **Add a new provider type**: implement a `Probe` subclass in `metewright/probes.py` and register it in
+  `metewright/agents.json`; see [`docs/collector-framework.md`](docs/collector-framework.md).
 
 ## Allocation leases
 
