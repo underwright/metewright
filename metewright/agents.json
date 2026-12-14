@@ -318,7 +318,8 @@
         "grok_usage_probe_api_recorded_response",
         "grok_api_key",
         "grok_usage_url",
-        "grok_auth_path"
+        "grok_auth_path",
+        "grok_usage_probe_cli_recorded_response"
       ],
       "option_aliases": {
         "bin": "probe_bin",
@@ -334,6 +335,10 @@
         },
         {
           "name": "grok_usage_probe_api_recorded_response",
+          "suppress": true
+        },
+        {
+          "name": "grok_usage_probe_cli_recorded_response",
           "suppress": true
         }
       ],
