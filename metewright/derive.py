@@ -273,7 +273,11 @@ def _selection_key(item, now: datetime):
 def window_label(signal) -> str:
     facts = signal.get("facts", {})
     window = signal.get("window") or {}
-    return str(facts.get("limit_kind") or facts.get("model") or window.get("duration") or window.get("kind") or "quota")
+    base = str(facts.get("limit_kind") or facts.get("model") or window.get("duration") or window.get("kind") or "quota")
+    group = facts.get("group")
+    if group:
+        return f"{group} · {facts.get('bucket') or base}"
+    return base
 
 
 def quota_windows_document(observations, now: datetime):
