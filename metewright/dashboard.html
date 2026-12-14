@@ -18,7 +18,8 @@ input,button,select,textarea{font:inherit;border:1px solid var(--line);border-ra
 textarea{font-family:ui-monospace,monospace;width:100%;min-height:5.5rem}
 button{cursor:pointer}button:hover{border-color:var(--accent)}button.danger{color:var(--bad)}
 table{width:100%;border-collapse:collapse;margin-top:.8rem;font-size:.92rem}th,td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);padding:.58rem .45rem}th{font-size:.78rem;color:#667085;text-transform:uppercase;letter-spacing:.04em}
-.pill{display:inline-block;border-radius:999px;color:white;font-weight:650;padding:.18rem .52rem;text-transform:uppercase;font-size:.75rem}.state-available{background:var(--ok)}.state-constrained{background:var(--warn)}.state-exhausted,.state-expired{background:var(--bad)}.state-disabled{background:var(--disabled)}.state-unknown{background:var(--unknown)}
+.pill{display:inline-block;border-radius:999px;color:white;font-weight:650;padding:.18rem .52rem;text-transform:uppercase;font-size:.75rem}.pill.state-available,.dot.state-available{background:var(--ok)}.pill.state-constrained,.dot.state-constrained{background:var(--warn)}.pill.state-exhausted,.pill.state-expired,.dot.state-exhausted,.dot.state-expired{background:var(--bad)}.pill.state-disabled,.dot.state-disabled{background:var(--disabled)}.pill.state-unknown,.dot.state-unknown{background:var(--unknown)}
+tbody tr>td:first-child{box-shadow:inset .3rem 0 0 var(--unknown)}tbody tr.state-available>td:first-child{box-shadow:inset .3rem 0 0 var(--ok)}tbody tr.state-constrained>td:first-child{box-shadow:inset .3rem 0 0 var(--warn)}tbody tr.state-exhausted>td:first-child,tbody tr.state-expired>td:first-child{box-shadow:inset .3rem 0 0 var(--bad)}tbody tr.state-disabled>td:first-child{box-shadow:inset .3rem 0 0 var(--disabled)}
 tr.is-stale{opacity:.62;background:color-mix(in srgb,CanvasText 4%,Canvas)}.freshness{margin-left:.4rem;font-size:.76rem;color:#667085}.badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:.12rem .45rem;font-size:.76rem}.controls{min-width:19rem}.controls input{display:block;width:15rem;margin-bottom:.35rem}.controls button{margin:.1rem}.notice{border:1px solid var(--line);border-radius:.45rem;padding:.55rem;margin:.6rem 0}.error{color:var(--bad)}.success{color:var(--ok)}
 nav.views{display:flex;gap:.9rem;margin:.9rem 0 .2rem;border-bottom:1px solid var(--line)}
 nav.views a{padding:.35rem .1rem;text-decoration:none;color:CanvasText;border-bottom:2px solid transparent}
@@ -38,6 +39,12 @@ input[type=range]{width:min(36rem,90%)}
 .kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.4rem;margin:.4rem 0}
 .kv div{border:1px solid var(--line);border-radius:.45rem;padding:.45rem}
 .kv b{display:block;font-size:.78rem;color:#667085;text-transform:uppercase;letter-spacing:.04em}
+.spinner{display:inline-block;width:.95rem;height:.95rem;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:mwspin .8s linear infinite;flex:none}
+@keyframes mwspin{to{transform:rotate(360deg)}}
+.loading{display:flex;align-items:center;gap:.55rem;color:#667085;padding:1rem 0;font-size:.9rem}
+.hist-row{border-bottom:1px solid var(--line);padding:.25rem 0}
+.hist-json summary{cursor:pointer;color:var(--accent);font-size:.78rem;margin-left:1.3rem}
+.hist-json pre{font-size:.74rem;background:color-mix(in srgb,CanvasText 4%,Canvas);border:1px solid var(--line);border-radius:.4rem;padding:.5rem;overflow:auto;max-height:18rem;margin:.25rem 0 .4rem}
 @media(max-width:900px){table,thead,tbody,tr,td,th{display:block}thead{display:none}tr{border:1px solid var(--line);border-radius:.5rem;margin:.55rem 0}.controls{min-width:0}}
 </style>
 </head>
@@ -108,6 +115,11 @@ __AUTH_NOTICE__
     <label class="muted">Range
       <select id="timeline-range">
         <option value="24">last 24h</option><option value="72" selected>last 72h</option><option value="168">last 7d</option>
+      </select>
+    </label>
+    <label class="muted">State
+      <select id="timeline-state">
+        <option value="">all</option><option value="available">available</option><option value="constrained">constrained</option><option value="exhausted">exhausted</option><option value="expired">expired</option><option value="unknown">unknown</option><option value="disabled">disabled</option>
       </select>
     </label>
     <div style="margin-top:.6rem"><input id="timeline-slider" type="range" min="0" max="0" step="1" value="0">
@@ -320,12 +332,15 @@ async function renderTimeline(){
  const from=new Date(Date.now()-hours*3600*1000).toISOString();
  const to=new Date().toISOString();
  const atEl=document.getElementById('timeline-at'),wrap=document.getElementById('timeline-seats');
- wrap.replaceChildren();atEl.textContent='loading snapshots ('+hours+'h range can take a few seconds)…';
+ const slider=document.getElementById('timeline-slider');
+ slider.disabled=true;wrap.replaceChildren();atEl.textContent='';
+ const spin=el('div','loading');spin.append(el('span','spinner'),document.createTextNode('loading snapshots ('+hours+'h range can take a few seconds)…'));
+ wrap.append(spin);
  let doc;
  try{doc=await fetchJson('/v1/snapshots?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to));}
- catch(e){atEl.textContent='failed to load snapshots: '+e.message;return;}
+ catch(e){wrap.replaceChildren();slider.disabled=false;atEl.textContent='failed to load snapshots: '+e.message;return;}
  timelineData=doc.snapshots||[];
- const slider=document.getElementById('timeline-slider');
+ slider.disabled=false;
  slider.max=Math.max(0,timelineData.length-1);slider.value=slider.max;
  paintTimeline();
 }
@@ -333,8 +348,10 @@ function paintTimeline(){
  const slider=document.getElementById('timeline-slider');const i=Number(slider.value);
  const snap=timelineData&&timelineData[i];const atEl=document.getElementById('timeline-at');const wrap=document.getElementById('timeline-seats');wrap.replaceChildren();
  if(!snap){atEl.textContent='no snapshots in range';return;}
- atEl.textContent='fleet state at '+snap.at;
- for(const seat of snap.seats||[]){
+ const stateFilter=document.getElementById('timeline-state').value;
+ const seats=(snap.seats||[]).filter(s=>!stateFilter||s.state===stateFilter);
+ atEl.textContent='fleet state at '+snap.at+(stateFilter?' · filtered: '+stateFilter+' ('+seats.length+'/'+(snap.seats||[]).length+')':'');
+ for(const seat of seats){
   const row=el('div','dotstate');
   row.append(el('span','dot state-'+(seat.state||'unknown')));
   row.append(el('strong','',labelOf(seat.identity)),el('span','muted',seat.state+' '+(seat.reset_at?('reset '+formatCountdown(seat.reset_at)):'')));
@@ -344,6 +361,7 @@ function paintTimeline(){
 }
 document.getElementById('timeline-slider').addEventListener('input',paintTimeline);
 document.getElementById('timeline-range').addEventListener('change',renderTimeline);
+document.getElementById('timeline-state').addEventListener('change',paintTimeline);
 
 /* ---------- manage view ---------- */
 async function renderManage(){
@@ -418,9 +436,18 @@ function renderChart(series){
 function renderHistory(readings){
  const wrap=document.getElementById('seat-history');wrap.replaceChildren();
  for(const r of readings.slice().reverse().slice(0,60)){
-  const row=el('div','dotstate');
-  row.append(el('span','muted',(r.observed_at||'').slice(0,16)+'Z'),el('code','',r.observation_id),el('span','muted',(r.window_label||r.unit||r.type||'')+' '+(r.used!=null?('used '+r.used+(r.limit!=null?'/'+r.limit:'')):'')));
-  for(const a of r.annotations||[])row.append(el('span','badge','✎ '+a.note));
+  const facts=r.facts||{};const bits=[];
+  if(facts.state)bits.push('state '+facts.state);
+  if(r.used!=null)bits.push('used '+r.used+(r.limit!=null?'/'+r.limit:''));
+  if(r.reset_at)bits.push('reset '+r.reset_at);
+  if(facts.reason)bits.push(String(facts.reason).slice(0,140));
+  const row=el('div','hist-row');
+  const line=el('div','dotstate');
+  line.append(el('span','muted',(r.observed_at||'').slice(0,16)+'Z'),el('code','',r.observation_id),el('span','',(r.window_label||r.unit||r.type||'observation')+(bits.length?' — '+bits.join(' · '):'')));
+  for(const a of r.annotations||[])line.append(el('span','badge','✎ '+a.note));
+  const det=el('details','hist-json');det.append(el('summary','','json'));
+  const pre=el('pre');pre.textContent=JSON.stringify(r,null,2);det.append(pre);
+  row.append(line,det);
   wrap.append(row);
  }
  if(!readings.length)wrap.append(el('div','muted','no readings'));
