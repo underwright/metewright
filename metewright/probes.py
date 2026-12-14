@@ -2056,6 +2056,47 @@ def _derived_seat_state(exhausted: bool, provider_label: str) -> tuple[str, str]
     )
 
 
+def _plan_usage_observations(text: str, options: dict, probe_name: str, provider_label: str):
+    """Parse `<cli> usage` plan text into a monthly-plan window + seat_state.
+
+    Expected shape (cursor-agent / grok CLI — the same Anysphere codebase):
+        Plan: Pro
+        Monthly limit: 30%
+        Next reset: January 6, 08:00
+    """
+    used = reset_at = plan = None
+    for line in text.splitlines():
+        match = re.match(r"\s*([A-Za-z ]+):\s*(.+?)\s*$", line)
+        if not match:
+            continue
+        label, value = match.group(1).lower(), match.group(2)
+        if label == "monthly limit":
+            percent = re.match(r"([\d.]+)\s*%", value)
+            if percent:
+                used = float(percent.group(1))
+        elif label == "next reset":
+            reset_at = _parse_short_reset(value)
+        elif label == "plan":
+            plan = value
+    if used is None:
+        return None
+    obs = [
+        _quota_window_obs(
+            options,
+            probe_name,
+            duration="P1M",
+            limit_kind="monthly_plan" if not plan else f"monthly_plan/{plan.lower()}",
+            used=used,
+            limit=100.0,
+            reset_at=reset_at,
+        )
+    ]
+    state = "exhausted" if used >= 100.0 else "available"
+    reason = f"{provider_label} plan {plan or '?'} monthly limit {used}% used"
+    obs.append(_seat_state_obs(options, probe_name, state, reason, {"reset_at": _binding_reset(obs)}))
+    return obs
+
+
 class ApiQuotaCliProbe(CliStatusProbe):
     """CliStatusProbe upgraded with a direct provider-API quota path (gh-86).
 
@@ -2134,37 +2175,7 @@ class CursorUsageProbe(ApiQuotaCliProbe):
         return None
 
     def _map_usage_output(self, text: str, options: dict):
-        used = reset_at = plan = None
-        for line in text.splitlines():
-            match = re.match(r"\s*([A-Za-z ]+):\s*(.+?)\s*$", line)
-            if not match:
-                continue
-            label, value = match.group(1).lower(), match.group(2)
-            if label == "monthly limit":
-                percent = re.match(r"([\d.]+)\s*%", value)
-                if percent:
-                    used = float(percent.group(1))
-            elif label == "next reset":
-                reset_at = _parse_short_reset(value)
-            elif label == "plan":
-                plan = value
-        if used is None:
-            return None
-        obs = [
-            _quota_window_obs(
-                options,
-                self.name,
-                duration="P1M",
-                limit_kind="monthly_plan" if not plan else f"monthly_plan/{plan.lower()}",
-                used=used,
-                limit=100.0,
-                reset_at=reset_at,
-            )
-        ]
-        state = "exhausted" if used >= 100.0 else "available"
-        reason = f"{self.provider_name} plan {plan or '?'} monthly limit {used}% used"
-        obs.append(_seat_state_obs(options, self.name, state, reason, {"reset_at": _binding_reset(obs)}))
-        return obs
+        return _plan_usage_observations(text, options, self.name, self.provider_name)
 
     def _parse_status(self, stdout: str, stderr: str, returncode: int) -> dict:
         if returncode != 0:
@@ -2807,6 +2818,106 @@ class GrokUsageProbe(ApiQuotaCliProbe):
         state, reason = _derived_seat_state(exhausted, "Grok")
         obs.append(_seat_state_obs(options, self.name, state, reason, {"reset_at": _binding_reset(obs)}))
         return obs
+
+    # `grok usage` prints the plan quota (monthly window) as text — a
+    # different quota axis than the billing API's weekly credit pool, so
+    # both surfaces are collected and merged (isUnifiedBillingUser means the
+    # pool and the plan still resolve separately today).
+    def _cli_quota(self, options: dict):
+        # collect() falls back to super().collect() when both quota surfaces
+        # are empty — that cascade calls this hook again, so memoize to avoid
+        # spawning `grok usage` (and its ~20s daemon start) twice per cycle.
+        if getattr(self, "_cli_quota_attempted", False):
+            return self._cli_quota_result
+        self._cli_quota_attempted = True
+        self._cli_quota_result = self._cli_quota_run(options)
+        return self._cli_quota_result
+
+    def _cli_quota_run(self, options: dict):
+        recorded = options.get("grok_usage_probe_cli_recorded_response")
+        if recorded:
+            return _plan_usage_observations(
+                Path(recorded).read_text(encoding="utf-8"), options, self.name, self.provider_name
+            )
+        commands = []
+        binary = self._find_binary(options)
+        if binary:
+            commands.append([binary, "usage"])
+        commands.append(["grok-build", "usage"])
+        # the plan read starts the agent-host daemon on demand (~15-20s cold)
+        timeout = max(_float_option(options, "timeout", 10), 25)
+        for cmd in commands:
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if proc.returncode != 0:
+                continue
+            obs = _plan_usage_observations(proc.stdout, options, self.name, self.provider_name)
+            if obs:
+                return obs
+        return None
+
+    def collect(self, options: dict) -> ProbeResult:
+        started = time.monotonic()
+        self._cli_quota_attempted = False
+        api_obs = None
+        try:
+            api_obs = self._api_quota(options)
+        except ApiAuthError as exc:
+            obs = _seat_state_obs(options, self.name, "expired", str(exc))
+            return ProbeResult([obs], "ok", None, "api-quota", elapsed_ms(started))
+        except Exception as exc:
+            if options.get(self._api_recorded_key()):
+                return ProbeResult(
+                    [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
+                    "error",
+                    "provider_error",
+                    redact_text(str(exc)),
+                    elapsed_ms(started),
+                )
+            log.warning("%s api quota path failed; trying cli usage: %s", self.name, exc)
+        cli_obs = None
+        try:
+            cli_obs = self._cli_quota(options)
+        except Exception as exc:
+            log.warning("%s cli usage path failed: %s", self.name, exc)
+        windows = []
+        methods = []
+        for source, method in ((api_obs, "api-quota"), (cli_obs, "cli-quota")):
+            found = [obs for obs in source or [] if (obs.get("signal") or {}).get("type") == "quota_usage"]
+            if found:
+                windows.extend(found)
+                methods.append(method)
+        if not windows:
+            return super().collect(options)
+        spent = sorted(
+            {
+                str(obs["signal"]["facts"].get("limit_kind") or "quota")
+                for obs in windows
+                if (obs["signal"]["facts"].get("remaining") or 0) <= 0
+                or (
+                    (obs["signal"]["facts"].get("limit") or 0) > 0
+                    and obs["signal"]["facts"].get("used", 0) >= obs["signal"]["facts"]["limit"]
+                )
+            }
+        )
+        exhausted = bool(spent)
+        reason = (
+            f"Grok quota window exhausted ({', '.join(spent)})"
+            if exhausted
+            else "Grok plan and credit-pool quota within limits (usage + billing API)"
+        )
+        windows.append(
+            _seat_state_obs(
+                options,
+                self.name,
+                "exhausted" if exhausted else "available",
+                reason,
+                {"reset_at": _binding_reset(windows)},
+            )
+        )
+        return ProbeResult(windows, "ok", None, "+".join(methods), elapsed_ms(started))
 
 
 class ClineUsageProbe(ApiQuotaCliProbe):
