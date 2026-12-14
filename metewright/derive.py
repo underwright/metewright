@@ -24,7 +24,11 @@ CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state"}
 # A seat is only as usable as its most restrictive quota window: when
 # same-freshness evidence disagrees (e.g. a probe reporting a 5h window at
 # 0% and a weekly window at 100%), the seat derives to the most restrictive
-# state rather than falling back to unknown.
+# state rather than falling back to unknown. The exception is independent
+# quota pools (quota_usage signals carrying distinct `facts.group` names,
+# e.g. agy "Gemini Models" vs "Claude and GPT models"): pools gate different
+# model families, so the seat derives from its least restrictive pool,
+# floored at `constrained` while any pool is degraded.
 STATE_RESTRICTION = {
     "expired": 0,
     "exhausted": 1,
@@ -125,15 +129,7 @@ def derive_state(observations, now: datetime):
                     "selected": None,
                     "conflict": True,
                 }
-        strongest_candidates = [
-            min(
-                strongest_candidates,
-                key=lambda item: (
-                    STATE_RESTRICTION.get(item["state"], STATE_RESTRICTION["unknown"]),
-                    item["basis"],
-                ),
-            )
-        ]
+        strongest_candidates = _collapse_disagreement(strongest_candidates)
     selected = min(strongest_candidates, key=lambda item: _selection_key(item, now))
     return {
         "state": selected["state"],
@@ -198,6 +194,53 @@ def capacity_signal_key(signal):
     facts = signal.get("facts", {})
     window_identity = (facts.get("limit_kind"), facts.get("model")) if signal["type"] == "quota_usage" else (None, None)
     return (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"), *window_identity)
+
+
+def _restriction(item):
+    return (STATE_RESTRICTION.get(item["state"], STATE_RESTRICTION["unknown"]), item["basis"])
+
+
+def _collapse_disagreement(candidates):
+    """Pick one representative candidate when equally-strong evidence disagrees.
+
+    quota_usage signals under distinct `facts.group` names are independent
+    pools (e.g. agy "Gemini Models" vs "Claude and GPT models") — each gates a
+    different model family, so a seat is usable while ANY pool retains
+    capacity: take the least restrictive pool, floored at `constrained` while
+    any pool is degraded. Buckets inside one group are redundant timeframes of
+    the same pool and stay most-restrictive, as do non-pool signals (seat
+    states, failures) merged against the pool result.
+    """
+    pools = {}
+    rest = []
+    for item in candidates:
+        signal = item["observation"]["signal"]
+        group = signal.get("facts", {}).get("group") if signal["type"] == "quota_usage" else None
+        if group:
+            pools.setdefault(group, []).append(item)
+        else:
+            rest.append(item)
+    if len(pools) < 2:
+        return [min(candidates, key=_restriction)]
+    winners = [min(members, key=_restriction) for members in pools.values()]
+    usable = [winner["state"] for winner in winners if winner["state"] != "unknown"]
+    if usable:
+        best = max(usable, key=lambda state: STATE_RESTRICTION[state])
+        degraded = [w for w in winners if STATE_RESTRICTION.get(w["state"], 4) < STATE_RESTRICTION["available"]]
+        if best == "available" and degraded:
+            merged = "constrained"
+            rep = min(degraded, key=_restriction)
+        else:
+            merged = best
+            rep = min((w for w in winners if w["state"] == best), key=_selection_key_wrap)
+    else:
+        merged, rep = "unknown", winners[0]
+    pseudo = {**rep, "state": merged}
+    return [min(rest + [pseudo], key=_restriction)]
+
+
+def _selection_key_wrap(item):
+    return _selection_key(item, utc_now())
 
 
 def _selection_key(item, now: datetime):
