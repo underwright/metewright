@@ -67,6 +67,30 @@ def test_derive_state_multi_window_most_restrictive():
     assert result["conflict"] is True
 
 
+def test_derive_state_distinct_quota_pools_partial_capacity():
+    # agy reports independent pools per model family ("Gemini Models" vs
+    # "Claude and GPT models"): one pool spent must not mark the seat fully
+    # exhausted while another pool still serves.
+    now = parse_time("2026-12-05T00:30:00Z")
+
+    def quota(group, bucket, used, reset):
+        return obs(
+            "quota_usage",
+            {"used": used, "limit": 100, "reset_at": reset, "group": group, "limit_kind": bucket},
+        )
+
+    gemini_w = quota("Gemini Models", "gemini-weekly", 7, "2026-12-10T00:00:00Z")
+    gemini_5h = quota("Gemini Models", "gemini-5h", 11, "2026-12-05T05:00:00Z")
+    claude_w = quota("Claude and GPT models", "3p-weekly", 100, "2026-12-07T00:00:00Z")
+    result = derive_state([gemini_w, gemini_5h, claude_w], now)
+    assert result["state"] == "constrained"
+    assert result["reset_at"] == "2026-12-07T00:00:00Z"
+
+    # every pool spent -> the seat really is exhausted
+    gemini_dead = quota("Gemini Models", "gemini-weekly", 100, "2026-12-10T00:00:00Z")
+    assert derive_state([gemini_dead, claude_w], now)["state"] == "exhausted"
+
+
 def test_derive_state_unknown_never_masks_fresh_known():
     # A probe that couldn't measure emits an unknown-state observation —
     # absence of evidence. It must not override a still-fresh affirmative

@@ -180,7 +180,7 @@ def test_muse_unparseable_response_still_provider_error(tmp_path):
 # ---- Provider-API quota path (gh-86): recorded responses -------------------
 
 
-def api_probe(probe_cls, tmp_path, payload):
+def api_probe(probe_cls, tmp_path, payload, extra_options=None):
     """Run an ApiQuotaCliProbe against a recorded API payload."""
     path = tmp_path / "api.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
@@ -191,6 +191,7 @@ def api_probe(probe_cls, tmp_path, payload):
         "timeout": 5,
         probe_cls.name.replace("-", "_") + "_api_recorded_response": str(path),
     }
+    options.update(extra_options or {})
     return probe_cls().collect(options)
 
 
@@ -267,6 +268,10 @@ def test_command_code_api_windows_and_exceeded(tmp_path):
 def test_grok_api_weekly_pool(tmp_path):
     from metewright.probes import GrokUsageProbe
 
+    # blank cli fixture keeps the merged collect from spawning a real
+    # `grok usage` on hosts where the binary exists
+    cli_path = tmp_path / "usage.txt"
+    cli_path.write_text("no quota fields here\n", encoding="utf-8")
     result = api_probe(
         GrokUsageProbe,
         tmp_path,
@@ -280,11 +285,107 @@ def test_grok_api_weekly_pool(tmp_path):
                 },
             }
         },
+        extra_options={"grok_usage_probe_cli_recorded_response": str(cli_path)},
     )
     facts = quota_windows(result)
     assert len(facts) == 1 and facts[0]["used"] == 46.0
     assert facts[0]["reset_at"] == "2026-12-14T16:46:38Z"
     assert seat(result) == "available"
+
+
+def test_grok_cli_usage_text(tmp_path):
+    # `grok usage` prints plan quota as text — the billing API only reports the
+    # weekly credit pool, so the monthly plan window needs the CLI surface
+    # (same Anysphere output shape as `cursor-agent usage`).
+    from metewright.probes import GrokUsageProbe
+
+    path = tmp_path / "usage.txt"
+    path.write_text(
+        "Plan: Pro\nMonthly limit: 30%\nNext reset: January 6, 08:00\n",
+        encoding="utf-8",
+    )
+    options = {
+        "provider": "p",
+        "account": "a",
+        "seat": "s",
+        "timeout": 5,
+        "grok_usage_probe_cli_recorded_response": str(path),
+        # keep the merged collect from hitting the real billing API on hosts
+        # with live grok creds
+        "grok_auth_path": str(tmp_path / "missing-auth.json"),
+        "grok_usage_url": "http://127.0.0.1:1/unreachable",
+    }
+    result = GrokUsageProbe().collect(options)
+    assert result.detail == "cli-quota"
+    facts = quota_windows(result)
+    assert len(facts) == 1 and facts[0]["used"] == 30.0 and facts[0]["limit"] == 100.0
+    assert facts[0]["limit_kind"] == "monthly_plan/pro" and facts[0]["reset_at"]
+    assert seat(result) == "available"
+
+    path.write_text("Plan: Pro\nMonthly limit: 100%\n", encoding="utf-8")
+    result = GrokUsageProbe().collect(options)
+    assert seat(result) == "exhausted"
+
+
+def test_grok_api_and_cli_windows_merged(tmp_path):
+    # Both quota surfaces live: weekly credit pool from the billing API plus
+    # the monthly plan window from `grok usage` — one derived seat state.
+    from metewright.probes import GrokUsageProbe
+
+    api_path = tmp_path / "api.json"
+    api_path.write_text(
+        json.dumps(
+            {
+                "config": {
+                    "creditUsagePercent": 4.0,
+                    "currentPeriod": {
+                        "type": "USAGE_PERIOD_TYPE_WEEKLY",
+                        "start": "2026-12-07T16:46:38Z",
+                        "end": "2026-12-14T16:46:38Z",
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cli_path = tmp_path / "usage.txt"
+    cli_path.write_text(
+        "Plan: Pro\nMonthly limit: 30%\nNext reset: January 6, 08:00\n",
+        encoding="utf-8",
+    )
+    options = {
+        "provider": "p",
+        "account": "a",
+        "seat": "s",
+        "timeout": 5,
+        "grok_usage_probe_api_recorded_response": str(api_path),
+        "grok_usage_probe_cli_recorded_response": str(cli_path),
+    }
+    result = GrokUsageProbe().collect(options)
+    assert result.detail == "api-quota+cli-quota"
+    facts = quota_windows(result)
+    assert len(facts) == 2
+    kinds = {f["limit_kind"]: f for f in facts}
+    assert kinds["credit_pool"]["used"] == 4.0
+    assert kinds["monthly_plan/pro"]["used"] == 30.0
+    assert seat(result) == "available"
+    # no spent window → no binding reset
+    assert seat_reset(result) is None
+
+    cli_path.write_text(
+        "Plan: Pro\nMonthly limit: 100%\nNext reset: January 6, 08:00\n",
+        encoding="utf-8",
+    )
+    result = GrokUsageProbe().collect(options)
+    assert seat(result) == "exhausted"
+    assert seat_reset(result) == "2027-01-06T08:00:00Z"
+
+
+def seat_reset(result):
+    for o in result.observations:
+        if o["signal"]["type"] == "seat_state":
+            return (o["signal"].get("facts") or {}).get("reset_at")
+    return None
 
 
 def test_kimi_api_windows(tmp_path):
@@ -700,7 +801,16 @@ def test_cline_microcents_convert_to_usd(tmp_path):
 def test_api_recorded_garbage_is_provider_error(tmp_path):
     from metewright.probes import GrokUsageProbe
 
-    result = api_probe(GrokUsageProbe, tmp_path, {"config": "garbage"})
+    # blank cli fixture keeps the merged collect hermetic on hosts with a
+    # real grok binary
+    cli_path = tmp_path / "usage.txt"
+    cli_path.write_text("no quota fields here\n", encoding="utf-8")
+    result = api_probe(
+        GrokUsageProbe,
+        tmp_path,
+        {"config": "garbage"},
+        extra_options={"grok_usage_probe_cli_recorded_response": str(cli_path)},
+    )
     assert result.status == "ok" or result.error_class == "provider_error"
 
 

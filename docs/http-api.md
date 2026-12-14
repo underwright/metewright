@@ -78,6 +78,25 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `metewright.collect.v1` with per-probe `collections` outcomes plus the
   refreshed `quotas` document. Unknown probe names and configs with no
   probes return 400.
+- `GET /v1/config` — read-side view of the operator config file
+  (`metewright.config-document.v1`): `path`, `exists`, `writable`, the raw
+  on-disk `config` document (never the `capability_matrix`-merged runtime
+  copy), and `error` when the file is unparseable, invalid, or contains a
+  secret-like key — such files are never served. Read-gated.
+- `PUT /v1/config` — replace the operator config file (write-gated). The body
+  is a `metewright.config.v1` document validated exactly like `load_config`:
+  unknown probe names, non-allowlisted probe options, and secret-like keys are
+  rejected with 422 and the file is left untouched. On success the previous
+  file is backed up to `<name>.bak`, the new file lands via atomic
+  temp+rename, and the running server's in-memory config is updated so
+  `seats`/`probes`/`capability_matrix`/`alerts`/`service.auth` apply
+  immediately. The response (`metewright.config-update.v1`) lists
+  `restart_required_for`: `store`, `ship`, `retention`, and the
+  bind/security `service.*` fields, which are only read at startup.
+- `GET /v1/probes` — the probe manifest (`metewright.probes.v1`): name,
+  provider, harness, and the allowlisted `option_keys` per probe (common keys
+  merged with per-probe keys). Read-gated; the dashboard uses it to validate
+  probe names before `PUT /v1/config`.
 
 ## Facts, inference, freshness, and unknowns
 

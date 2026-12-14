@@ -3,6 +3,7 @@ import json
 import logging
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from opentelemetry.trace import Status, StatusCode
@@ -14,6 +15,7 @@ from metewright.api import (
     forecast_document,
     parse_horizon,
     pick_document,
+    probes_document,
     register_seat,
     resolve_identity_key,
     validate_annotate_request,
@@ -21,6 +23,7 @@ from metewright.api import (
     validate_pick_request,
 )
 from metewright.collection import collect_now
+from metewright.config import config_document, save_config
 from metewright.dashboard import render_dashboard
 from metewright.derive import format_time, parse_time, utc_now
 from metewright.security import configured_token, read_authorized, sanitize_observation, write_authorization
@@ -81,7 +84,7 @@ def _traced_request(fn):
     return wrapper
 
 
-def make_handler(store, config):
+def make_handler(store, config, config_path=None):
     class MetewrightHandler(BaseHTTPRequestHandler):
         server_version = "metewright/0.1"
 
@@ -164,6 +167,8 @@ def make_handler(store, config):
                     "/v1/snapshots",
                     "/v1/history",
                     "/v1/quotas",
+                    "/v1/config",
+                    "/v1/probes",
                 }
                 and not allocation_lookup
                 and not series_lookup
@@ -183,6 +188,12 @@ def make_handler(store, config):
                 return
             if parsed.path == "/v1/seats":
                 self._send_json(200, seats_document(store, config), "private, no-cache")
+                return
+            if parsed.path == "/v1/config":
+                self._send_json(200, config_document(config_path), "private, no-cache")
+                return
+            if parsed.path == "/v1/probes":
+                self._send_json(200, probes_document(), "private, max-age=60")
                 return
             if seat_lookup:
                 provider = unquote(path_parts[2])
@@ -503,13 +514,63 @@ def make_handler(store, config):
         @_traced_request
         def do_PUT(self):
             parsed = urlsplit(self.path)
-            if parsed.path != "/v1/seats":
+            if parsed.path not in {"/v1/seats", "/v1/config"}:
                 self._send_json(404, {"error": "not_found"})
                 return
             if not self._write_guard():
                 return
             document = self._read_json_body()
             if document is None:
+                return
+            if parsed.path == "/v1/config":
+                if not isinstance(document, dict):
+                    self._send_json(400, {"error": "invalid_config", "details": ["body must be a JSON object"]})
+                    return
+                if config_path is None:
+                    self._send_json(
+                        409,
+                        {
+                            "error": "config_not_persisted",
+                            "detail": "server was started without a config path",
+                        },
+                    )
+                    return
+                try:
+                    normalized = save_config(config_path, document)
+                except ValueError as exc:
+                    self._send_json(422, {"error": "invalid_config", "details": [str(exc)]})
+                    return
+                except OSError as exc:
+                    self._send_json(409, {"error": "config_not_writable", "detail": str(exc)})
+                    return
+                config.clear()
+                config.update(normalized)
+                self._send_json(
+                    200,
+                    {
+                        "schema_version": "metewright.config-update.v1",
+                        "status": "applied",
+                        "path": str(Path(config_path).expanduser()),
+                        "seats": len(normalized.get("seats", [])),
+                        "applied_immediately": [
+                            "seats",
+                            "probes",
+                            "capability_matrix",
+                            "alerts",
+                            "service.auth",
+                        ],
+                        "restart_required_for": [
+                            "store",
+                            "ship",
+                            "retention",
+                            "service.host",
+                            "service.port",
+                            "service.allow_remote",
+                            "service.tls_terminating_proxy",
+                        ],
+                    },
+                    "no-store",
+                )
                 return
             response, status_code, error = register_seat(store, config, document)
             if error is not None:
@@ -539,8 +600,8 @@ def make_handler(store, config):
     return MetewrightHandler
 
 
-def serve(store, config, host: str, port: int):
-    server = HTTPServer((host, port), make_handler(store, config))
+def serve(store, config, host: str, port: int, config_path=None):
+    server = HTTPServer((host, port), make_handler(store, config, config_path=config_path))
     actual_host, actual_port = server.server_address[:2]
     print(f"metewright serving http://{actual_host}:{actual_port}", flush=True)
     log.info("metewright serving http://%s:%s", actual_host, actual_port)

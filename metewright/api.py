@@ -2,6 +2,7 @@ import math
 import re
 from datetime import timedelta
 
+from metewright.config import COMMON_PROBE_OPTION_KEYS
 from metewright.derive import (
     derive_state,
     format_time,
@@ -12,6 +13,7 @@ from metewright.derive import (
 )
 from metewright.predict import WINDOW as BURN_WINDOW
 from metewright.predict import analyze_burn_rate
+from metewright.registry import AGENTS
 from metewright.service import seat_config_map
 from metewright.store import LeaseUnavailableError
 
@@ -547,3 +549,19 @@ def pick_document(store, config, request, now):
             lease_result["schema_version"] = "metewright.lease.v1"
         response["lease"] = lease_result
     return response
+
+
+def probes_document() -> dict:
+    """Probe manifest for the API/dashboard: names, providers, and allowed option keys."""
+    return {
+        "schema_version": "metewright.probes.v1",
+        "probes": [
+            {
+                "name": agent["probe"],
+                "provider": agent["provider"],
+                "harness": agent.get("harness"),
+                "option_keys": sorted(set(agent.get("option_keys") or ()) | COMMON_PROBE_OPTION_KEYS),
+            }
+            for agent in AGENTS
+        ],
+    }

@@ -1,5 +1,8 @@
+import copy
 import json
+import os
 import re
+import shutil
 from pathlib import Path
 
 from metewright.registry import KNOWN_PROBES, PROBE_OPTION_ALIASES, PROBE_OPTION_KEYS
@@ -276,6 +279,11 @@ def load_config(path: str | None) -> dict:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot load config {config_path}: {exc}") from exc
+    return _validate_config(config)
+
+
+def _validate_config(config: dict) -> dict:
+    """Validate a parsed config document; merges capability_matrix into seats (mutates)."""
     if not isinstance(config, dict):
         raise ValueError("config root must be an object")
     if config.get("schema_version") != "metewright.config.v1":
@@ -326,3 +334,77 @@ def load_config(path: str | None) -> dict:
     if secret_error:
         raise ValueError(secret_error)
     return config
+
+
+def validate_config_document(document) -> dict:
+    """Validate an in-memory config payload; returns a normalized deep copy.
+
+    The copy has capability_matrix entries merged into each seat's
+    capabilities — the same normalization load_config applies on read — so the
+    caller's document is left untouched.
+    """
+    return _validate_config(copy.deepcopy(document))
+
+
+def save_config(path: str, document) -> dict:
+    """Validate then atomically persist a config document; return the normalized copy.
+
+    The operator's document is written verbatim (validated first): the file
+    keeps capability_matrix separate rather than the merged runtime form. The
+    previous file is copied to ``<name>.bak`` and the new file lands via a
+    same-directory temp + rename so a crash cannot leave a torn config.
+    """
+    normalized = validate_config_document(document)
+    config_path = Path(path).expanduser()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    if config_path.exists():
+        shutil.copy2(config_path, config_path.with_name(config_path.name + ".bak"))
+    temp_path = config_path.with_name(config_path.name + ".tmp")
+    temp_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    os.replace(temp_path, config_path)
+    return normalized
+
+
+def _path_writable(path: Path) -> bool:
+    if path.exists():
+        return os.access(path, os.W_OK)
+    parent = path.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    return os.access(parent, os.W_OK)
+
+
+def config_document(path: str | None) -> dict:
+    """Read-side projection of the config file for the HTTP API.
+
+    Returns the raw on-disk document (never the capability_matrix-merged
+    runtime copy). A file that fails to parse or contains a secret-like key is
+    reported via ``error`` with ``config`` null rather than served.
+    """
+    config_path = Path(path).expanduser() if path else Path.home() / ".metewright" / "config.json"
+    document = {
+        "schema_version": "metewright.config-document.v1",
+        "path": str(config_path),
+        "exists": config_path.exists(),
+        "writable": _path_writable(config_path),
+        "config": None,
+        "error": None,
+    }
+    if not config_path.exists():
+        document["config"] = {"schema_version": "metewright.config.v1", "seats": []}
+        return document
+    try:
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        document["error"] = f"cannot parse config: {exc}"
+        return document
+    secret_error = _contains_secretish_key(raw)
+    if secret_error:
+        document["error"] = secret_error
+        return document
+    document["config"] = raw
+    try:
+        validate_config_document(raw)
+    except ValueError as exc:
+        document["error"] = f"config invalid: {exc}"
+    return document

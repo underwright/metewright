@@ -65,7 +65,7 @@ orchestrator can consult.
 - **Collection/probes**: config-driven probes (`collect`, `monitor`, `quotas`) — Claude Code, Codex app-server, GitHub Copilot, Antigravity (agy), Muse, Kimi, opencode, Grok, Cursor, Qoder, Cline, command-code, Devin, Perplexity, and Kilo ship today; harness-local and non-generative wherever the provider exposes a usage surface.
 - **Observation export (`ship`)**: `metewright ship` forwards journaled observations outbox-style to a central aggregation plane (e.g. an Underwright control plane), with batch sizing, timeout, and HA endpoint failover.
 - **Retention**: a prune policy (`--prune-interval-seconds` / config `retention`) deletes aged health/observation rows and writes rollups so long-run fleets stay queryable.
-- **HTTP API + dashboard + MCP**: local `/v1` JSON API (status, quotas, forecast, seat registry, snapshots/timeline, per-seat series, history, annotations, agents-status, on-demand collect, pick/lease), a standalone dashboard, and MCP stdio tools (`quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`, `current_quotas`, `collect_now`).
+- **HTTP API + dashboard + MCP**: local `/v1` JSON API (status, quotas, forecast, seat registry, snapshots/timeline, per-seat series, history, annotations, agents-status, on-demand collect, pick/lease, and read/write operator config), a standalone dashboard, and MCP stdio tools (`quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`, `current_quotas`, `collect_now`).
 - **Allocation/prediction primitives**: advisory pick/lease/consumption endpoints and deterministic burn-rate/reset parsing utilities.
 - **Storage backends**: SQLite (`store.backend=sqlite`, default) or Postgres (`store.backend=postgres`, DSN) with table-prefix coexistence for shared databases.
 
@@ -361,10 +361,13 @@ python scripts/validate_dashboard.py
 - **Register a seat** (identity, capabilities, plan metadata): use the dashboard's *Manage seats* view or
   `PUT /v1/seats`. Registered seats appear in status/quotas/pick even before observations exist;
   `DELETE /v1/seats/{provider}/{seat}` soft-disables one.
-- **Bind a probe** to a seat: edit `~/.metewright/config.json` (`seats[].probes[]`), picking a probe name
-  from `metewright/agents.json` plus optional allowlisted `options`. There is **no web-editable probe
-  config today** — the fleet registry is editable from the dashboard, but probe bindings are file-only so
-  collection stays declarative and reviewable.
+- **Bind a probe** to a seat: use the *Probe bindings* panel in *Manage seats* — every seat gets a JSON
+  editor for its `probes[]` array, validated client-side against `GET /v1/probes` and server-side against
+  `metewright.config.v1`. `PUT /v1/config` persists to the config file atomically (with a `.bak`), refuses
+  secret-like keys, and applies `seats`/`probes`/`capability_matrix`/`alerts`/`service.auth` immediately;
+  `store`/`ship`/`retention`/`service` bind changes still need a restart. The same file
+  (`~/.metewright/config.json`) stays hand-editable — a *raw config* editor in the same view covers the
+  restart-gated sections.
 - **Add a new provider type**: implement a `Probe` subclass in `metewright/probes.py` and register it in
   `metewright/agents.json`; see [`docs/collector-framework.md`](docs/collector-framework.md).
 
