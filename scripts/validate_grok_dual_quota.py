@@ -70,10 +70,7 @@ def collect(db, *extra):
 
 
 def window_kinds(db):
-    return {
-        o["signal"]["facts"].get("limit_kind"): o["signal"]["facts"]
-        for o in signals(db, "quota_usage")
-    }
+    return {o["signal"]["facts"].get("limit_kind"): o["signal"]["facts"] for o in signals(db, "quota_usage")}
 
 
 def seat_state(db):
@@ -154,9 +151,7 @@ def main():
         kinds = window_kinds(db)
         failures += not report(
             "negative: unparseable cli output still yields the api credit-pool window",
-            result.returncode == 0
-            and list(kinds) == ["credit_pool"]
-            and seat_state(db) == "available",
+            result.returncode == 0 and list(kinds) == ["credit_pool"] and seat_state(db) == "available",
             result.stderr + result.stdout[:200],
         )
 
