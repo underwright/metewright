@@ -1,0 +1,33 @@
+{
+  "name": "metewright",
+  "version": "0.1.0",
+  "description": "Launcher shim for the Python metewright CLI — capacity intelligence for AI agent fleets. Delegates to a pipx/git-installed metewright.",
+  "keywords": [
+    "agent-fleet",
+    "capacity",
+    "quota",
+    "ai-agents",
+    "underwright"
+  ],
+  "license": "Apache-2.0",
+  "author": "Underwright contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/underwright/metewright.git",
+    "directory": "packaging/npm"
+  },
+  "homepage": "https://github.com/underwright/metewright",
+  "bin": {
+    "metewright": "bin/metewright.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

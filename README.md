@@ -28,6 +28,10 @@ metewright status
 metewright serve --host 127.0.0.1 --port 8780
 ```
 
+Node-centric environments can also use the npm launcher shim — `npx metewright` (package
+[`metewright`](https://www.npmjs.com/package/metewright), source in [`packaging/npm`](packaging/npm)) —
+which delegates to a real install or runs the pipx install for you.
+
 The full operator quickstart, upgrade notes, credential-free example configuration, and local-first
 security boundary live in [`docs/operator-quickstart.md`](docs/operator-quickstart.md). Validate packaging
 and the clean-environment quickstart with:
