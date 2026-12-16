@@ -144,6 +144,14 @@ __AUTH_NOTICE__
   </div>
   <h2>Registered seats</h2>
   <div id="manage-list"></div>
+  <h2>Probe bindings <span id="probes-path" class="muted"></span></h2>
+  <p class="muted">Probes a seat collects from on each monitor cycle. Names come from the agent manifest; options are allowlisted per probe. Saves update the config file and apply immediately to collection (store/service/ship/retention sections still need a restart).</p>
+  <div id="probes-list"></div>
+  <div id="probes-known" class="muted" style="margin-top:.5rem"></div>
+  <details style="margin-top:1rem"><summary class="muted">raw config editor (advanced)</summary>
+    <textarea id="raw-config-json" rows="12" style="width:100%;font-family:ui-monospace,monospace"></textarea>
+    <button id="config-save-raw" type="button">Save raw config</button>
+  </details>
 </section>
 
 <section id="view-seat" hidden>
@@ -182,7 +190,7 @@ function headers(json){const h={};const token=sessionStorage.getItem('metewright
 function keyOf(identity){return [identity.provider,identity.account||'',identity.seat].join(' ');}
 function labelOf(identity){return identity.provider+' / '+(identity.account||'no-account')+' / '+identity.seat;}
 function el(tag,className,text){const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;}
-async function fetchJson(url,options={}){const response=await fetch(url,{...options,headers:{...headers(),...(options.headers||{})}});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error((body.error||response.status)+(body.detail?': '+body.detail:''));return body;}
+async function fetchJson(url,options={}){const response=await fetch(url,{...options,headers:{...headers(),...(options.headers||{})}});const body=await response.json().catch(()=>({}));if(!response.ok){const detail=body.detail||(Array.isArray(body.details)&&body.details.join('; '))||'';throw new Error((body.error||response.status)+(detail?': '+detail:''));}return body;}
 function formatCountdown(iso){if(!iso)return 'unknown';const seconds=Math.floor((new Date(iso).getTime()-Date.now())/1000);if(!Number.isFinite(seconds))return 'unknown';if(seconds<=0)return 'passed';const hours=Math.floor(seconds/3600),minutes=Math.floor((seconds%3600)/60),secs=seconds%60;if(hours)return hours+'h '+minutes+'m';if(minutes)return minutes+'m '+secs+'s';return secs+'s';}
 function updateCountdowns(){document.querySelectorAll('[data-countdown]').forEach(node=>{node.textContent=formatCountdown(node.dataset.countdown);});}
 function esc(s){const d=document.createElement('div');d.textContent=s==null?'':String(s);return d.innerHTML;}
@@ -374,7 +382,55 @@ async function renderManage(){
   const link=el('a','',' detail →');link.href='#/seat/'+encodeURIComponent(seat.identity.provider)+'/'+encodeURIComponent(seat.identity.seat)+(seat.identity.account?'?account='+encodeURIComponent(seat.identity.account):'');row.append(link);
   wrap.append(row);
  }
+ await renderProbeBindings(doc.seats||[]);
 }
+async function renderProbeBindings(seatsDoc){
+ const wrap=document.getElementById('probes-list');wrap.replaceChildren();
+ const[cfgDoc,probesDoc]=await Promise.all([fetchJson('/v1/config'),fetchJson('/v1/probes')]);
+ document.getElementById('probes-path').textContent='— '+cfgDoc.path+(cfgDoc.writable?'':' (not writable)');
+ document.getElementById('raw-config-json').value=JSON.stringify(cfgDoc.config,null,2);
+ if(cfgDoc.error){wrap.append(el('div','muted','config on disk: '+cfgDoc.error));}
+ const cfg=cfgDoc.config||{schema_version:'metewright.config.v1',seats:[]};
+ const cfgSeats=cfg.seats||[];
+ const probeNames=(probesDoc.probes||[]).map(p=>p.name);
+ const sameSeat=(s,id)=>s.provider===id.provider&&s.seat===id.seat&&(s.account||null)===(id.account||null);
+ const ids=seatsDoc.map(s=>s.identity);
+ for(const s of cfgSeats){if(!ids.some(id=>sameSeat(s,id)))ids.push({provider:s.provider,account:s.account||null,seat:s.seat});}
+ for(const id of ids){
+  const cfgSeat=cfgSeats.find(s=>sameSeat(s,id));
+  const probes=(cfgSeat&&cfgSeat.probes)||[];
+  const row=el('div','panel');
+  row.append(el('strong','',labelOf(id)),el('span','muted',' '+(probes.length?probes.map(p=>p.name).join(', '):'(no probes)')));
+  const area=el('textarea');area.rows=Math.min(8,Math.max(2,probes.length+1));area.value=JSON.stringify(probes,null,1);
+  const save=el('button','','Save probes');
+  save.addEventListener('click',async()=>{
+   try{
+    const next=area.value.trim()?JSON.parse(area.value):[];
+    if(!Array.isArray(next))throw new Error('probes must be a JSON array');
+    for(const p of next){if(!p||typeof p!=='object'||!probeNames.includes(p.name))throw new Error('unknown probe name: '+(p&&p.name));}
+    const nextCfg=JSON.parse(JSON.stringify(cfg));
+    let target=nextCfg.seats.find(s=>sameSeat(s,id));
+    if(!target){target={provider:id.provider,seat:id.seat};if(id.account)target.account=id.account;nextCfg.seats.push(target);}
+    if(next.length)target.probes=next;else delete target.probes;
+    const res=await fetchJson('/v1/config',{method:'PUT',headers:headers(true),body:JSON.stringify(nextCfg)});
+    show('Probe bindings saved ('+res.seats+' seats) — restart needed for store/service/ship/retention sections.');
+    await renderManage();
+   }catch(error){show('Probe save failed: '+error.message,true);}
+  });
+  row.append(area,save);
+  wrap.append(row);
+ }
+ if(!ids.length)wrap.append(el('div','muted','no seats — register one above'));
+ document.getElementById('probes-known').textContent='known probes: '+probeNames.join(', ');
+}
+document.getElementById('config-save-raw').addEventListener('click',async()=>{
+ try{
+  const doc=JSON.parse(document.getElementById('raw-config-json').value);
+  const res=await fetchJson('/v1/config',{method:'PUT',headers:headers(true),body:JSON.stringify(doc)});
+  show('Config saved ('+res.seats+' seats) — restart needed for store/service/ship/retention sections.');
+  await renderManage();
+ }catch(error){show('Config save failed: '+error.message,true);}
+});
 document.getElementById('seat-create').addEventListener('click',async()=>{
  try{
   const body={provider:document.getElementById('seat-provider').value.trim(),seat:document.getElementById('seat-seat').value.trim()};

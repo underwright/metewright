@@ -14,6 +14,10 @@ pipx install 'git+https://github.com/underwright/metewright.git@v0.1.0'
 metewright --version
 ```
 
+In Node-centric environments, `npx metewright` (npm package
+[`metewright`](https://www.npmjs.com/package/metewright), source in `packaging/npm`) delegates to a
+real install and auto-installs via pipx when needed.
+
 For a development checkout instead of a tagged release, use:
 
 ```bash

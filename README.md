@@ -28,6 +28,10 @@ metewright status
 metewright serve --host 127.0.0.1 --port 8780
 ```
 
+Node-centric environments can also use the npm launcher shim — `npx metewright` (package
+[`metewright`](https://www.npmjs.com/package/metewright), source in [`packaging/npm`](packaging/npm)) —
+which delegates to a real install or runs the pipx install for you.
+
 The full operator quickstart, upgrade notes, credential-free example configuration, and local-first
 security boundary live in [`docs/operator-quickstart.md`](docs/operator-quickstart.md). Validate packaging
 and the clean-environment quickstart with:
@@ -58,12 +62,14 @@ orchestrator can consult.
 ## Current capabilities
 
 - **Observation contract + local store**: validates and appends `metewright.observation.v1` records to an append-only journal (SQLite default; Postgres optional) with idempotency/conflict handling.
-- **Multi-window quota status**: `metewright quotas` shows every reported quota window per seat (e.g. session/weekly/model windows), with freshness, reset, and observation counts.
+- **Multi-window, multi-pool quota status**: `metewright quotas` shows every reported quota window per seat, including *independent pools* a provider reports separately (e.g. Antigravity's "Gemini Models" vs "Claude and GPT models" buckets) — a seat derives from its least restrictive pool rather than collapsing to the worst single window.
 - **Timeseries history**: `metewright history` returns `metewright.history.v1` readings (`captured_at`, `observed_at`, window/unit/used/limit/reset/facts) for correlation and time-series analysis; repeated polls retain distinct captures.
 - **Derived status/availability**: `status`/`availability` expose explicit state, freshness, provenance, and reset evidence; unknown/stale data is never silently promoted to usable.
 - **Required-agent status**: `metewright agents-status` maps an explicit `harness@node` list to seat identities and returns `metewright.agents-status.v1` (`status`, `launchable`, reasons, freshness, reset, every quota window); missing/stale/conflicting evidence is never launchable.
-- **Collection/probes**: config-driven probe collection (`collect`, `monitor`, `quotas`) with sanitized passive/active probe records.
-- **HTTP API + dashboard + MCP**: local `/v1` JSON API, standalone dashboard, and MCP stdio tools (`quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`, `current_quotas`, `collect_now`).
+- **Collection/probes**: config-driven probes (`collect`, `monitor`, `quotas`) — Claude Code, Codex app-server, GitHub Copilot, Antigravity (agy), Muse, Kimi, opencode, Grok, Cursor, Qoder, Cline, command-code, Devin, Perplexity, and Kilo ship today; harness-local and non-generative wherever the provider exposes a usage surface.
+- **Observation export (`ship`)**: `metewright ship` forwards journaled observations outbox-style to a central aggregation plane (e.g. an Underwright control plane), with batch sizing, timeout, and HA endpoint failover.
+- **Retention**: a prune policy (`--prune-interval-seconds` / config `retention`) deletes aged health/observation rows and writes rollups so long-run fleets stay queryable.
+- **HTTP API + dashboard + MCP**: local `/v1` JSON API (status, quotas, forecast, seat registry, snapshots/timeline, per-seat series, history, annotations, agents-status, on-demand collect, pick/lease, and read/write operator config), a standalone dashboard, and MCP stdio tools (`quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`, `current_quotas`, `collect_now`).
 - **Allocation/prediction primitives**: advisory pick/lease/consumption endpoints and deterministic burn-rate/reset parsing utilities.
 - **Storage backends**: SQLite (`store.backend=sqlite`, default) or Postgres (`store.backend=postgres`, DSN) with table-prefix coexistence for shared databases.
 
@@ -334,14 +340,40 @@ Also available as `POST /v1/agents/status` (body `{"required": [...]}`) and the 
 ## Standalone dashboard
 
 `metewright serve` also serves a dependency-free operational dashboard at `http://127.0.0.1:8780/`
-(or `/dashboard`). It shows state, reset countdowns, provenance, freshness, burn-rate/predicted-exhaustion
-inference, and manual available/exhausted/disable attestations. The HTML/CSS/JavaScript is self-contained;
-there is no framework, build step, CDN, or added dependency. See [`docs/dashboard.md`](docs/dashboard.md)
-and validate it with:
+(or `/dashboard`). The HTML/CSS/JavaScript is self-contained — no framework, build step, CDN, or added
+dependency. Four views:
+
+- **Fleet** — per-seat state with a leading color indicator, every reported quota window's reset
+  countdown and fill percentage, provenance, freshness, burn-rate/predicted-exhaustion inference,
+  state/exhaustion/trend filters, an exhaustion-risk ribbon, manual attestations
+  (available/exhausted/disable), and an on-demand *Get current quotas* collection.
+- **Timeline** — fleet snapshots reconstructed at every observation instant over 24h/72h/7d, scrubbed
+  with a time slider and filterable by state.
+- **Manage seats** — register seat identities (provider/account/seat + capabilities/plan JSON) and
+  soft-disable seats.
+- **Seat detail** — per-window usage-series charts with reset markers, editable capabilities/plan, the
+  full observation history (facts summary + expandable raw JSON), and operator annotations.
+
+See [`docs/dashboard.md`](docs/dashboard.md) and validate it with:
 
 ```bash
 python scripts/validate_dashboard.py
 ```
+
+## Adding seats and probes
+
+- **Register a seat** (identity, capabilities, plan metadata): use the dashboard's *Manage seats* view or
+  `PUT /v1/seats`. Registered seats appear in status/quotas/pick even before observations exist;
+  `DELETE /v1/seats/{provider}/{seat}` soft-disables one.
+- **Bind a probe** to a seat: use the *Probe bindings* panel in *Manage seats* — every seat gets a JSON
+  editor for its `probes[]` array, validated client-side against `GET /v1/probes` and server-side against
+  `metewright.config.v1`. `PUT /v1/config` persists to the config file atomically (with a `.bak`), refuses
+  secret-like keys, and applies `seats`/`probes`/`capability_matrix`/`alerts`/`service.auth` immediately;
+  `store`/`ship`/`retention`/`service` bind changes still need a restart. The same file
+  (`~/.metewright/config.json`) stays hand-editable — a *raw config* editor in the same view covers the
+  restart-gated sections.
+- **Add a new provider type**: implement a `Probe` subclass in `metewright/probes.py` and register it in
+  `metewright/agents.json`; see [`docs/collector-framework.md`](docs/collector-framework.md).
 
 ## Allocation leases
 

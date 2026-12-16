@@ -13,6 +13,35 @@ Each provider/account/seat row shows:
 - deterministic burn rate and predicted exhaustion, explicitly labeled as inference;
 - manual attestation controls for `available`, `exhausted`, and `disabled`, with an optional reset time.
 
+State is rendered as a pill plus a leading color indicator on the row's first cell — rows keep
+readable text rather than whole-row background fills.
+
+## Views
+
+### Fleet
+
+The default fleet table described above.
+
+### Timeline
+
+Reconstructs a fleet snapshot at every observation instant over the last `24h`, `72h`, or `7d` (via
+`GET /v1/snapshots`), scrubbed with a time slider. Shows a loading indicator and disables the slider
+while the snapshot set is fetched; a **State** filter narrows the seats shown in each snapshot and the
+summary reports `filtered: X/Y` seats.
+
+### Manage seats
+
+Registers seat identities (`PUT /v1/seats` with provider/account/seat plus optional capabilities and plan
+JSON) so they appear in status and pick even before observations exist, and soft-disables seats
+(`DELETE /v1/seats/{provider}/{seat}`).
+
+### Seat detail
+
+Per-seat view: usage-series charts for each quota window with reset markers, the derived facts panel,
+editable capabilities/plan, the full observation history — each reading summarized (state, used/limit,
+reset, reason) with an expandable raw-JSON detail — and operator annotations
+(`POST /v1/observations/annotate`).
+
 ## Fleet filtering and trend controls
 
 A filter toolbar above the fleet table narrows rows without reloading:
@@ -29,6 +58,21 @@ Durations use `s`/`m`/`h`/`d` suffixes. Values persist for the browser session a
 is echoed per row (`inference (…, trend over 1h)`).
 
 The first page load is server-rendered when the service has no authentication configured, so fixture fleets are visible without JavaScript execution. The browser then refreshes `/v1/status` and `/v1/forecast?horizon=24h` every 30 seconds and re-renders rows using DOM text nodes rather than HTML injection.
+
+## Managing seats, probes, and config
+
+The **Manage seats** view registers seat identities (`PUT /v1/seats`) and soft-disables them
+(`DELETE /v1/seats/{provider}/{seat}`). A **Probe bindings** panel edits each seat's `probes[]`
+array through `PUT /v1/config`: probe names validate client-side against `GET /v1/probes` and the whole
+document validates server-side against `metewright.config.v1` (unknown probes, non-allowlisted options,
+and secret-like keys are refused and the file is left untouched). Seats listed union registry +
+`config.json` entries, so a registry-only seat can gain its first binding here.
+
+Writes persist atomically to the config file (previous file kept as `.bak`, temp+rename) and apply to
+the running server's in-memory config immediately for `seats`/`probes`/`capability_matrix`/`alerts`/
+`service.auth`; the response and UI flag `restart_required_for` sections (`store`, `ship`, `retention`,
+bind/security `service.*`). A collapsed *raw config* editor exposes the full document for those
+restart-gated sections. Config writes require write authorization when tokens are configured.
 
 ## Authentication and data minimization
 
