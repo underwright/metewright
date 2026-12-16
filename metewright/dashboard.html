@@ -51,7 +51,7 @@ input[type=range]{width:min(36rem,90%)}
 <body>
 <main>
 <header>
-  <div><h1>Metewright fleet capacity</h1><div class="muted">Operational capacity panel. Predictions and burn rates are labeled inference, not facts. Generated __GENERATED__.</div></div>
+  <div><h1>Metewright fleet capacity</h1><div class="muted">Operational capacity panel. Predictions and burn rates are labeled inference, not facts. Generated <span data-iso="__GENERATED__">__GENERATED__</span>.</div></div>
   <button id="refresh" type="button">Refresh</button>
 </header>
 <section class="toolbar" aria-label="authentication and refresh controls">
@@ -193,6 +193,9 @@ function el(tag,className,text){const node=document.createElement(tag);if(classN
 async function fetchJson(url,options={}){const response=await fetch(url,{...options,headers:{...headers(),...(options.headers||{})}});const body=await response.json().catch(()=>({}));if(!response.ok){const detail=body.detail||(Array.isArray(body.details)&&body.details.join('; '))||'';throw new Error((body.error||response.status)+(detail?': '+detail:''));}return body;}
 function formatCountdown(iso){if(!iso)return 'unknown';const seconds=Math.floor((new Date(iso).getTime()-Date.now())/1000);if(!Number.isFinite(seconds))return 'unknown';if(seconds<=0)return 'passed';const hours=Math.floor(seconds/3600),minutes=Math.floor((seconds%3600)/60),secs=seconds%60;if(hours)return hours+'h '+minutes+'m';if(minutes)return minutes+'m '+secs+'s';return secs+'s';}
 function updateCountdowns(){document.querySelectorAll('[data-countdown]').forEach(node=>{node.textContent=formatCountdown(node.dataset.countdown);});}
+const LOCAL_TZ=new Date().toLocaleTimeString(undefined,{timeZoneName:'short'}).split(' ').pop();
+function fmtLocal(iso){if(!iso)return '';const d=new Date(iso);if(Number.isNaN(d.getTime()))return String(iso);const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+' '+LOCAL_TZ;}
+function localizeTimes(){document.querySelectorAll('[data-iso]').forEach(n=>{const s=fmtLocal(n.dataset.iso);if(s){n.textContent=s;n.title=n.dataset.iso;}});}
 function esc(s){const d=document.createElement('div');d.textContent=s==null?'':String(s);return d.innerHTML;}
 
 /* ---------- fleet view ---------- */
@@ -245,7 +248,7 @@ function renderRow(row){
  const toGo=secondsToExhaustion(row);
  const when=toGo==null?'no projection':(toGo<=0?'exhaustion passed':'runs out in ~'+fmtDelta(toGo));
  const burnCell=el('td');burnCell.append(el('span','',burn),el('div','muted inference','inference ('+(row.confidence||'low')+' confidence, trend over '+fmtDur(row.window_seconds)+'): '+when));
- const lastCell=el('td');lastCell.append(document.createTextNode(row.latest_observed_at||'never'),el('div','muted',(row.freshness.evidence_count||0)+' signal(s), '+(row.usage.unit||'no quota unit')));
+ const lastCell=el('td');lastCell.append(document.createTextNode(row.latest_observed_at?fmtLocal(row.latest_observed_at):'never'),el('div','muted',(row.freshness.evidence_count||0)+' signal(s), '+(row.usage.unit||'no quota unit')));
  const controls=el('td','controls');controls.dataset.provider=row.identity.provider;controls.dataset.account=row.identity.account||'';controls.dataset.seat=row.identity.seat;
  const input=document.createElement('input');input.type='datetime-local';input.className='reset-input';input.setAttribute('aria-label','reset time for '+labelOf(row.identity));controls.append(input);
  for(const [state,text,danger] of [['available','Available',false],['exhausted','Exhausted',false],['disabled','Disable',true]]){const button=el('button','attest'+(danger?' danger':''),text);button.type='button';button.dataset.state=state;controls.append(button);}
@@ -290,7 +293,7 @@ function renderQuotas(document_){
  const rows=(document_.seats||[]).map(row=>{
   const tr=el('tr','state-'+(row.state||'unknown')+(row.freshness==='stale'?' is-stale':''));
   const stateCell=el('td');stateCell.append(el('span','pill state-'+(row.state||'unknown'),row.state||'unknown'));
-  tr.append(el('td','',row.seat),stateCell,el('td','',row.window||'-'),el('td','',row.quota||'-'),el('td','',row.reset_at||'-'),el('td','',row.avail||'-'),el('td','',row.freshness||'-'),el('td','',String(row.observations??0)));
+  tr.append(el('td','',row.seat),stateCell,el('td','',row.window||'-'),el('td','',row.quota||'-'),el('td','',fmtLocal(row.reset_at)||'-'),el('td','',row.avail||'-'),el('td','',row.freshness||'-'),el('td','',String(row.observations??0)));
   return tr;
  });
  const tbody=document.getElementById('quotas-rows');tbody.replaceChildren(...rows);
@@ -310,7 +313,7 @@ async function collectQuotas(){
   }
   if(collected){
    const failures=(document_.collections||[]).filter(item=>item.status!=='ok');
-   note.textContent='collected at '+(document_.generated_at||'unknown')+(failures.length?' — probe issues: '+failures.map(item=>item.probe+' '+item.status).join(', '):' — all probes ok');
+   note.textContent='collected at '+(document_.generated_at?fmtLocal(document_.generated_at):'unknown')+(failures.length?' — probe issues: '+failures.map(item=>item.probe+' '+item.status).join(', '):' — all probes ok');
   }
   renderQuotas(collected?document_.quotas:document_);
   await renderFleet().catch(()=>{});
@@ -358,7 +361,7 @@ function paintTimeline(){
  if(!snap){atEl.textContent='no snapshots in range';return;}
  const stateFilter=document.getElementById('timeline-state').value;
  const seats=(snap.seats||[]).filter(s=>!stateFilter||s.state===stateFilter);
- atEl.textContent='fleet state at '+snap.at+(stateFilter?' · filtered: '+stateFilter+' ('+seats.length+'/'+(snap.seats||[]).length+')':'');
+ atEl.textContent='fleet state at '+fmtLocal(snap.at)+(stateFilter?' · filtered: '+stateFilter+' ('+seats.length+'/'+(snap.seats||[]).length+')':'');
  for(const seat of seats){
   const row=el('div','dotstate');
   row.append(el('span','dot state-'+(seat.state||'unknown')));
@@ -451,7 +454,7 @@ async function renderSeat(){
  const detail=await fetchJson('/v1/seats/'+encodeURIComponent(seatCtx.provider)+'/'+encodeURIComponent(seatCtx.seat)+(seatCtx.account?'?account='+encodeURIComponent(seatCtx.account):''));
  const pill=document.getElementById('seat-state');
  const facts=document.getElementById('seat-facts');facts.replaceChildren();
- for(const [k,v] of [['source',detail.source||'—'],['disabled',String(!!detail.disabled)],['registered',detail.registered_at||'—'],['updated',detail.updated_at||'—']]){const cell=el('div');cell.append(el('b','',k),document.createTextNode(v));facts.append(cell);}
+ for(const [k,v] of [['source',detail.source||'—'],['disabled',String(!!detail.disabled)],['registered',fmtLocal(detail.registered_at)||'—'],['updated',fmtLocal(detail.updated_at)||'—']]){const cell=el('div');cell.append(el('b','',k),document.createTextNode(v));facts.append(cell);}
  document.getElementById('seat-edit-caps').value=detail.capabilities?JSON.stringify(detail.capabilities,null,2):'';
  document.getElementById('seat-edit-plan').value=detail.plan?JSON.stringify(detail.plan,null,2):'';
  const hours=Number(document.getElementById('seat-range').value);
@@ -483,10 +486,10 @@ function renderChart(series){
  svg+='<polyline class="dotline" points="'+pts.map(p=>X(new Date(p.observed_at).getTime()).toFixed(1)+','+Y(p.used).toFixed(1)).join(' ')+'"/>';
  for(const p of pts){const st=p.state||'unknown';svg+='<circle cx="'+X(new Date(p.observed_at).getTime()).toFixed(1)+'" cy="'+Y(p.used).toFixed(1)+'" r="3" class="state-'+st+'"/>';}
  for(const r of reset){const rt=new Date(r).getTime();if(rt>=t0&&rt<=t1)svg+='<line class="resetline" x1="'+X(rt)+'" x2="'+X(rt)+'" y1="8" y2="'+(H-8)+'"/>';}
- const last=pts[pts.length-1];if(last&&last.reset_at&&new Date(last.reset_at).getTime()>t1)svg+='<text x="'+(W-pad)+'" y="12" font-size="9" fill="#b42318" text-anchor="end">reset '+esc(last.reset_at.slice(0,16))+'Z ▸</text>';
+ const last=pts[pts.length-1];if(last&&last.reset_at&&new Date(last.reset_at).getTime()>t1)svg+='<text x="'+(W-pad)+'" y="12" font-size="9" fill="#b42318" text-anchor="end">reset '+esc(fmtLocal(last.reset_at))+' ▸</text>';
  svg+='</svg>';
  const div=document.createElement('div');div.innerHTML=svg;panel.append(div);
- const legend=el('div','muted','used '+pts[0].used+' → '+last.used+' / limit '+(last.limit||'?')+' · observed '+pts[0].observed_at.slice(0,16)+' → '+last.observed_at.slice(0,16)+'Z · dashed red = reset_at');panel.append(legend);
+ const legend=el('div','muted','used '+pts[0].used+' → '+last.used+' / limit '+(last.limit||'?')+' · observed '+fmtLocal(pts[0].observed_at)+' → '+fmtLocal(last.observed_at)+' · dashed red = reset_at');panel.append(legend);
  return panel;
 }
 function renderHistory(readings){
@@ -499,7 +502,7 @@ function renderHistory(readings){
   if(facts.reason)bits.push(String(facts.reason).slice(0,140));
   const row=el('div','hist-row');
   const line=el('div','dotstate');
-  line.append(el('span','muted',(r.observed_at||'').slice(0,16)+'Z'),el('code','',r.observation_id),el('span','',(r.window_label||r.unit||r.type||'observation')+(bits.length?' — '+bits.join(' · '):'')));
+  line.append(el('span','muted',fmtLocal(r.observed_at)),el('code','',r.observation_id),el('span','',(r.window_label||r.unit||r.type||'observation')+(bits.length?' — '+bits.join(' · '):'')));
   for(const a of r.annotations||[])line.append(el('span','badge','✎ '+a.note));
   const det=el('details','hist-json');det.append(el('summary','','json'));
   const pre=el('pre');pre.textContent=JSON.stringify(r,null,2);det.append(pre);
@@ -564,6 +567,7 @@ async function route(){
  }catch(error){show('Load failed: '+error.message,true);}
 }
 window.addEventListener('hashchange',route);
+localizeTimes();
 setInterval(updateCountdowns,1000);
 setInterval(()=>{if((location.hash||'#/')==='#/')renderFleet().catch(()=>{});},30000);
 route();

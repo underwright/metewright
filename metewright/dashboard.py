@@ -49,6 +49,13 @@ def _text(value):
     return html.escape("—" if value is None else str(value), quote=True)
 
 
+def _local_time(value, fallback):
+    if not value:
+        return html.escape(fallback)
+    escaped = html.escape(str(value), quote=True)
+    return f'<span data-iso="{escaped}">{escaped}</span>'
+
+
 def _countdown(reset_at, now):
     if not reset_at:
         return "unknown"
@@ -80,8 +87,8 @@ def render_row(row, now):
     usage = row["usage"] or {}
     burn = row["burn_rate_per_hour"]
     burn_text = "unknown" if burn is None else f"{burn:g}/h"
-    projected = row["projected_exhausted_at"] or "no projection"
-    last = row["latest_observed_at"] or "never"
+    projected = _local_time(row["projected_exhausted_at"], "no projection")
+    last = _local_time(row["latest_observed_at"], "never")
     stale_text = "stale" if stale else "fresh"
     evidence = freshness.get("evidence_count", 0)
     provider = html.escape(str(identity["provider"]), quote=True)
@@ -116,8 +123,8 @@ def render_row(row, now):
         f'  <td><span class="badge">{provenance_kind}</span><div class="muted">{provenance_source}</div></td>',
         f'  <td><span title="inference">{burn_text}</span>'
         f'<div class="muted inference">inference ({html.escape(row["confidence"])} confidence): '
-        f"{html.escape(projected)}</div></td>",
-        f'  <td>{html.escape(last)}<div class="muted">{evidence} signal(s), {quota_unit}</div></td>',
+        f"{projected}</div></td>",
+        f'  <td>{last}<div class="muted">{evidence} signal(s), {quota_unit}</div></td>',
         f'  <td class="controls" data-provider="{provider}" data-account="{account}" data-seat="{seat}">',
         f'    <input class="reset-input" type="datetime-local" aria-label="reset time for {provider} {seat}">',
         '    <button type="button" class="attest" data-state="available">Available</button>',
