@@ -95,6 +95,13 @@ def test_auth_and_loopback_security(monkeypatch):
     # no token configured => open read
     assert read_authorized({"service": {"auth": {}}}, None) is True
 
+    # write-only auth => reads stay open, writes still gated
+    cfg_write_only = {"service": {"auth": {"write_env": "MW_WRITE"}}}
+    assert read_authorized(cfg_write_only, None) is True
+    assert read_authorized(cfg_write_only, "Bearer nope") is True
+    assert write_authorization(cfg_write_only, "Bearer w") == "allowed"
+    assert write_authorization(cfg_write_only, None) == "unauthenticated"
+
     assert bearer_token("Bearer abc") == "abc"
     assert bearer_token("basic x") is None
     assert bearer_token(None) is None

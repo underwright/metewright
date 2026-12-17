@@ -39,7 +39,7 @@ The MCP endpoint is `http://HOST:PORT/mcp`. A harness MCP config points at that 
 {"mcpServers": {"metewright": {"url": "http://127.0.0.1:8781/mcp", "headers": {"Authorization": "Bearer $METEWRIGHT_READ_TOKEN"}}}}
 ```
 
-Auth mirrors the HTTP service's split: when `service.auth.read_env`/`write_env` are configured, requests without a valid bearer token are refused; read tools work with either token while write tools (`report_quota_observation`, `register_seat`, `disable_seat`, `annotate_observation`, `collect_now`) require the write-scoped token and return a `write_forbidden` tool error otherwise. With no tokens configured, the listener is open — keep it loopback-bound. The same secure-default remote-bind policy as `metewright serve` applies: non-loopback binds require `service.allow_remote` (and `service.tls_terminating_proxy` + `service.auth.write_env`).
+Auth mirrors the HTTP service's split: when `service.auth.read_env` is configured, requests without a valid bearer token are refused for read tools, which accept either the read- or write-scoped token; write tools (`report_quota_observation`, `register_seat`, `disable_seat`, `annotate_observation`, `collect_now`) require the write-scoped token whenever `service.auth.write_env` is configured and return a `write_forbidden` tool error otherwise. With no tokens configured, the listener is open — keep it loopback-bound. The same secure-default remote-bind policy as `metewright serve` applies: non-loopback binds require `service.allow_remote` (and `service.tls_terminating_proxy` + `service.auth.write_env`).
 
 ## Trust and security boundary
 

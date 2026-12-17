@@ -74,15 +74,16 @@ all of the following explicit:
 ```
 
 `examples/config/remote.json` is a complete structural example. At startup the write environment
-variable must be present and non-empty. If either credential is configured, unauthenticated requests are
-rejected even on loopback; this lets local operators test the same enforcement path used remotely.
+variable must be present and non-empty. When `write_env` is configured, unauthenticated writes are
+rejected even on loopback; reads are only gated when `read_env` is also configured. This lets local
+operators test the same enforcement path used remotely.
 
 HTTP API authorization:
 
-- the dashboard shell at `/`/`/dashboard` is a static, data-free document when auth is configured; it is the
-  one unauthenticated UI exception and must never embed fleet data in that mode;
+- the dashboard shell at `/`/`/dashboard` is a static, data-free document; it is the
+  one unauthenticated UI exception when read auth is configured and must never embed fleet data in that mode;
 - read endpoints, allocation lookup, and non-mutating advisory picks require
-  `Authorization: Bearer <read-or-write-credential>` when auth is configured;
+  `Authorization: Bearer <read-or-write-credential>` only when `read_env` is configured;
 - `POST /v1/observations`, `POST /v1/collect`, lease-requested picks, allocation release, and consumption reports require
   `Authorization: Bearer <write-credential>` when auth is configured because they mutate capacity state;
 - missing or malformed write auth returns `401`; a valid read-only credential used for a write returns `403`.

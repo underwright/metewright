@@ -133,12 +133,13 @@ def write_authorization(config: dict, authorization_header: str | None) -> str:
 
 
 def read_authorized(config: dict, authorization_header: str | None) -> bool:
-    write_token = configured_token(config, "write")
     read_token = configured_token(config, "read")
-    if write_token is None and read_token is None:
+    if read_token is None:
         return True
     presented = bearer_token(authorization_header)
-    return token_matches(presented, write_token) or token_matches(presented, read_token)
+    return token_matches(presented, read_token) or token_matches(
+        presented, configured_token(config, "write")
+    )
 
 
 def service_security_error(config: dict, host: str) -> str | None:
