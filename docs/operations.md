@@ -2,7 +2,9 @@
 
 The collector is only monitoring if it runs unattended. `metewright monitor`
 is the long-running mode; `scripts/install-service.sh` supervises it with a
-systemd **user** unit (no sudo, state confined to `~/.metewright/`).
+systemd **user** unit (no sudo, state confined to `~/.metewright/`). For the
+`/v1` API + dashboard side (`metewright serve`), the parallel unit is
+`metewright-serve.service` — see [`docs/serve-runbook.md`](serve-runbook.md).
 
 ## Config precedence
 

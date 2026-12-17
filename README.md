@@ -341,7 +341,8 @@ Also available as `POST /v1/agents/status` (body `{"required": [...]}`) and the 
 
 `metewright serve` also serves a dependency-free operational dashboard at `http://127.0.0.1:8780/`
 (or `/dashboard`). The HTML/CSS/JavaScript is self-contained — no framework, build step, CDN, or added
-dependency. Four views:
+dependency. To run the API + dashboard as a boot service, see
+[`docs/serve-runbook.md`](docs/serve-runbook.md). Four views:
 
 - **Fleet** — per-seat state with a leading color indicator, every reported quota window's reset
   countdown and fill percentage, provenance, freshness, burn-rate/predicted-exhaustion inference,
