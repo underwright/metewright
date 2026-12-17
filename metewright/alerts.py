@@ -2,9 +2,11 @@
 
 Each collect classifies seat_state transitions (available -> expired /
 exhausted / disabled, alert-state -> recovered) against the last journaled
-state, then emits an alert per configured sink. Emitted alerts are themselves
-journaled as alert_emit observations for auditability; webhook failures are
-persisted and retried on later cycles.
+state, then emits an alert per configured sink. A transition from an alert
+state to either RECOVERY_STATES value (available or constrained — the seat is
+usable again, just near limit) is reported as `recovered`. Emitted alerts are
+themselves journaled as alert_emit observations for auditability; webhook
+failures are persisted and retried on later cycles.
 """
 
 import json
@@ -18,7 +20,7 @@ from metewright.security import redact_text
 log = logging.getLogger(__name__)
 
 ALERT_STATES = {"expired", "exhausted", "disabled"}
-RECOVERY_STATES = {"available"}
+RECOVERY_STATES = {"available", "constrained"}
 DEFAULT_TRANSITIONS = ["expired", "exhausted", "disabled", "recovered"]
 KNOWN_SINKS = {"log", "stdout", "webhook"}
 MAX_WEBHOOK_ATTEMPTS = 5

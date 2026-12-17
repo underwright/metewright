@@ -15,6 +15,19 @@ def test_classify_recovery():
     assert classify_transition("unknown", "available") is None
 
 
+def test_classify_constrained_recovery():
+    # constrained is a recovery target, not an alert state: leaving an alert
+    # state for constrained signals recovery, but arriving at or leaving
+    # constrained otherwise does not.
+    assert classify_transition("exhausted", "constrained") == "recovered"
+    assert classify_transition("expired", "constrained") == "recovered"
+    assert classify_transition("disabled", "constrained") == "recovered"
+    assert classify_transition("available", "constrained") is None
+    assert classify_transition("constrained", "exhausted") == "exhausted"
+    assert classify_transition("unknown", "constrained") is None
+    assert classify_transition("constrained", "available") is None
+
+
 def test_classify_no_transition():
     assert classify_transition("expired", "expired") is None
     assert classify_transition("available", "available") is None

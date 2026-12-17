@@ -2,7 +2,9 @@
 """Alert-transition validator (gh-69): seat_state transitions fire once.
 
 Positive: seed `unknown`, flip to `expired` -> exactly one alert hits the stub
-webhook and one alert_emit row lands in the journal.
+webhook and one alert_emit row lands in the journal; alert-state ->
+`constrained` also fires a `recovered` alert (constrained is a recovery
+target, not an alert state).
 Negative: a steady-state re-collect emits zero new alerts; a dead webhook
 persists a pending delivery (logged failure) that is retried next cycle.
 """
@@ -197,6 +199,19 @@ def main() -> int:
             "pending alert delivered on next-cycle retry",
             "recovered" in transitions_received and pending == 0,
             f"received={transitions_received} pending={pending}",
+        )
+
+        # Case 4 (positive): alert-state -> constrained is a recovery too.
+        # Drive the copilot seat back to expired first, then to constrained.
+        seat_state_fixture(fixture, "expired", "expired-again", "2026-12-07T02:00:00Z")
+        collect(db, cfg)
+        seat_state_fixture(fixture, "constrained", "constrained", "2026-12-07T03:00:00Z")
+        collect(db, cfg)
+        constrained_alerts = [p for p in WebhookSink.received if p["to_state"] == "constrained"]
+        failures += not report(
+            "expired -> constrained fires one recovered alert",
+            len(constrained_alerts) == 1 and constrained_alerts[0]["transition"] == "recovered",
+            f"received={[p['to_state'] for p in WebhookSink.received]}",
         )
         server.shutdown()
         server.server_close()
