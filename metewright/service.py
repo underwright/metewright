@@ -63,6 +63,54 @@ def disabled_seat_keys(store) -> set:
     return {key for key, row in seat_registry_map(store).items() if row["disabled"]}
 
 
+# Monthlyization factor for declared plan.billing periods; "one_time" and
+# "free" do not contribute to the monthly equivalent.
+_BILLING_MONTHLY_FACTOR = {"weekly": 52 / 12, "monthly": 1.0, "annual": 1 / 12}
+
+
+def fleet_cost_document(seats: list) -> dict:
+    """Derived cost rollup over declared plan.billing seat metadata.
+
+    This is arithmetic over operator-declared plan data — not observed
+    evidence — so it carries no freshness/provenance and simply reports the
+    seats it could price (`seats_priced`), a monthly-equivalent spend per
+    currency, and upcoming billing events sorted by renews_at.
+    """
+    monthly = {}
+    events = []
+    priced = 0
+    for seat in seats:
+        plan = seat.get("plan")
+        billing = plan.get("billing") if isinstance(plan, dict) else None
+        if not isinstance(billing, dict) or not billing:
+            continue
+        priced += 1
+        amount = billing.get("amount")
+        currency = billing.get("currency")
+        factor = _BILLING_MONTHLY_FACTOR.get(billing.get("period"))
+        if isinstance(amount, (int, float)) and not isinstance(amount, bool) and currency and factor:
+            monthly[currency] = monthly.get(currency, 0.0) + amount * factor
+        if billing.get("renews_at"):
+            events.append(
+                {
+                    "identity": seat["identity"],
+                    "renews_at": billing["renews_at"],
+                    "amount": amount,
+                    "currency": currency,
+                    "period": billing.get("period"),
+                }
+            )
+    events.sort(key=lambda event: event["renews_at"])
+    return {
+        "seats_priced": priced,
+        "monthlyized": [
+            {"currency": currency, "amount_per_month": round(total, 2)}
+            for currency, total in sorted(monthly.items())
+        ],
+        "next_billing_events": events[:10],
+    }
+
+
 def status_document(store, config: dict) -> dict:
     started = time.monotonic()
     observed = store.seat_observations()
@@ -113,6 +161,7 @@ def status_document(store, config: dict) -> dict:
             "observed_seat_count": len(observed),
             "observation_count": store.observation_count(),
             "store": {"db_bytes": store.db_bytes(), "rollup_count": store.rollup_count()},
+            "cost": fleet_cost_document(seats),
         },
         "seats": seats,
     }

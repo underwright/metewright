@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 from metewright.registry import KNOWN_PROBES, PROBE_OPTION_ALIASES, PROBE_OPTION_KEYS
@@ -133,6 +134,57 @@ def _validate_ship(config):
 
 
 COMMON_PROBE_OPTION_KEYS = {"node", "harness", "stale_seconds", "timeout", "canary", "canary_max_calls_per_day"}
+
+BILLING_PERIODS = {"weekly", "monthly", "annual", "one_time", "free"}
+
+
+def validate_plan_billing(plan, path) -> list:
+    """Validate an optional plan.billing block; returns error strings.
+
+    `plan` is freeform non-secret metadata — a non-dict plan or one without a
+    `billing` key is valid. When `billing` is present it must be an object of
+    declared subscription cost fields:
+
+      amount      non-negative number per period (may be omitted when unknown)
+      currency    ISO-4217 3-letter code
+      period      weekly | monthly | annual | one_time | free
+      renews_at   ISO-8601 timestamp of the next billing event
+      seat_count  positive integer, seats covered by the billed amount
+    """
+    if not isinstance(plan, dict) or "billing" not in plan:
+        return []
+    billing = plan["billing"]
+    if billing is None:
+        return []
+    if not isinstance(billing, dict):
+        return [f"{path}.plan.billing must be an object"]
+    errors = []
+    amount = billing.get("amount")
+    if amount is not None and (not isinstance(amount, (int, float)) or isinstance(amount, bool) or amount < 0):
+        errors.append(f"{path}.plan.billing.amount must be a non-negative number")
+    currency = billing.get("currency")
+    if currency is not None and (not isinstance(currency, str) or not re.fullmatch(r"[A-Za-z]{3}", currency)):
+        errors.append(f"{path}.plan.billing.currency must be a 3-letter ISO-4217 code")
+    period = billing.get("period")
+    if period is not None and period not in BILLING_PERIODS:
+        errors.append(f"{path}.plan.billing.period must be one of {sorted(BILLING_PERIODS)}")
+    renews_at = billing.get("renews_at")
+    if renews_at is not None:
+        parsed = False
+        if isinstance(renews_at, str):
+            try:
+                datetime.fromisoformat(renews_at.replace("Z", "+00:00"))
+                parsed = True
+            except ValueError:
+                parsed = False
+        if not parsed:
+            errors.append(f"{path}.plan.billing.renews_at must be an ISO-8601 timestamp")
+    seat_count = billing.get("seat_count")
+    if seat_count is not None and (
+        not isinstance(seat_count, int) or isinstance(seat_count, bool) or seat_count < 1
+    ):
+        errors.append(f"{path}.plan.billing.seat_count must be a positive integer")
+    return errors
 
 
 def _validate_capabilities(capabilities, path):
@@ -306,6 +358,8 @@ def _validate_config(config: dict) -> dict:
             if field in seat and (not isinstance(seat[field], str) or not seat[field]):
                 raise ValueError(f"config seats[{index}].{field} must be a non-empty string")
         _validate_probes(seat, f"config seats[{index}]")
+        for error in validate_plan_billing(seat.get("plan"), f"config seats[{index}]"):
+            raise ValueError(error)
     matrix = config.get("capability_matrix", {})
     if not isinstance(matrix, dict):
         raise ValueError("config capability_matrix must be an object")

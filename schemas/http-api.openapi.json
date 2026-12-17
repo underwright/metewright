@@ -2185,7 +2185,7 @@
                   },
                   "plan": {
                     "type": "object",
-                    "description": "Non-secret plan/metadata (tier, seat_kind, ...)"
+                    "description": "Non-secret plan/metadata (tier, seat_kind, billing: {amount, currency, period, renews_at, seat_count})"
                   },
                   "disabled": {
                     "type": "boolean",

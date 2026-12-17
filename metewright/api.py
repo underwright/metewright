@@ -2,7 +2,7 @@ import math
 import re
 from datetime import timedelta
 
-from metewright.config import COMMON_PROBE_OPTION_KEYS
+from metewright.config import COMMON_PROBE_OPTION_KEYS, validate_plan_billing
 from metewright.derive import (
     derive_state,
     format_time,
@@ -58,6 +58,7 @@ def validate_seat_request(document) -> list:
         value = document.get(field)
         if value is not None and not isinstance(value, dict):
             errors.append(f"{field} must be an object")
+    errors.extend(validate_plan_billing(document.get("plan"), "seat"))
     if not isinstance(document.get("disabled", False), bool):
         errors.append("disabled must be a boolean")
     return errors

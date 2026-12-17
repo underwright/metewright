@@ -14,6 +14,11 @@ The v1 surface is intentionally small and orchestrator-neutral:
   derived state, `fresh` flag), so multi-window seats never collapse to a single reset. The
   seat-level `reset_at` is the earliest upcoming reset among the freshest, strongest evidence
   tier for the derived state — deterministic, not iteration-order-dependent.
+  `fleet.cost` rolls up declared `plan.billing` metadata: `seats_priced`,
+  `monthlyized` (per-currency monthly-equivalent spend; `weekly` × 52/12,
+  `annual` / 12, `monthly` as-is; `one_time`/`free` excluded), and
+  `next_billing_events` (upcoming `renews_at` sorted soonest-first, max 10).
+  It is arithmetic over declared plan data, not observed evidence.
 - `POST /v1/agents/status` — Underwright-facing readiness for an explicit required list of
   `harness@node` agents mapped to `(provider, account, seat)`. Returns `metewright.agents-status.v1`
   with per-agent status, `launchable`, reasons, freshness/provenance, reset, and every quota window.
@@ -51,7 +56,11 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `annotations` list of operator notes.
 - `PUT /v1/seats` — register/update a seat in the mutable `metewright_seats`
   registry (write-gated). Body: `{provider, account?, seat, capabilities?, plan?,
-  disabled?}`. Registry seats union with `config.json` seats across
+  disabled?}`. `plan` is freeform non-secret metadata; when it carries a
+  `billing` object the fields are validated: `amount` (non-negative number per
+  period), `currency` (ISO-4217), `period` (`weekly`/`monthly`/`annual`/
+  `one_time`/`free`), `renews_at` (ISO-8601 next billing event), `seat_count`
+  (positive int, seats covered). Registry seats union with `config.json` seats across
   status/seats/pick/forecast; registry fields win per key. 201 created / 200
   updated; the seat accepts observations immediately and survives restarts.
 - `GET /v1/seats/{provider}/{seat}?account=` — seat detail: merged

@@ -34,6 +34,7 @@ availability.
 | Usage history / series | `metewright history` | `GET /v1/history`, `GET /v1/seats/{p}/{s}/series` | `seat_series(...)` |
 | Point-in-time fleet snapshots | — | `GET /v1/snapshots?at=` | `fleet_snapshots(...)` |
 | Register/update a seat | edit config `seats[]` | `PUT /v1/seats`, `GET /v1/seats/{p}/{s}` | `register_seat(...)` |
+| Cost/billing metadata (declared) | `seats[].plan.billing` = `amount`/`currency`/`period`/`renews_at`/`seat_count` | `plan.billing` via `PUT /v1/seats`; rollup at `GET /v1/status` → `fleet.cost` (monthlyized + next billing events) | `register_seat(..., plan={...})` |
 | Disable/decommission a seat | — | `DELETE /v1/seats/{p}/{s}` (write) | `disable_seat(...)` |
 | Manual attestation | `metewright attest` | `POST /v1/observations` | `report_quota_observation(...)` |
 | Annotate an observation | — | `POST /v1/observations/annotate` | `annotate_observation(...)` |

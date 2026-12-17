@@ -216,6 +216,43 @@ def main():
                 f"updated={updated} detail={detail}"[:400],
             )
 
+            billed = request_json(
+                base + "/v1/seats",
+                "PUT",
+                {
+                    "provider": "newco",
+                    "account": "default",
+                    "seat": "beta",
+                    "plan": {
+                        "tier": "team",
+                        "billing": {
+                            "amount": 60.0,
+                            "currency": "USD",
+                            "period": "annual",
+                            "renews_at": "2027-03-01T00:00:00Z",
+                        },
+                    },
+                },
+                token=WRITE_TOKEN,
+            )
+            detail2 = request_json(base + "/v1/seats/newco/beta?account=default", token=READ_TOKEN)
+            status_billed = request_json(base + "/v1/status", token=READ_TOKEN)
+            fleet_cost = status_billed[1].get("fleet", {}).get("cost", {})
+            monthly = {r["currency"]: r["amount_per_month"] for r in fleet_cost.get("monthlyized", [])}
+            events = fleet_cost.get("next_billing_events", [])
+            billed_ok = (
+                billed[0] == 200
+                and detail2[1]["plan"]["billing"]["period"] == "annual"
+                and fleet_cost.get("seats_priced") == 1
+                and monthly.get("USD") == 5.0  # 60/12 annual monthlyized
+                and any(e["identity"]["provider"] == "newco" and e["renews_at"] == "2027-03-01T00:00:00Z" for e in events)
+            )
+            failures += not report(
+                "positive: plan.billing stored on seat + fleet.cost rollup (monthlyized + events)",
+                billed_ok,
+                f"billed={billed[0]} cost={fleet_cost}"[:400],
+            )
+
             annotate = request_json(
                 base + "/v1/observations/annotate",
                 "POST",
@@ -273,6 +310,18 @@ def main():
                 "negative: malformed PUT (missing seat) -> 400",
                 bad_put[0] == 400 and bad_put[1].get("error") == "invalid_seat_request",
                 str(bad_put),
+            )
+
+            bad_billing = request_json(
+                base + "/v1/seats",
+                "PUT",
+                {"provider": "x", "seat": "y", "plan": {"billing": {"period": "fortnightly", "amount": -1}}},
+                token=WRITE_TOKEN,
+            )
+            failures += not report(
+                "negative: malformed plan.billing -> 400 invalid_seat_request",
+                bad_billing[0] == 400 and bad_billing[1].get("error") == "invalid_seat_request",
+                str(bad_billing),
             )
 
             bad_caps = request_json(
