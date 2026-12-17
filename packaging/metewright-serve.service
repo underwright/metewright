@@ -10,6 +10,9 @@ After=network-online.target
 [Service]
 Type=simple
 Environment=MW_CONFIG=@MW_CONFIG@
+# Optional env file for service.auth tokens (MW_READ_TOKEN / MW_WRITE_TOKEN)
+# when service.auth.read_env/write_env are configured for a remote bind.
+EnvironmentFile=-%h/.metewright/service.env
 ExecStart=@METEWRIGHT@ serve --host @HOST@ --port @PORT@ --db @MW_DB@
 Restart=on-failure
 RestartSec=10
