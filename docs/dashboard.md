@@ -13,6 +13,8 @@ Each provider/account/seat row shows:
 - deterministic burn rate and predicted exhaustion, explicitly labeled as inference;
 - manual attestation controls for `available`, `exhausted`, and `disabled`, with an optional reset time.
 
+The seat detail page shows the seat's declared `plan.billing` summary (amount/currency/period and next renewal) alongside source/registration facts, and both seat editors accept `plan.billing` JSON directly.
+
 State is rendered as a pill plus a leading color indicator on the row's first cell — rows keep
 readable text rather than whole-row background fills.
 
@@ -20,7 +22,10 @@ readable text rather than whole-row background fills.
 
 ### Fleet
 
-The default fleet table described above.
+The default fleet table described above. The header strip also reports the
+declared cost rollup from `GET /v1/status` → `fleet.cost`: monthly-equivalent
+spend per currency (`cost/mo (declared)`, with the count of priced seats) and
+the soonest `plan.billing.renews_at` event (`next bill`).
 
 ### Timeline
 

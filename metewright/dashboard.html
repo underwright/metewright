@@ -139,7 +139,7 @@ __AUTH_NOTICE__
     <label class="muted">capabilities (JSON, optional)</label>
     <textarea id="seat-capabilities" placeholder='{"context_tokens":200000,"model_tier":"heavy","features":["vision","tools"]}'></textarea>
     <label class="muted">plan / metadata (JSON, optional)</label>
-    <textarea id="seat-plan" placeholder='{"tier":"pro","seat_kind":"named"}'></textarea>
+    <textarea id="seat-plan" placeholder='{"tier":"pro","seat_kind":"named","billing":{"amount":20,"currency":"USD","period":"monthly","renews_at":"2027-01-05T00:00:00Z"}}'></textarea>
     <button id="seat-create" type="button">Register seat</button>
   </div>
   <h2>Registered seats</h2>
@@ -261,7 +261,11 @@ function renderOps(status){
  const seats=status.seats||[];
  const staleCount=seats.filter(s=>s.freshness&&s.freshness.stale).length;
  const latest=seats.map(s=>s.latest_observed_at).filter(Boolean).sort().pop()||'never';
- for(const [k,v] of [['seats',seats.length+' ('+(fleet.observed_seat_count||0)+' observed)'],['observations',fleet.observation_count??'—'],['stale seats',staleCount+'/'+seats.length],['last collect evidence',latest],['store',(storeBlock.db_bytes||0)+' bytes, '+(storeBlock.rollup_count||0)+' rollups'],['registry seats',fleet.registry_seat_count??0]]){
+ const cost=fleet.cost||{};
+ const monthly=(cost.monthlyized||[]).map(r=>r.amount_per_month+' '+r.currency+'/mo').join(' + ')||'—';
+ const nextBill=(cost.next_billing_events||[])[0];
+ const nextBillText=nextBill?nextBill.identity.provider+'/'+nextBill.identity.seat+' renews '+fmtLocal(nextBill.renews_at)+(nextBill.amount!=null?' · '+nextBill.amount+' '+(nextBill.currency||''):''):'—';
+ for(const [k,v] of [['seats',seats.length+' ('+(fleet.observed_seat_count||0)+' observed)'],['observations',fleet.observation_count??'—'],['stale seats',staleCount+'/'+seats.length],['last collect evidence',latest],['store',(storeBlock.db_bytes||0)+' bytes, '+(storeBlock.rollup_count||0)+' rollups'],['registry seats',fleet.registry_seat_count??0],['cost/mo (declared)',monthly+(cost.seats_priced?' · '+cost.seats_priced+' priced':'')],['next bill',nextBillText]]){
   const cell=el('div');cell.append(el('b','',k),document.createTextNode(String(v)));strip.append(cell);
  }
 }
@@ -454,7 +458,9 @@ async function renderSeat(){
  const detail=await fetchJson('/v1/seats/'+encodeURIComponent(seatCtx.provider)+'/'+encodeURIComponent(seatCtx.seat)+(seatCtx.account?'?account='+encodeURIComponent(seatCtx.account):''));
  const pill=document.getElementById('seat-state');
  const facts=document.getElementById('seat-facts');facts.replaceChildren();
- for(const [k,v] of [['source',detail.source||'—'],['disabled',String(!!detail.disabled)],['registered',fmtLocal(detail.registered_at)||'—'],['updated',fmtLocal(detail.updated_at)||'—']]){const cell=el('div');cell.append(el('b','',k),document.createTextNode(v));facts.append(cell);}
+ const b=(detail.plan&&detail.plan.billing)||null;
+ const billingText=b?[[b.amount,b.currency].filter(x=>x!=null).join(' '),b.period].filter(Boolean).join('/')+(b.renews_at?' · renews '+fmtLocal(b.renews_at):''):'—';
+ for(const [k,v] of [['source',detail.source||'—'],['disabled',String(!!detail.disabled)],['registered',fmtLocal(detail.registered_at)||'—'],['updated',fmtLocal(detail.updated_at)||'—'],['billing',billingText]]){const cell=el('div');cell.append(el('b','',k),document.createTextNode(v));facts.append(cell);}
  document.getElementById('seat-edit-caps').value=detail.capabilities?JSON.stringify(detail.capabilities,null,2):'';
  document.getElementById('seat-edit-plan').value=detail.plan?JSON.stringify(detail.plan,null,2):'';
  const hours=Number(document.getElementById('seat-range').value);
