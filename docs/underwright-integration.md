@@ -38,6 +38,28 @@ Or SQLite with an explicit path/prefix. Metewright table names are prefixed (`me
 
 ## How Underwright can consume it today
 
+### Discovering monitored subscriptions
+
+Each monitored subscription is a **seat** — a `provider`/`account`/`seat`
+identity (account defaults to `default`). To enumerate them:
+
+- `GET /v1/seats` (`metewright.seats.v1`) — every configured *and* observed
+  seat with current `state`, `reset_at`, per-window detail, freshness,
+  provenance, and `latest_observed_at`. This is the live list.
+- `GET /v1/config` (`metewright.config-document.v1`) — the raw operator
+  config; `config.seats[]` shows what is *configured* to be monitored,
+  including each seat's `node`, `harness`, and `probes[]` bindings. Read-gated.
+- `GET /v1/status` — compact fleet rows (same identities + derived state).
+- `GET /v1/probes` (`metewright.probes.v1`) — the provider/probe inventory;
+  which harnesses have collectors, not which seats exist.
+- CLI: `metewright status` / `metewright probes`; MCP: `quota_status()`,
+  `current_quotas()`.
+
+The `harness` and `node` fields on a seat in `config.seats[]` are the join
+key to Underwright's `harness@node` targets; a seat with observations but no
+config entry was observed without being configured (e.g. shipped in or
+attested).
+
 Use Metewright as read-only evidence alongside Underwright's existing gate:
 
 1. Map Underwright agent target `harness@node` to Metewright identity (`provider`, optional `account`, `seat`).
