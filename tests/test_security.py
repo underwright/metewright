@@ -9,6 +9,7 @@ from metewright.security import (
     read_authorized,
     redact_text,
     redact_value,
+    request_credential,
     sanitize_observation,
     service_config,
     service_security_error,
@@ -101,6 +102,19 @@ def test_auth_and_loopback_security(monkeypatch):
     assert read_authorized(cfg_write_only, "Bearer nope") is True
     assert write_authorization(cfg_write_only, "Bearer w") == "allowed"
     assert write_authorization(cfg_write_only, None) == "unauthenticated"
+
+    # credential sources: Authorization header wins, then ?token=, then cookie
+    assert request_credential("Bearer h", "q", "metewright_token=c") == "Bearer h"
+    assert request_credential(None, "q", "metewright_token=c") == "Bearer q"
+    assert request_credential(None, None, "metewright_token=c") == "Bearer c"
+    assert request_credential(None, None, "other=x; metewright_token=c") == "Bearer c"
+    assert request_credential(None, None, "other=x") is None
+    assert request_credential(None, None, None) is None
+
+    # query/cookie credentials authorize the same paths as the header
+    assert read_authorized(cfg_ok, request_credential(None, "r")) is True
+    assert write_authorization(cfg_ok, request_credential(None, None, "metewright_token=w")) == "allowed"
+    assert write_authorization(cfg_ok, request_credential(None, "r")) == "forbidden"
 
     assert bearer_token("Bearer abc") == "abc"
     assert bearer_token("basic x") is None

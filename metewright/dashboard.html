@@ -180,13 +180,15 @@ __AUTH_NOTICE__
 </main>
 <script>
 const message=document.getElementById('message');
+function mwGetCookie(n){const m=document.cookie.match('(?:^|; )'+n+'=([^;]*)');return m?decodeURIComponent(m[1]):null;}
+function mwToken(){return mwGetCookie('metewright_token')||sessionStorage.getItem('metewrightBearerToken')||'';}
 const tokenInput=document.getElementById('token');
-tokenInput.value=sessionStorage.getItem('metewrightBearerToken')||'';
-document.getElementById('save-token').addEventListener('click',()=>{sessionStorage.setItem('metewrightBearerToken',tokenInput.value);route();});
-document.getElementById('clear-token').addEventListener('click',()=>{sessionStorage.removeItem('metewrightBearerToken');tokenInput.value='';route();});
+tokenInput.value=mwToken();
+document.getElementById('save-token').addEventListener('click',()=>{sessionStorage.setItem('metewrightBearerToken',tokenInput.value);document.cookie='metewright_token='+encodeURIComponent(tokenInput.value)+';path=/;max-age=31536000;SameSite=Lax';route();});
+document.getElementById('clear-token').addEventListener('click',()=>{sessionStorage.removeItem('metewrightBearerToken');document.cookie='metewright_token=;path=/;max-age=0';tokenInput.value='';route();});
 document.getElementById('refresh').addEventListener('click',route);
 function show(text,isError=false){message.hidden=false;message.textContent=text;message.className='notice '+(isError?'error':'success');}
-function headers(json){const h={};const token=sessionStorage.getItem('metewrightBearerToken');if(token)h['Authorization']='Bearer '+token;if(json)h['Content-Type']='application/json';return h;}
+function headers(json){const h={};const token=mwToken();if(token)h['Authorization']='Bearer '+token;if(json)h['Content-Type']='application/json';return h;}
 function keyOf(identity){return [identity.provider,identity.account||'',identity.seat].join(' ');}
 function labelOf(identity){return identity.provider+' / '+(identity.account||'no-account')+' / '+identity.seat;}
 function el(tag,className,text){const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;}

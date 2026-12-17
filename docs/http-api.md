@@ -178,8 +178,12 @@ only when repeated reset timestamps converge consistently. Validate these rules 
 ## Security and caching
 
 The endpoints use the bearer-auth rules in `docs/security-privacy-baseline.md` whenever service
-auth is configured. `POST /v1/observations`, `POST /v1/collect`, lease-requested picks, allocation release, and consumption reports require write
-authorization; reads and non-mutating `POST /v1/pick` require read or write authorization. Availability responses are private and cacheable only inside
+auth is configured. The credential may be presented three ways, in precedence order:
+`Authorization: Bearer <token>` header, a `?token=` or `?access_token=` query parameter, or the
+`metewright_token` cookie (set by the dashboard's "Use token" button; `SameSite=Lax`, one year).
+`POST /v1/observations`, `POST /v1/collect`, lease-requested picks, allocation release, and consumption reports require write
+authorization; reads and non-mutating `POST /v1/pick` require read or write authorization when
+`service.auth.read_env` is configured, and are unauthenticated otherwise. Availability responses are private and cacheable only inside
 the evidence freshness window; mutation and pick responses are not cacheable.
 
 Validate the executable contract and fixture behavior with:

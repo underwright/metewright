@@ -26,7 +26,7 @@ from metewright.collection import collect_now
 from metewright.config import config_document, save_config
 from metewright.dashboard import render_dashboard
 from metewright.derive import format_time, parse_time, utc_now
-from metewright.security import configured_token, read_authorized, sanitize_observation, write_authorization
+from metewright.security import configured_token, read_authorized, request_credential, sanitize_observation, write_authorization
 from metewright.series import (
     history_document,
     parse_bucket_seconds,
@@ -131,12 +131,21 @@ def make_handler(store, config, config_path=None):
                 self._send_json(400, {"error": "invalid_json"})
                 return None
 
+        def _credential(self):
+            """Bearer credential from the Authorization header, a ?token=/
+            ?access_token= query parameter, or the metewright_token cookie."""
+            query = parse_qs(urlsplit(self.path).query)
+            token = (query.get("token") or query.get("access_token") or [None])[0]
+            return request_credential(
+                self.headers.get("Authorization"), token, self.headers.get("Cookie")
+            )
+
         def _read_allowed(self):
-            return read_authorized(config, self.headers.get("Authorization"))
+            return read_authorized(config, self._credential())
 
         def _write_guard(self):
             """Enforce write auth; sends 401/403 and returns False when denied."""
-            write_auth = write_authorization(config, self.headers.get("Authorization"))
+            write_auth = write_authorization(config, self._credential())
             if write_auth == "unauthenticated":
                 self._send_json(401, {"error": "unauthorized"})
                 return False
@@ -435,7 +444,7 @@ def make_handler(store, config, config_path=None):
                 if document is None:
                     return
                 if isinstance(document, dict) and document.get("lease") is not None:
-                    write_auth = write_authorization(config, self.headers.get("Authorization"))
+                    write_auth = write_authorization(config, self._credential())
                     if write_auth == "unauthenticated":
                         self._send_json(401, {"error": "unauthorized"})
                         return
@@ -453,7 +462,7 @@ def make_handler(store, config, config_path=None):
                 return
 
             if allocation_action in {"release", "consumption"}:
-                write_auth = write_authorization(config, self.headers.get("Authorization"))
+                write_auth = write_authorization(config, self._credential())
                 if write_auth == "unauthenticated":
                     self._send_json(401, {"error": "unauthorized"})
                     return
@@ -485,7 +494,7 @@ def make_handler(store, config, config_path=None):
                 self._send_json(201, result, "no-store")
                 return
 
-            write_auth = write_authorization(config, self.headers.get("Authorization"))
+            write_auth = write_authorization(config, self._credential())
             if write_auth == "unauthenticated":
                 self._send_json(401, {"error": "unauthorized"})
                 return

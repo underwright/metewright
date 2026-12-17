@@ -119,6 +119,30 @@ def token_matches(presented: str | None, expected: str | None) -> bool:
     return bool(presented and expected and hmac.compare_digest(presented, expected))
 
 
+AUTH_COOKIE_NAME = "metewright_token"
+
+
+def request_credential(
+    authorization_header: str | None,
+    query_token: str | None = None,
+    cookie_header: str | None = None,
+) -> str | None:
+    """Credential candidates for one request: Authorization header first, then
+    a ?token= or ?access_token= query parameter, then the metewright_token
+    cookie the dashboard sets after 'Use token'. Returns a header-shaped
+    value."""
+    if authorization_header:
+        return authorization_header
+    if query_token:
+        return f"Bearer {query_token}"
+    if cookie_header:
+        for part in cookie_header.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == AUTH_COOKIE_NAME and value:
+                return f"Bearer {value}"
+    return None
+
+
 def write_authorization(config: dict, authorization_header: str | None) -> str:
     write_token = configured_token(config, "write")
     if write_token is None:
