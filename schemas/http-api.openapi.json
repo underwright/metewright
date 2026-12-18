@@ -3555,6 +3555,49 @@
           }
         }
       }
+    },
+    "/v1/metrics": {
+      "get": {
+        "operationId": "getMetrics",
+        "summary": "Derived validation metrics computed from the live store",
+        "description": "Computes the PRD success metrics (forecast accuracy by confidence, decision freshness, reset-window utilization, allocation calibration) from the live journal, decision_events table, and allocation/consumption records. Metrics without sufficient evidence report status unmeasurable with a reason \u2014 never fabricated zeros.",
+        "responses": {
+          "200": {
+            "description": "Metrics document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "generated_at",
+                    "facts",
+                    "metrics"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.metrics.v1"
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "facts": {
+                      "type": "object"
+                    },
+                    "metrics": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
     }
   }
 }

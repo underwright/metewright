@@ -1,11 +1,13 @@
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
+from metewright.derive import CAPACITY_SIGNAL_TYPES, observation_state
 from metewright.validation import validate_observation
 
 REPLAY_SCHEMA = "metewright.metrics-replay.v1"
 METRICS_SCHEMA = "metewright.metrics.v1"
 CONFIDENCE_LEVELS = ("low", "medium", "high")
+FORECAST_EVALUATION_TOLERANCE_SECONDS = 3600
 
 
 def parse_time(value, path):
@@ -293,13 +295,100 @@ def compute_metrics(replay):
     }
 
 
-def replay_from_journal(observations, generated_at):
+def _forecast_window_key(observation):
+    signal = observation.get("signal") or {}
+    window = signal.get("window") or {}
+    return (signal.get("unit"), window.get("kind"), window.get("duration"))
+
+
+def _is_exhaustion_evidence(observation, window_key):
+    """Whether an observation records seat exhaustion matching a forecast window."""
+    signal = observation.get("signal") or {}
+    signal_type = signal.get("type")
+    if signal_type == "quota_usage":
+        if _forecast_window_key(observation) != window_key:
+            return False
+    elif signal_type not in {"seat_state", "failure_observation"}:
+        return False
+    try:
+        return observation_state(observation)[0] == "exhausted"
+    except (KeyError, ValueError):
+        return False
+
+
+def evaluate_forecasts(observations, generated_at, tolerance_seconds=FORECAST_EVALUATION_TOLERANCE_SECONDS):
+    """Pair journaled quota_forecast predictions with observed exhaustion outcomes.
+
+    Each journaled `quota_forecast` observation carrying a projected_exhaustion_at
+    becomes one evaluation: `observed` when a later capacity observation for the
+    same seat+window derives `exhausted` (observed_at = that observation's time;
+    accuracy is judged by forecast_accuracy against tolerance_seconds),
+    `false_alarm` when the predicted moment plus tolerance has passed with no
+    exhaustion evidence, `censored` while the outcome is still unknowable.
+    """
+    ordered = sorted(observations, key=lambda item: item.get("observed_at") or "")
+    capacity = [item for item in ordered if (item.get("signal") or {}).get("type") in CAPACITY_SIGNAL_TYPES]
+    evaluations = []
+    for forecast in ordered:
+        if (forecast.get("signal") or {}).get("type") != "quota_forecast":
+            continue
+        facts = (forecast.get("signal") or {}).get("facts") or {}
+        predicted_at = facts.get("projected_exhaustion_at")
+        if facts.get("status") != "ok" or not predicted_at:
+            continue
+        emitted_at = forecast.get("observed_at") or ""
+        identity = forecast.get("identity") or {}
+        key = (identity.get("provider"), identity.get("account"), identity.get("seat"))
+        window_key = _forecast_window_key(forecast)
+        observed_at = None
+        for candidate in capacity:
+            other = candidate.get("identity") or {}
+            if (other.get("provider"), other.get("account"), other.get("seat")) != key:
+                continue
+            if (candidate.get("observed_at") or "") <= emitted_at:
+                continue
+            if _is_exhaustion_evidence(candidate, window_key):
+                observed_at = candidate["observed_at"]
+                break
+        confidence = facts.get("confidence")
+        evaluation = {
+            "identity": {"provider": key[0], "account": key[1], "seat": key[2]},
+            "confidence": confidence if confidence in CONFIDENCE_LEVELS else "low",
+            "target": "exhaustion",
+            "predicted_at": predicted_at,
+            "tolerance_seconds": tolerance_seconds,
+        }
+        if observed_at is not None:
+            evaluation["outcome"] = "observed"
+            evaluation["observed_at"] = observed_at
+        elif parse_time(generated_at, "generated_at") > parse_time(
+            predicted_at, "facts.projected_exhaustion_at"
+        ) + timedelta(seconds=tolerance_seconds):
+            evaluation["outcome"] = "false_alarm"
+        else:
+            evaluation["outcome"] = "censored"
+        evaluations.append(evaluation)
+    return evaluations
+
+
+def replay_from_journal(store, generated_at):
+    """Build the metrics replay document from a live store.
+
+    All four event streams come from the store: the append-only observation
+    journal (including quota_forecast predictions, which evaluate_forecasts
+    pairs against later capacity evidence), the decision_events table written
+    by the HTTP service for each served decision, and the allocations +
+    consumption-report tables. generated_at accepts str or datetime.
+    """
+    if not isinstance(generated_at, str):
+        generated_at = generated_at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    observations = [entry["observation"] for entry in store.journal()]
     return {
         "schema_version": REPLAY_SCHEMA,
         "generated_at": generated_at,
         "observations": observations,
-        "decision_events": [],
-        "forecast_evaluations": [],
-        "allocation_events": [],
-        "consumption_reports": [],
+        "decision_events": store.decision_events(),
+        "forecast_evaluations": evaluate_forecasts(observations, generated_at),
+        "allocation_events": store.list_allocations(),
+        "consumption_reports": store.list_consumption_reports(),
     }

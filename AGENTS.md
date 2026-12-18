@@ -31,6 +31,7 @@ availability.
 | Collect on demand | `metewright collect`, `metewright monitor` | `POST /v1/collect` (write) | `collect_now(probe?)` |
 | Seat-state transition alerts | config `alerts` block (opt-in; `sinks`, `webhook`, `transitions`, `cooldown_seconds`) — fires on `expired`/`exhausted`/`disabled` and `recovered` (alert state → `available` or `constrained`); see `docs/alerts.md` | emissions journaled as `alert_emit` → `GET /v1/history`, shipped fleets included | — |
 | Forecast burn / time-to-exhaustion | `metewright forecast` | `GET /v1/forecast?horizon=24h` | `quota_forecast(horizon)` |
+| Success metrics (accuracy, freshness, utilization, calibration) | `metewright metrics [--db|--replay]` | `GET /v1/metrics` | — |
 | Usage history / series | `metewright history` | `GET /v1/history`, `GET /v1/seats/{p}/{s}/series` | `seat_series(...)` |
 | Point-in-time fleet snapshots | — | `GET /v1/snapshots?at=` | `fleet_snapshots(...)` |
 | Register/update a seat | edit config `seats[]` | `PUT /v1/seats`, `GET /v1/seats/{p}/{s}` | `register_seat(...)` |
