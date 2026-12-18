@@ -471,10 +471,7 @@ def run(argv=None) -> int:
                     print(f"FAIL metrics: cannot load replay JSON: {exc}", file=sys.stderr)
                     return 2
             else:
-                replay = replay_from_journal(
-                    [entry["observation"] for entry in store.journal()],
-                    utc_now(),
-                )
+                replay = replay_from_journal(store, utc_now())
             try:
                 print_json(compute_metrics(replay))
             except ValueError as exc:

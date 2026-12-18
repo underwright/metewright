@@ -28,6 +28,11 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `window` (default `6h`, same duration syntax as `horizon`, ≤30d) sets the lookback window the burn trend is
   computed over; each seat's inference echoes the applied `window_seconds`. Shorter windows react faster to
   recent usage but need denser evidence — too-narrow windows return no projection rather than a fabricated one.
+- `GET /v1/metrics` — derived validation metrics (`metewright.metrics.v1`) computed from the
+  live store: forecast accuracy by confidence, decision freshness, reset-window utilization,
+  and allocation calibration. Metrics without sufficient evidence report
+  `status: unmeasurable` with a reason — never fabricated zeros. Equivalent to
+  `metewright metrics --db` over HTTP; see `validation-metrics.md`.
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured
   capability metadata, current state, freshness, topology, active lease reservations, and estimated
   cost fit. Without `lease`, the response is advisory only. With `lease`, the request is a write

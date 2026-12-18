@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 
 RESET_DROP_THRESHOLD_PCT = 30.0
 MIN_RATE_PCT_PER_DAY = 0.01
+PREDICTION_BUCKET_SECONDS = 600
 
 
 def _parse(ts: str) -> datetime | None:
@@ -105,23 +106,41 @@ def compute_forecast(observations: list[dict], now: datetime | None = None) -> d
         result["status"] = "exhausted"
         result["projected_exhaustion_at"] = rows[-1][0].isoformat()
         result["days_to_exhaustion"] = 0.0
+        result["confidence"] = forecast_confidence(n)
         return result
     if slope <= MIN_RATE_PCT_PER_DAY:
         result["status"] = "stable"
         result["projected_exhaustion_at"] = None
         result["days_to_exhaustion"] = None
+        result["confidence"] = forecast_confidence(n)
         return result
     days_remaining = (100.0 - used_now) / slope
     if days_remaining < 0:
         result["status"] = "stable"
         result["projected_exhaustion_at"] = None
         result["days_to_exhaustion"] = None
+        result["confidence"] = forecast_confidence(n)
         return result
     exhaustion_at = datetime.fromtimestamp(rows[-1][0].timestamp() + days_remaining * 86400.0, tz=timezone.utc)
     result["projected_exhaustion_at"] = exhaustion_at.isoformat()
     result["days_to_exhaustion"] = round(days_remaining, 3)
     result["reset_at"] = rows[-1][2]
+    result["confidence"] = forecast_confidence(n)
     return result
+
+
+def forecast_confidence(observations_used: int) -> str:
+    """Deterministic confidence tier for a burn-rate prediction.
+
+    Evidence depth only: >=10 current-window points -> high, >=4 -> medium,
+    otherwise low. Matches the metrics replay's confidence levels so journaled
+    quota_forecast observations can be scored by evaluate_forecasts.
+    """
+    if observations_used >= 10:
+        return "high"
+    if observations_used >= 4:
+        return "medium"
+    return "low"
 
 
 def forecast_series(observations: list[dict]) -> list[dict]:
@@ -151,3 +170,64 @@ def forecast_observation(options: dict, window_key: tuple, result: dict) -> dict
         "inferred",
         "forecast",
     )
+
+
+def _latest_forecast_observation(observations: list[dict], window_key: tuple) -> dict | None:
+    latest = None
+    for observation in observations:
+        if (observation.get("signal") or {}).get("type") != "quota_forecast":
+            continue
+        if _window_key(observation) != window_key:
+            continue
+        if latest is None or (observation.get("observed_at") or "") > (latest.get("observed_at") or ""):
+            latest = observation
+    return latest
+
+
+def prediction_changed(latest_facts: dict, result: dict, bucket_seconds: int = PREDICTION_BUCKET_SECONDS) -> bool:
+    """Whether a fresh forecast differs materially from the last journaled one.
+
+    Compares status, reset_at, and projected_exhaustion_at quantized to
+    `bucket_seconds` — slow drift in a least-squares projection would otherwise
+    emit a new observation every cycle without saying anything new.
+    """
+    if latest_facts.get("status") != result.get("status"):
+        return True
+    if latest_facts.get("reset_at") != result.get("reset_at"):
+        return True
+    old = latest_facts.get("projected_exhaustion_at")
+    new = result.get("projected_exhaustion_at")
+    if old is None or new is None:
+        return old != new
+    old_dt, new_dt = _parse(old), _parse(new)
+    if old_dt is None or new_dt is None:
+        return old != new
+    return abs((old_dt - new_dt).total_seconds()) > bucket_seconds
+
+
+def emit_forecast_observations(store, now: datetime | None = None) -> int:
+    """Journal quota_forecast observations for predictions that changed.
+
+    Runs after a collect cycle: for every observed seat+window, recompute the
+    deterministic forecast and journal it only when it differs from the last
+    journaled forecast (emit-on-change). Returns the number journaled.
+    """
+    from metewright.ingest import ingest_validated
+
+    now = now or datetime.now(timezone.utc)
+    emitted = 0
+    for provider, account, seat in sorted(store.seat_observations()):
+        observations = store.observations_for_identity(provider, account, seat)
+        options = {"provider": provider, "account": account, "seat": seat}
+        for series in forecast_series(observations):
+            key = series_window_key(series)
+            result = compute_forecast(series, now)
+            latest = _latest_forecast_observation(observations, key)
+            if latest is not None:
+                latest_facts = (latest.get("signal") or {}).get("facts") or {}
+                if not prediction_changed(latest_facts, result):
+                    continue
+            outcome = ingest_validated(store, forecast_observation(options, key, result))
+            if outcome["accepted"]:
+                emitted += 1
+    return emitted

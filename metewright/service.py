@@ -104,8 +104,7 @@ def fleet_cost_document(seats: list) -> dict:
     return {
         "seats_priced": priced,
         "monthlyized": [
-            {"currency": currency, "amount_per_month": round(total, 2)}
-            for currency, total in sorted(monthly.items())
+            {"currency": currency, "amount_per_month": round(total, 2)} for currency, total in sorted(monthly.items())
         ],
         "next_billing_events": events[:10],
     }

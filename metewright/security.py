@@ -161,9 +161,7 @@ def read_authorized(config: dict, authorization_header: str | None) -> bool:
     if read_token is None:
         return True
     presented = bearer_token(authorization_header)
-    return token_matches(presented, read_token) or token_matches(
-        presented, configured_token(config, "write")
-    )
+    return token_matches(presented, read_token) or token_matches(presented, configured_token(config, "write"))
 
 
 def service_security_error(config: dict, host: str) -> str | None:
