@@ -3305,19 +3305,31 @@ class AntigravityUsageProbe(Probe):
             for bucket in buckets:
                 if not isinstance(bucket, dict):
                     continue
-                if bucket.get("disabled") is True:
-                    continue
+                disabled = bucket.get("disabled") is True
                 remaining = bucket.get("remaining_fraction")
-                if not isinstance(remaining, (int, float)) or isinstance(remaining, bool):
+                if not disabled and (not isinstance(remaining, (int, float)) or isinstance(remaining, bool)):
                     continue
-                used = max(0.0, min(100.0, round((1.0 - float(remaining)) * 100.0, 6)))
+                if disabled:
+                    # A disabled bucket is a real signal ("5h limit does not
+                    # apply — weekly hit"), not an absence of one. Journal it
+                    # under the same window key with null usage so it supersedes
+                    # the last live reading and derives `unknown` rather than
+                    # leaving a stale `available` ghost.
+                    used = None
+                    limit = None
+                    remaining_out = None
+                else:
+                    used = max(0.0, min(100.0, round((1.0 - float(remaining)) * 100.0, 6)))
+                    limit = 100.0
+                    remaining_out = round(100.0 - used, 3)
                 window_kind, duration = agy_window_shape(bucket.get("window"))
                 reset_at = _clean_reset_at(bucket.get("reset_time"))
                 facts = {
                     "used": used,
-                    "limit": 100.0,
-                    "remaining": round(100.0 - used, 3),
+                    "limit": limit,
+                    "remaining": remaining_out,
                     "reset_at": reset_at,
+                    "disabled": disabled or None,
                     "limit_kind": bucket.get("id") or bucket.get("name") or group_name,
                     "group": group_name,
                     "bucket": bucket.get("name") if isinstance(bucket.get("name"), str) else None,
@@ -3327,7 +3339,9 @@ class AntigravityUsageProbe(Probe):
                     "group_description": group.get("description")
                     if isinstance(group.get("description"), str)
                     else None,
-                    "remaining_fraction": float(remaining),
+                    "remaining_fraction": float(remaining)
+                    if isinstance(remaining, (int, float)) and not isinstance(remaining, bool)
+                    else None,
                 }
                 observations.append(
                     base_observation(
