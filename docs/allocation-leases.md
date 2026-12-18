@@ -28,6 +28,18 @@ metewright pick                            # ranked candidate list with commands
 
 `pick --command` exits non-zero when there are no eligible candidates or the picked seat has no `partyline.command` configured. Args are shell-quoted. Validate with `python scripts/validate_pick_command.py`.
 
+## Workload classes
+
+`pick` takes the task's demands as `requirements` (`model_tier`, `min_context_tokens`, `features`). On the CLI these map to flags; `--workload` is a named shorthand:
+
+```bash
+metewright pick --command --workload design    # design -> model_tier heavy
+metewright pick --command --workload validate  # validate -> model_tier light
+metewright pick --model-tier medium --features code-review
+```
+
+Built-in classes: `design` → heavy, `build`/`review` → medium, `validate` → light. Operators can redefine or add classes under config `workloads` (`{"triage": {"model_tier": "light"}}`); explicit `--model-tier`/`--min-context`/`--features` always override the workload-derived requirement. Tiers are minimums — a `light` requirement still admits heavy seats; seats with no declared `capabilities.model_tier` fail any tier requirement.
+
 Capacity accounting is conservative:
 
 - active quantified leases reserve their estimated amount in the same unit;

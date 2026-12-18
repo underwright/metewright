@@ -271,6 +271,33 @@ def _validate_partyline(seat, path):
         raise ValueError(f"{partyline_path}.unrestricted_args must be a list of non-empty strings")
 
 
+def _validate_workloads(config):
+    workloads = config.get("workloads")
+    if workloads is None:
+        return
+    if not isinstance(workloads, dict):
+        raise ValueError("config workloads must be an object")
+    for name, requirements in workloads.items():
+        path = f"config.workloads.{name}"
+        if not isinstance(name, str) or not name:
+            raise ValueError("config workloads keys must be non-empty strings")
+        if not isinstance(requirements, dict):
+            raise ValueError(f"{path} must be an object")
+        unknown = sorted(set(requirements) - {"model_tier", "min_context_tokens", "features"})
+        if unknown:
+            raise ValueError(f"{path} unknown field(s): {', '.join(unknown)}")
+        if "model_tier" in requirements and requirements["model_tier"] not in {"light", "medium", "heavy"}:
+            raise ValueError(f"{path}.model_tier must be light, medium, or heavy")
+        if "min_context_tokens" in requirements:
+            value = requirements["min_context_tokens"]
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{path}.min_context_tokens must be a positive integer")
+        if "features" in requirements:
+            features = requirements["features"]
+            if not isinstance(features, list) or not all(isinstance(item, str) and item for item in features):
+                raise ValueError(f"{path}.features must be a list of non-empty strings")
+
+
 def _validate_alerts(alerts, path):
     if alerts is None:
         return
@@ -393,6 +420,7 @@ def _validate_config(config: dict) -> dict:
     for index, seat in enumerate(seats):
         if "alerts" in seat:
             _validate_alerts(seat["alerts"], f"config seats[{index}].alerts")
+    _validate_workloads(config)
     _validate_service(config)
     _validate_retention(config)
     _validate_ship(config)

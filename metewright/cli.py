@@ -37,6 +37,13 @@ log = logging.getLogger(__name__)
 
 DEFAULT_DB = "~/.metewright/metewright.db"
 DEFAULT_CONFIG = "~/.metewright/config.json"
+# Task-class shorthand for pick requirements; config `workloads` overrides/extends.
+DEFAULT_WORKLOAD_REQUIREMENTS = {
+    "design": {"model_tier": "heavy"},
+    "build": {"model_tier": "medium"},
+    "validate": {"model_tier": "light"},
+    "review": {"model_tier": "medium"},
+}
 STARTER_CONFIG = {
     "schema_version": "metewright.config.v1",
     "seats": [
@@ -299,6 +306,13 @@ def build_parser():
     )
     add_common_arguments(pick_parser)
     pick_parser.add_argument("--providers", help="comma-separated provider allowlist for the pick")
+    pick_parser.add_argument(
+        "--workload",
+        help="task class to satisfy: built-in design|build|validate|review, or a name from config workloads",
+    )
+    pick_parser.add_argument("--model-tier", choices=["light", "medium", "heavy"], help="minimum seat model tier")
+    pick_parser.add_argument("--min-context", type=int, metavar="TOKENS", help="minimum seat context_tokens")
+    pick_parser.add_argument("--features", help="comma-separated required seat features")
     pick_parser.add_argument(
         "--command",
         dest="pick_command",
@@ -876,6 +890,28 @@ def run(argv=None) -> int:
             if args.providers:
                 providers = [item.strip() for item in args.providers.split(",") if item.strip()]
                 request["constraints"] = {"providers": providers}
+            requirements = {}
+            if args.workload:
+                named = config.get("workloads") or {}
+                if args.workload in named:
+                    requirements = dict(named[args.workload])
+                elif args.workload in DEFAULT_WORKLOAD_REQUIREMENTS:
+                    requirements = dict(DEFAULT_WORKLOAD_REQUIREMENTS[args.workload])
+                else:
+                    known = sorted(set(DEFAULT_WORKLOAD_REQUIREMENTS) | set(named))
+                    print(
+                        f"FAIL pick: unknown workload {args.workload!r}; known: {', '.join(known)}",
+                        file=sys.stderr,
+                    )
+                    return 2
+            if args.model_tier:
+                requirements["model_tier"] = args.model_tier
+            if args.min_context is not None:
+                requirements["min_context_tokens"] = args.min_context
+            if args.features:
+                requirements["features"] = [item.strip() for item in args.features.split(",") if item.strip()]
+            if requirements:
+                request["requirements"] = requirements
             document = pick_document(store, config, request, utc_now())
             if args.pick_command:
                 if not document["candidates"]:

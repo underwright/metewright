@@ -39,7 +39,7 @@ def run(db, cfg, command, *args):
     )
 
 
-def seat(provider, partyline=None):
+def seat(provider, partyline=None, capabilities=None):
     entry = {
         "provider": provider,
         "account": "default",
@@ -50,6 +50,8 @@ def seat(provider, partyline=None):
     }
     if partyline is not None:
         entry["partyline"] = partyline
+    if capabilities is not None:
+        entry["capabilities"] = capabilities
     return entry
 
 
@@ -130,6 +132,82 @@ def main():
             "positive: pick --json surfaces partyline on candidates",
             candidate.get("partyline", {}).get("command") == "kimi-pl",
             json.dumps(candidate.get("partyline")),
+        )
+
+        # workload/requirements selection -------------------------------------
+        cfg4 = tmp / "config4.json"
+        cfg4.write_text(
+            json.dumps(
+                {
+                    "schema_version": "metewright.config.v1",
+                    "seats": [
+                        seat("heavy-seat", {"command": "heavy-pl"}, {"model_tier": "heavy"}),
+                        seat("light-seat", {"command": "light-pl"}, {"model_tier": "light"}),
+                    ],
+                    "workloads": {"triage": {"model_tier": "light"}},
+                }
+            )
+        )
+
+        # positive: --workload design maps to the heavy tier and excludes light seats
+        result = run(db, cfg4, "pick", "--command", "--workload", "design")
+        failures += not report(
+            "positive: --workload design requires heavy tier and picks the heavy seat",
+            result.returncode == 0 and result.stdout.strip() == "heavy-pl",
+            f"rc={result.returncode} out={result.stdout.strip()!r} err={result.stderr.strip()!r}",
+        )
+        result = run(db, cfg4, "pick", "--json", "--workload", "design")
+        document = json.loads(result.stdout) if result.returncode == 0 else {}
+        excluded_reasons = [item.get("reasons") for item in document.get("excluded", [])]
+        failures += not report(
+            "positive: light seat excluded with model_tier_below_requirement",
+            ["model_tier_below_requirement"] in excluded_reasons,
+            json.dumps(excluded_reasons),
+        )
+
+        # positive: config-defined workload name resolves (light is a minimum —
+        # the heavy seat still qualifies, so constrain to assert the mapping)
+        result = run(db, cfg4, "pick", "--command", "--providers", "light-seat", "--workload", "triage")
+        failures += not report(
+            "positive: config workloads entry names a pick requirement set",
+            result.returncode == 0 and result.stdout.strip() == "light-pl",
+            f"rc={result.returncode} out={result.stdout.strip()!r}",
+        )
+
+        # positive: explicit --model-tier overrides the workload-derived tier
+        result = run(
+            db, cfg4, "pick", "--command", "--providers", "light-seat", "--workload", "design", "--model-tier", "light"
+        )
+        failures += not report(
+            "positive: explicit --model-tier overrides the workload default",
+            result.returncode == 0 and result.stdout.strip() == "light-pl",
+            f"rc={result.returncode} out={result.stdout.strip()!r}",
+        )
+
+        # negative: unknown workload name fails with the known list
+        result = run(db, cfg4, "pick", "--workload", "explode")
+        failures += not report(
+            "negative: unknown workload name lists known workloads",
+            result.returncode != 0 and "triage" in result.stderr and "design" in result.stderr,
+            f"rc={result.returncode} err={result.stderr.strip()!r}",
+        )
+
+        # negative: malformed workloads entry rejected at load time
+        cfg5 = tmp / "config5.json"
+        cfg5.write_text(
+            json.dumps(
+                {
+                    "schema_version": "metewright.config.v1",
+                    "seats": [seat("kimi")],
+                    "workloads": {"x": {"model_tier": "ultra"}},
+                }
+            )
+        )
+        result = run(db, cfg5, "pick")
+        failures += not report(
+            "negative: invalid workload model_tier rejected by config validation",
+            result.returncode != 0 and "model_tier" in result.stderr,
+            f"rc={result.returncode} err={result.stderr.strip()[:160]!r}",
         )
 
         # negative: malformed partyline config is rejected at load time
