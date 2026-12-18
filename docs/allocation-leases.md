@@ -16,6 +16,18 @@ Metewright allocations are short-lived capacity reservations, not execution guar
 
 A successful response contains `lease.allocation_id` and repeats that join key on the candidate that received the lease. Lease fields include seat identity, harness, estimated cost, issue time, expiry, and `status: active`.
 
+## Launch commands (partyline)
+
+Seats can declare a launch command in config: `seats[].partyline = {"command": "kimi-pl", "unrestricted_args": ["--yolo"]}`. Candidates carry it on `candidate.partyline`, and the CLI renders the assembled command for the top pick:
+
+```bash
+metewright pick --command                  # -> kimi-pl --yolo (top-ranked candidate)
+metewright pick --command --providers kimi # constrain the pick first
+metewright pick                            # ranked candidate list with commands
+```
+
+`pick --command` exits non-zero when there are no eligible candidates or the picked seat has no `partyline.command` configured. Args are shell-quoted. Validate with `python scripts/validate_pick_command.py`.
+
 Capacity accounting is conservative:
 
 - active quantified leases reserve their estimated amount in the same unit;

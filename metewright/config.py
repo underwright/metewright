@@ -180,9 +180,7 @@ def validate_plan_billing(plan, path) -> list:
         if not parsed:
             errors.append(f"{path}.plan.billing.renews_at must be an ISO-8601 timestamp")
     seat_count = billing.get("seat_count")
-    if seat_count is not None and (
-        not isinstance(seat_count, int) or isinstance(seat_count, bool) or seat_count < 1
-    ):
+    if seat_count is not None and (not isinstance(seat_count, int) or isinstance(seat_count, bool) or seat_count < 1):
         errors.append(f"{path}.plan.billing.seat_count must be a positive integer")
     return errors
 
@@ -257,6 +255,20 @@ def _validate_probes(seat, path):
                 not isinstance(probe[field], (int, float)) or isinstance(probe[field], bool) or probe[field] <= 0
             ):
                 raise ValueError(f"{probe_path}.{field} must be a positive number")
+
+
+def _validate_partyline(seat, path):
+    partyline = seat.get("partyline")
+    if partyline is None:
+        return
+    partyline_path = f"{path}.partyline"
+    if not isinstance(partyline, dict):
+        raise ValueError(f"{partyline_path} must be an object")
+    if "command" in partyline and (not isinstance(partyline["command"], str) or not partyline["command"].strip()):
+        raise ValueError(f"{partyline_path}.command must be a non-empty string")
+    args = partyline.get("unrestricted_args")
+    if args is not None and (not isinstance(args, list) or any(not isinstance(arg, str) or not arg for arg in args)):
+        raise ValueError(f"{partyline_path}.unrestricted_args must be a list of non-empty strings")
 
 
 def _validate_alerts(alerts, path):
@@ -358,6 +370,7 @@ def _validate_config(config: dict) -> dict:
             if field in seat and (not isinstance(seat[field], str) or not seat[field]):
                 raise ValueError(f"config seats[{index}].{field} must be a non-empty string")
         _validate_probes(seat, f"config seats[{index}]")
+        _validate_partyline(seat, f"config seats[{index}]")
         for error in validate_plan_billing(seat.get("plan"), f"config seats[{index}]"):
             raise ValueError(error)
     matrix = config.get("capability_matrix", {})

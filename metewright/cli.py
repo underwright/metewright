@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import os
+import shlex
 import signal
 import sys
 import threading
@@ -16,7 +17,7 @@ from metewright.agents import (
     print_agents_status,
 )
 from metewright.alerts import resolve_alerts
-from metewright.api import availability_response, resolve_identity_key
+from metewright.api import availability_response, pick_document, resolve_identity_key
 from metewright.collection import configured_collections, run_collection_task
 from metewright.config import load_config, normalize_probe_config
 from metewright.derive import format_time, utc_now
@@ -292,6 +293,19 @@ def build_parser():
     forecast_parser.add_argument(
         "--emit", action="store_true", help="journal quota_forecast observations for each computed forecast"
     )
+
+    pick_parser = subparsers.add_parser(
+        "pick", help="advisory seat pick; --command prints the launch command for the top candidate"
+    )
+    add_common_arguments(pick_parser)
+    pick_parser.add_argument("--providers", help="comma-separated provider allowlist for the pick")
+    pick_parser.add_argument(
+        "--command",
+        dest="pick_command",
+        action="store_true",
+        help="print the seat's partyline launch command instead of the pick document",
+    )
+    pick_parser.add_argument("--json", action="store_true", help="emit the full pick document as JSON")
 
     ship_parser = subparsers.add_parser(
         "ship", help="ship journaled observations to a central aggregation endpoint (outbox-style)"
@@ -856,6 +870,51 @@ def run(argv=None) -> int:
                             forecast_observation({"provider": provider, "account": account, "seat": seat}, key, result),
                         )
             print_json(forecasts)
+            return 0
+        if args.command == "pick":
+            request = {}
+            if args.providers:
+                providers = [item.strip() for item in args.providers.split(",") if item.strip()]
+                request["constraints"] = {"providers": providers}
+            document = pick_document(store, config, request, utc_now())
+            if args.pick_command:
+                if not document["candidates"]:
+                    print("FAIL pick: no eligible candidates", file=sys.stderr)
+                    return 2
+                top = document["candidates"][0]
+                partyline = top.get("partyline") or {}
+                command = partyline.get("command")
+                if not command:
+                    ident = top["identity"]
+                    print(
+                        "FAIL pick --command: seat "
+                        f"{ident['provider']}/{ident.get('account') or 'default'}/{ident['seat']}"
+                        " has no partyline.command configured",
+                        file=sys.stderr,
+                    )
+                    return 2
+                args_part = " ".join(shlex.quote(arg) for arg in partyline.get("unrestricted_args") or [])
+                print(f"{command} {args_part}".rstrip())
+                return 0
+            if args.json:
+                print_json(document)
+                return 0
+            for candidate in document["candidates"]:
+                ident = candidate["identity"]
+                partyline = candidate.get("partyline") or {}
+                command = (
+                    " ".join(
+                        [partyline["command"]] + [shlex.quote(arg) for arg in partyline.get("unrestricted_args") or []]
+                    )
+                    if partyline.get("command")
+                    else "-"
+                )
+                print(
+                    f"{candidate['rank']}. {ident['provider']}/{ident.get('account') or 'default'}/{ident['seat']}"
+                    f" score={candidate['score']} state={candidate['facts']['state']} command={command}"
+                )
+            if not document["candidates"]:
+                print("no eligible candidates")
             return 0
         if args.command == "ship":
             from metewright.ship import ship_observations

@@ -506,6 +506,7 @@ def pick_document(store, config, request, now):
                     "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit]
                     + (["topology_node_attested"] if topology_match else []),
                 },
+                "partyline": seat_config.get("partyline"),
             }
         )
     candidates.sort(key=lambda item: (-item["score"], item["identity"]["provider"], item["identity"]["seat"]))
