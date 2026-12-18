@@ -26,7 +26,13 @@ metewright pick --command --providers kimi # constrain the pick first
 metewright pick                            # ranked candidate list with commands
 ```
 
-`pick --command` exits non-zero when there are no eligible candidates or the picked seat has no `partyline.command` configured. Args are shell-quoted. Validate with `python scripts/validate_pick_command.py`.
+`pick --command` exits non-zero when there are no eligible candidates or the picked seat has no `partyline.command` configured. Args are shell-quoted. When nothing qualifies, the failure aggregates the exclusion reasons and the earliest capacity reset so "no capacity" comes with an "until when":
+
+```text
+FAIL pick: no eligible candidates (model_tier_below_requirement x3; state_exhausted x1; earliest capacity reset at 2026-12-20T15:40Z)
+```
+
+Validate with `python scripts/validate_pick_command.py`.
 
 ## Workload classes
 

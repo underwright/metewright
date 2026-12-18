@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -182,6 +183,43 @@ def main():
             "positive: explicit --model-tier overrides the workload default",
             result.returncode == 0 and result.stdout.strip() == "light-pl",
             f"rc={result.returncode} out={result.stdout.strip()!r}",
+        )
+
+        # negative: no capacity for the workload — failure explains why + when
+        reset_at = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        attest = run(
+            db,
+            cfg4,
+            "attest",
+            "--provider",
+            "heavy-seat",
+            "--account",
+            "default",
+            "--seat",
+            "primary",
+            "--state",
+            "exhausted",
+            "--reset-at",
+            reset_at,
+            "--reason",
+            "validation",
+        )
+        result = run(db, cfg4, "pick", "--command", "--workload", "design")
+        failures += not report(
+            "negative: no capacity for workload reports reasons + earliest reset",
+            attest.returncode == 0
+            and result.returncode != 0
+            and "state_exhausted" in result.stderr
+            and "earliest capacity reset" in result.stderr,
+            f"attest_rc={attest.returncode} rc={result.returncode} err={result.stderr.strip()!r}",
+        )
+        result = run(db, cfg4, "pick", "--workload", "design")
+        failures += not report(
+            "negative: human pick output aggregates exclusion reasons",
+            result.returncode == 0
+            and "state_exhausted x1" in result.stdout
+            and "no eligible candidates" in result.stdout,
+            f"rc={result.returncode} out={result.stdout.strip()[:200]!r}",
         )
 
         # negative: unknown workload name fails with the known list

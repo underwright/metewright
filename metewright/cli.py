@@ -57,6 +57,22 @@ STARTER_CONFIG = {
 }
 
 
+def _pick_exclusion_summary(document) -> str:
+    """Aggregate why a pick found no candidates, plus earliest capacity reset."""
+    counts: dict[str, int] = {}
+    resets = []
+    for item in document.get("excluded", []):
+        for reason in item.get("reasons") or []:
+            counts[reason] = counts.get(reason, 0) + 1
+        if item.get("reset_at"):
+            resets.append(item["reset_at"])
+    parts = [f"{reason} x{n}" for reason, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    summary = "; ".join(parts)
+    if resets:
+        summary += f"{'; ' if summary else ''}earliest capacity reset at {min(resets)}"
+    return f" ({summary})" if summary else ""
+
+
 def print_json(document):
     print(json.dumps(document, indent=2))
 
@@ -915,7 +931,10 @@ def run(argv=None) -> int:
             document = pick_document(store, config, request, utc_now())
             if args.pick_command:
                 if not document["candidates"]:
-                    print("FAIL pick: no eligible candidates", file=sys.stderr)
+                    print(
+                        f"FAIL pick: no eligible candidates{_pick_exclusion_summary(document)}",
+                        file=sys.stderr,
+                    )
                     return 2
                 top = document["candidates"][0]
                 partyline = top.get("partyline") or {}
@@ -950,7 +969,7 @@ def run(argv=None) -> int:
                     f" score={candidate['score']} state={candidate['facts']['state']} command={command}"
                 )
             if not document["candidates"]:
-                print("no eligible candidates")
+                print(f"no eligible candidates{_pick_exclusion_summary(document)}")
             return 0
         if args.command == "ship":
             from metewright.ship import ship_observations
