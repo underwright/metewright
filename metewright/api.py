@@ -460,7 +460,15 @@ def pick_document(store, config, request, now):
         if constraints.get("exclude_unknown") and derived["state"] == "unknown":
             reasons.append("state_unknown_excluded_by_constraint")
         if reasons:
-            excluded.append({"identity": identity, "reasons": reasons})
+            entry = {"identity": identity, "reasons": reasons}
+            # For capacity-driven exclusions, surface when the seat recovers —
+            # "no capacity for X" answers need an "until when".
+            if derived.get("reset_at") and any(
+                reason.startswith("state_") or reason == "estimated_cost_exceeds_remaining_capacity"
+                for reason in reasons
+            ):
+                entry["reset_at"] = derived["reset_at"]
+            excluded.append(entry)
             continue
         state_score = {"available": 0.7, "constrained": 0.4, "unknown": 0.2, "disabled": 0.0}[derived["state"]]
         remaining_score = 0.0
@@ -506,6 +514,7 @@ def pick_document(store, config, request, now):
                     "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit]
                     + (["topology_node_attested"] if topology_match else []),
                 },
+                "partyline": seat_config.get("partyline"),
             }
         )
     candidates.sort(key=lambda item: (-item["score"], item["identity"]["provider"], item["identity"]["seat"]))
