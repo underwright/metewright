@@ -23,7 +23,12 @@ def compute_obs(node="node-a", observed_at="2026-12-05T00:20:00Z", stale_after="
         "schema_version": "metewright.observation.v1",
         "observation_id": f"obs-{uuid.uuid4()}",
         "idempotency_key": f"t/{uuid.uuid4().hex}",
-        "identity": {"provider": "local-ollama", "account": node, "seat": "m", "observer": {"node": node, "harness": "x"}},
+        "identity": {
+            "provider": "local-ollama",
+            "account": node,
+            "seat": "m",
+            "observer": {"node": node, "harness": "x"},
+        },
         "provenance": {"kind": "probe", "source": "local-compute-probe"},
         "observed_at": observed_at,
         "stale_after": stale_after,
@@ -106,7 +111,13 @@ def test_probe_nvidia_smi_fake_binary(tmp_path):
     fake = tmp_path / "nvidia-smi"
     fake.write_text("#!/bin/sh\necho '1024, 2048, 40'\necho '512, 2048, 90'\n")
     fake.chmod(0o755)
-    options = {"provider": "local", "seat": "m", "node": "n1", "nvidia_smi_bin": str(fake), "meminfo_path": "/nonexistent"}
+    options = {
+        "provider": "local",
+        "seat": "m",
+        "node": "n1",
+        "nvidia_smi_bin": str(fake),
+        "meminfo_path": "/nonexistent",
+    }
     facts = LocalComputeProbe().collect(options).observations[0]["signal"]["facts"]
     assert facts["free_vram_bytes"] == 1536 * 1024 * 1024
     assert facts["total_vram_bytes"] == 4096 * 1024 * 1024

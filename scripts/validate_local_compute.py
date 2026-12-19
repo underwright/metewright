@@ -174,9 +174,7 @@ def run_cases(client):
         )
         code, body = client.call("/v1/status")
         status_seats = {
-            item["identity"]["seat"]: item
-            for item in body.get("seats", [])
-            if item["identity"]["provider"] == provider
+            item["identity"]["seat"]: item for item in body.get("seats", []) if item["identity"]["provider"] == provider
         }
         roomy = status_seats.get("roomy", {})
         report(
@@ -251,8 +249,14 @@ def run_cases(client):
 
         # Contract negatives.
         bad = compute_observation(
-            provider, "roomy", "node-a", free_vram=None, total_vram=None, observed_at=now,
-            stale_after=now + timedelta(minutes=5), facts={"gpu_util": 5},
+            provider,
+            "roomy",
+            "node-a",
+            free_vram=None,
+            total_vram=None,
+            observed_at=now,
+            stale_after=now + timedelta(minutes=5),
+            facts={"gpu_util": 5},
         )
         code, body = client.call("/v1/observations", "POST", bad)
         report("negative: local_compute missing required facts is rejected (422)", code == 422, json.dumps(body))
@@ -304,8 +308,7 @@ def probe_cases():
         report(
             "negative: unmeasured VRAM/memory (null facts) derives `unknown`, never free",
             facts.get("free_mem_bytes") is None
-            and local_compute_state({"free_vram_bytes": None, "free_mem_bytes": None, "cpu_load": None})
-            == "unknown",
+            and local_compute_state({"free_vram_bytes": None, "free_mem_bytes": None, "cpu_load": None}) == "unknown",
             json.dumps(facts),
         )
         live = LocalComputeProbe().discover({"node": None})
@@ -334,8 +337,18 @@ def local_server():
     port = free_port()
     env = {**os.environ, "PYTHONPATH": str(ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")}
     server = subprocess.Popen(
-        [*cli_command(), "serve", "--db", str(Path(tmp) / "mw.db"), "--config", str(config),
-         "--host", "127.0.0.1", "--port", str(port)],
+        [
+            *cli_command(),
+            "serve",
+            "--db",
+            str(Path(tmp) / "mw.db"),
+            "--config",
+            str(config),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
