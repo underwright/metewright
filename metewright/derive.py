@@ -20,7 +20,13 @@ PROVENANCE_PRECEDENCE = {
     "observed-failure": 2,
     "inferred": 1,
 }
-CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state"}
+CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state", "cost_budget"}
+# Metered capacity: signals that carry a consumed amount against a ceiling.
+# `cost_budget` is money-as-capacity (gh-155): a metered API key's spend to
+# date against its dollar cap. It is a capacity signal, not accounting —
+# Metewright only cares how much headroom remains before the cap.
+METERED_SIGNAL_TYPES = {"quota_usage", "cost_budget"}
+CONSTRAINED_REMAINING_RATIO = 0.2
 # A seat is only as usable as its most restrictive quota window: when
 # same-freshness evidence disagrees (e.g. a probe reporting a 5h window at
 # 0% and a weekly window at 100%), the seat derives to the most restrictive
@@ -59,18 +65,55 @@ def parse_time(value, label="timestamp") -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def capacity_reading(observation):
+    """Normalize a metered capacity signal to `{used, limit, reset_at, unit}`.
+
+    - `quota_usage`: `facts.used` / `facts.limit` / `facts.reset_at`, unit from
+      the signal.
+    - `cost_budget`: `facts.spent` against `facts.cap`, resetting at
+      `facts.reset_at` (the budget period end). The unit is the
+      currency: `facts.currency` when given, else `signal.unit` (e.g. `usd`),
+      lower-cased so it matches `estimated_cost.unit` in pick requests.
+
+    Returns None for non-metered signal types. Missing/non-numeric amounts stay
+    None — unknown spend is never coerced to zero.
+    """
+    signal = observation["signal"]
+    facts = signal.get("facts") or {}
+    if signal["type"] == "quota_usage":
+        return {
+            "used": _number(facts.get("used")),
+            "limit": _number(facts.get("limit")),
+            "reset_at": facts.get("reset_at"),
+            "unit": signal.get("unit"),
+        }
+    if signal["type"] == "cost_budget":
+        currency = facts.get("currency") or signal.get("unit")
+        return {
+            "used": _number(facts.get("spent")),
+            "limit": _number(facts.get("cap")),
+            "reset_at": facts.get("reset_at"),
+            "unit": currency.lower() if isinstance(currency, str) else currency,
+        }
+    return None
+
+
 def observation_state(observation):
     signal = observation["signal"]
     facts = signal.get("facts", {})
     reset_at = facts.get("reset_at")
-    if signal["type"] == "quota_usage":
-        used = facts.get("used")
-        limit = facts.get("limit")
+    if signal["type"] in METERED_SIGNAL_TYPES:
+        reading = capacity_reading(observation)
+        used, limit, reset_at = reading["used"], reading["limit"], reading["reset_at"]
         if used is None or limit is None or limit <= 0:
             return "unknown", reset_at
         if used >= limit:
             return "exhausted", reset_at
-        if (limit - used) / limit <= 0.2:
+        if (limit - used) / limit <= CONSTRAINED_REMAINING_RATIO:
             return "constrained", reset_at
         return "available", reset_at
     if signal["type"] == "failure_observation":
@@ -192,7 +235,13 @@ def group_observations(observations):
 def capacity_signal_key(signal):
     window = signal.get("window") or {}
     facts = signal.get("facts", {})
-    window_identity = (facts.get("limit_kind"), facts.get("model")) if signal["type"] == "quota_usage" else (None, None)
+    if signal["type"] == "quota_usage":
+        window_identity = (facts.get("limit_kind"), facts.get("model"))
+    elif signal["type"] == "cost_budget":
+        currency = facts.get("currency")
+        window_identity = ("budget", currency.lower() if isinstance(currency, str) else None)
+    else:
+        window_identity = (None, None)
     return (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"), *window_identity)
 
 
@@ -274,6 +323,9 @@ def window_label(signal) -> str:
     facts = signal.get("facts", {})
     window = signal.get("window") or {}
     base = str(facts.get("limit_kind") or facts.get("model") or window.get("duration") or window.get("kind") or "quota")
+    if signal.get("type") == "cost_budget":
+        currency = facts.get("currency") or signal.get("unit") or ""
+        return f"budget {str(currency).lower()}".strip() if not facts.get("label") else str(facts["label"])
     group = facts.get("group")
     if group:
         return f"{group} · {facts.get('bucket') or base}"
@@ -293,27 +345,29 @@ def quota_windows_document(observations, now: datetime):
     entries = []
     for observation in latest_capacity_signals(observations):
         signal = observation["signal"]
-        if signal["type"] != "quota_usage":
+        if signal["type"] not in METERED_SIGNAL_TYPES:
             continue
         observed_at = parse_time(observation["observed_at"], "observed_at")
         stale_after = parse_time(observation["stale_after"], "stale_after")
         facts = signal.get("facts", {})
-        used = facts.get("used")
-        limit = facts.get("limit")
-        remaining = limit - used if isinstance(used, (int, float)) and isinstance(limit, (int, float)) else None
+        reading = capacity_reading(observation)
+        used = reading["used"]
+        limit = reading["limit"]
+        remaining = limit - used if used is not None and limit is not None else None
         state, _ = observation_state(observation)
         entries.append(
             (
                 capacity_signal_key(signal),
                 {
                     "window_label": window_label(signal),
-                    "unit": signal.get("unit"),
+                    "signal_type": signal["type"],
+                    "unit": reading["unit"],
                     "window": signal.get("window"),
                     "used": used,
                     "limit": limit,
                     "remaining": remaining,
                     "state": state,
-                    "reset_at": facts.get("reset_at"),
+                    "reset_at": reading["reset_at"],
                     "observed_at": observation["observed_at"],
                     "stale_after": observation["stale_after"],
                     "fresh": observed_at - now <= CLOCK_SKEW_TOLERANCE and now <= stale_after,

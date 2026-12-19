@@ -108,7 +108,7 @@
         "type": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]*$",
-          "description": "Signal type. quota_usage, failure_observation, seat_state, and collector_health are v1 types; future capacity classes reuse this envelope."
+          "description": "Signal type. quota_usage, failure_observation, seat_state, and collector_health are v1 types; cost_budget is the metered dollar-cap capacity class (spend to date against a cap); future capacity classes reuse this envelope."
         },
         "unit": {
           "type": ["string", "null"],
@@ -228,6 +228,46 @@
                   "reset_at": {
                     "type": ["string", "null"],
                     "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "cost_budget"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "facts": {
+                "type": "object",
+                "description": "Metered budget capacity: spend to date against a cap for one seat/key. Capacity only, not invoices or per-task billing.",
+                "required": ["spent", "cap", "reset_at"],
+                "properties": {
+                  "spent": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "description": "Spend to date in the current budget period; null when unknown."
+                  },
+                  "cap": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "description": "Budget ceiling for the period; null when unknown."
+                  },
+                  "reset_at": {
+                    "type": ["string", "null"],
+                    "format": "date-time",
+                    "description": "When the budget period ends and spend resets (period end); null when unknown."
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z]{3}$",
+                    "description": "ISO-4217 currency code when signal.unit is not already the currency."
                   }
                 }
               }

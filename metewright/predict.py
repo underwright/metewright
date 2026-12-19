@@ -26,14 +26,40 @@ def quota_key(observation):
     )
 
 
+def metered_view(observation):
+    """Return `observation` with metered facts normalized to used/limit/reset_at.
+
+    quota_usage passes through untouched. cost_budget (gh-155) is projected
+    onto the same shape — spent→used, cap→limit, period_end→reset_at — so the
+    burn-rate/time-to-cap math is identical to quota. Returns None for other
+    signal types.
+    """
+    from metewright.derive import capacity_reading
+
+    signal = observation["signal"]
+    if signal["type"] == "quota_usage":
+        return observation
+    if signal["type"] != "cost_budget":
+        return None
+    reading = capacity_reading(observation)
+    facts = {
+        **(signal.get("facts") or {}),
+        "used": reading["used"],
+        "limit": reading["limit"],
+        "reset_at": reading["reset_at"],
+    }
+    return {**observation, "signal": {**signal, "unit": reading["unit"], "facts": facts}}
+
+
 def grouped_quota(observations):
     groups = {}
     for observation in observations:
-        if observation["signal"]["type"] != "quota_usage":
+        observation = metered_view(observation)
+        if observation is None:
             continue
         facts = observation["signal"].get("facts", {})
         if isinstance(facts.get("used"), (int, float)) and isinstance(facts.get("limit"), (int, float)):
-            groups.setdefault(quota_key(observation), []).append(observation)
+            groups.setdefault((observation["signal"]["type"], *quota_key(observation)), []).append(observation)
     for group in groups.values():
         group.sort(key=lambda item: parse_time(item["observed_at"]))
     return groups

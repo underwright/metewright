@@ -846,6 +846,7 @@ def run(argv=None) -> int:
                             "provider": provider,
                             "account": account,
                             "seat": seat,
+                            "signal_type": series[0]["signal"]["type"],
                             "window": {"unit": key[0], "kind": key[1], "duration": key[2]},
                             **result,
                         }

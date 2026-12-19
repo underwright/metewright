@@ -2,13 +2,15 @@
 
 Linear projection only (gh-63): least-squares slope over the current quota
 window's observations, projected exhaustion at used=100% (or used=limit for
-non-percent units). Reset boundaries are detected via facts.reset_at when
+non-percent units). cost_budget series (gh-155) are projected the same way:
+spent/cap is the utilization, so exhaustion is time-to-cap. Reset boundaries are detected via facts.reset_at when
 present, or a >30pt usage drop between consecutive points.
 """
 
 import logging
 from datetime import datetime, timezone
 
+from metewright.predict import metered_view
 from metewright.probes import base_observation
 
 log = logging.getLogger(__name__)
@@ -25,7 +27,10 @@ def _parse(ts: str) -> datetime | None:
 
 
 def _used_pct(observation: dict) -> float | None:
-    """Normalize a quota_usage observation to a 0-100+ utilization percent."""
+    """Normalize a metered observation to a 0-100+ utilization percent."""
+    observation = metered_view(observation) if observation.get("signal", {}).get("type") else None
+    if observation is None:
+        return None
     signal = observation.get("signal") or {}
     facts = signal.get("facts") or {}
     used = facts.get("used")
@@ -40,7 +45,7 @@ def _used_pct(observation: dict) -> float | None:
 
 
 def _window_key(observation: dict) -> tuple:
-    signal = observation.get("signal") or {}
+    signal = (metered_view(observation) or observation).get("signal") or {}
     window = signal.get("window") or {}
     return (signal.get("unit"), window.get("kind"), window.get("duration"))
 
@@ -74,7 +79,7 @@ def compute_forecast(observations: list[dict], now: datetime | None = None) -> d
         used_pct = _used_pct(observation)
         if observed_at is None or used_pct is None:
             continue
-        facts = (observation.get("signal") or {}).get("facts") or {}
+        facts = (metered_view(observation)["signal"]).get("facts") or {}
         rows.append((observed_at, used_pct, facts.get("reset_at")))
     rows.sort(key=lambda row: row[0])
     rows = _current_window_rows(rows)
@@ -125,12 +130,12 @@ def compute_forecast(observations: list[dict], now: datetime | None = None) -> d
 
 
 def forecast_series(observations: list[dict]) -> list[dict]:
-    """Split an identity's quota_usage observations into per-window series."""
+    """Split an identity's metered (quota_usage / cost_budget) observations into per-window series."""
     series = {}
     for observation in observations:
-        if (observation.get("signal") or {}).get("type") != "quota_usage":
+        if (observation.get("signal") or {}).get("type") not in ("quota_usage", "cost_budget"):
             continue
-        series.setdefault(_window_key(observation), []).append(observation)
+        series.setdefault((observation["signal"]["type"], *_window_key(observation)), []).append(observation)
     return list(series.values())
 
 
