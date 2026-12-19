@@ -12,21 +12,30 @@ from metewright.agents import agents_status_document, validate_required
 from metewright.api import (
     availability_response,
     disable_seat,
+    fit_observation,
     forecast_document,
     parse_horizon,
     pick_document,
     probes_document,
     register_seat,
     resolve_identity_key,
+    seat_detail_document,
     validate_annotate_request,
     validate_consumption_report,
+    validate_fit_report,
     validate_pick_request,
 )
 from metewright.collection import collect_now
 from metewright.config import config_document, save_config
 from metewright.dashboard import render_dashboard
 from metewright.derive import format_time, parse_time, utc_now
-from metewright.security import configured_token, read_authorized, request_credential, sanitize_observation, write_authorization
+from metewright.security import (
+    configured_token,
+    read_authorized,
+    request_credential,
+    sanitize_observation,
+    write_authorization,
+)
 from metewright.series import (
     history_document,
     parse_bucket_seconds,
@@ -216,16 +225,7 @@ def make_handler(store, config, config_path=None):
                 if seat_config is None:
                     self._send_json(404, {"error": "seat_not_found"})
                     return
-                provider, account, seat = key
-                self._send_json(
-                    200,
-                    {
-                        "schema_version": "metewright.seat.v1",
-                        "identity": {"provider": provider, "account": account, "seat": seat},
-                        **seat_config,
-                    },
-                    "private, no-cache",
-                )
+                self._send_json(200, seat_detail_document(store, seat_config, key, now), "private, no-cache")
                 return
             if series_lookup:
                 provider = unquote(path_parts[2])
@@ -364,7 +364,7 @@ def make_handler(store, config, config_path=None):
                 if len(allocation_parts) == 4 and allocation_parts[:2] == ["v1", "allocations"]
                 else None
             )
-            allocation_post = allocation_action in {"release", "consumption"}
+            allocation_post = allocation_action in {"release", "consumption", "fit"}
             if (
                 parsed.path
                 not in {
@@ -461,7 +461,7 @@ def make_handler(store, config, config_path=None):
                 self._send_json(200, pick_document(store, config, document, utc_now()), "no-store")
                 return
 
-            if allocation_action in {"release", "consumption"}:
+            if allocation_action in {"release", "consumption", "fit"}:
                 write_auth = write_authorization(config, self._credential())
                 if write_auth == "unauthenticated":
                     self._send_json(401, {"error": "unauthorized"})
@@ -480,6 +480,42 @@ def make_handler(store, config, config_path=None):
                     return
                 document = self._read_json_body()
                 if document is None:
+                    return
+                if allocation_action == "fit":
+                    errors = validate_fit_report(document)
+                    if errors:
+                        self._send_json(422, {"error": "invalid_fit_report", "details": errors})
+                        return
+                    allocation = store.get_allocation(allocation_id, now)
+                    if allocation is None:
+                        self._send_json(404, {"error": "allocation_not_found"})
+                        return
+                    observation = fit_observation(allocation, document, now)
+                    errors = validate_observation(observation)
+                    if errors:
+                        self._send_json(422, {"error": "invalid_fit_report", "details": errors})
+                        return
+                    try:
+                        result = store.ingest(observation)
+                    except IdempotencyConflictError:
+                        self._send_json(409, {"error": "idempotency_conflict"})
+                        return
+                    self._send_json(
+                        200 if result["duplicate"] else 201,
+                        {
+                            "schema_version": "metewright.fit-report.v1",
+                            "status": "duplicate" if result["duplicate"] else "ingested",
+                            "observation_id": observation["observation_id"],
+                            "allocation_id": allocation_id,
+                            "identity": allocation["lease"]["identity"],
+                            "provenance": observation["provenance"],
+                            "signal": observation["signal"],
+                            "observed_at": observation["observed_at"],
+                            "stale_after": observation["stale_after"],
+                            **result,
+                        },
+                        "no-store",
+                    )
                     return
                 errors = validate_consumption_report(document)
                 if errors:

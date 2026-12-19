@@ -108,7 +108,7 @@
         "type": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]*$",
-          "description": "Signal type. quota_usage, failure_observation, seat_state, and collector_health are v1 types; future capacity classes reuse this envelope."
+          "description": "Signal type. quota_usage, failure_observation, seat_state, collector_health, and capability_signal (foreign-provenance fit, gh-158) are v1 types; future capacity classes reuse this envelope."
         },
         "unit": {
           "type": ["string", "null"],
@@ -229,6 +229,34 @@
                     "type": ["string", "null"],
                     "format": "date-time"
                   }
+                }
+              }
+            }
+          }
+       },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "capability_signal"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "facts": {
+                "type": "object",
+                "description": "Foreign-provenance fit/outcome signal reported by an orchestrator against an allocation_id. Metewright never evaluates quality; this is advisory inference with the reporting orchestrator recorded in provenance.source.",
+                "required": ["allocation_id", "orchestrator", "outcome", "fit"],
+                "properties": {
+                  "allocation_id": {"type": "string", "minLength": 1},
+                  "orchestrator": {"type": "string", "minLength": 1},
+                  "outcome": {"enum": ["success", "partial", "failure"]},
+                  "fit": {"type": "number", "minimum": 0, "maximum": 1},
+                  "harness": {"type": ["string", "null"]},
+                  "task_class": {"type": "string", "minLength": 1},
+                  "model": {"type": "string", "minLength": 1},
+                  "note": {"type": "string", "maxLength": 500}
                 }
               }
             }

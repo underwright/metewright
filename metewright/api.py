@@ -1,9 +1,11 @@
+import hashlib
 import math
 import re
 from datetime import timedelta
 
 from metewright.config import COMMON_PROBE_OPTION_KEYS, validate_plan_billing
 from metewright.derive import (
+    CLOCK_SKEW_TOLERANCE,
     derive_state,
     format_time,
     freshness_document,
@@ -369,6 +371,186 @@ def validate_consumption_report(document):
     return errors
 
 
+# Foreign-provenance capability fit (gh-158). Orchestrators own quality
+# evaluation; Metewright only journals the fit/outcome signals they report
+# against an allocation_id and lets fresh ones nudge pick ranking. Declared
+# seat capabilities stay the hard gate; reported fit never excludes a seat.
+CAPABILITY_SIGNAL_TYPE = "capability_signal"
+FIT_OUTCOME_SCORES = {"success": 1.0, "partial": 0.5, "failure": 0.0}
+FIT_DEFAULT_TTL_SECONDS = 7 * 86400
+FIT_MAX_TTL_SECONDS = 90 * 86400
+# Max ranking adjustment either way. Smaller than the gap between seat states
+# (available 0.7 vs constrained 0.4), so fit reorders peers but cannot lift a
+# constrained seat over an available one.
+FIT_RANK_WEIGHT = 0.1
+FIT_MODEL = "foreign-fit-mean/v1"
+
+
+def validate_fit_report(document):
+    errors = []
+    if not isinstance(document, dict):
+        return ["report root must be an object"]
+    allowed = {"orchestrator", "outcome", "fit", "task_class", "model", "note", "observed_at", "ttl_seconds"}
+    unknown = sorted(set(document) - allowed)
+    if unknown:
+        errors.append("unknown report field(s): " + ",".join(unknown))
+    orchestrator = document.get("orchestrator")
+    if not isinstance(orchestrator, str) or not orchestrator.strip() or len(orchestrator) > 128:
+        errors.append("orchestrator is required: the reporting orchestrator's non-secret id (1-128 chars)")
+    if document.get("outcome") not in FIT_OUTCOME_SCORES:
+        errors.append("outcome must be one of: " + ", ".join(FIT_OUTCOME_SCORES))
+    if "fit" in document:
+        fit = document["fit"]
+        if isinstance(fit, bool) or not isinstance(fit, (int, float)) or not math.isfinite(fit) or not 0 <= fit <= 1:
+            errors.append("fit must be a number from 0 through 1")
+    for field, limit in (("task_class", 64), ("model", 128), ("note", 500)):
+        if field in document and (
+            not isinstance(document[field], str) or not document[field] or len(document[field]) > limit
+        ):
+            errors.append(f"{field} must be a non-empty string of at most {limit} characters")
+    if "observed_at" in document:
+        try:
+            parse_time(document["observed_at"], "observed_at")
+        except ValueError as exc:
+            errors.append(str(exc))
+    if "ttl_seconds" in document:
+        ttl = document["ttl_seconds"]
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 1 or ttl > FIT_MAX_TTL_SECONDS:
+            errors.append(f"ttl_seconds must be an integer from 1 through {FIT_MAX_TTL_SECONDS}")
+    return errors
+
+
+def fit_observation(allocation, report, now):
+    """Build the journal observation for an orchestrator-reported fit signal.
+
+    Provenance is `inferred` (never a Metewright fact) and names the reporting
+    orchestrator; observer is null so the signal never attests topology."""
+    lease = allocation["lease"]
+    identity = lease["identity"]
+    orchestrator = report["orchestrator"].strip()
+    observed_at = parse_time(report["observed_at"], "observed_at") if "observed_at" in report else now
+    stale_after = observed_at + timedelta(seconds=report.get("ttl_seconds", FIT_DEFAULT_TTL_SECONDS))
+    fit = float(report["fit"]) if "fit" in report else FIT_OUTCOME_SCORES[report["outcome"]]
+    facts = {
+        "allocation_id": lease["allocation_id"],
+        "orchestrator": orchestrator,
+        "outcome": report["outcome"],
+        "fit": fit,
+        "harness": lease.get("harness"),
+    }
+    for field in ("task_class", "model", "note"):
+        if field in report:
+            facts[field] = report[field]
+    digest = hashlib.sha256(
+        "|".join(
+            [lease["allocation_id"], orchestrator, format_time(observed_at), report["outcome"], repr(fit)]
+        ).encode()
+    ).hexdigest()[:24]
+    return {
+        "schema_version": "metewright.observation.v1",
+        "observation_id": "obs-fit-" + digest,
+        "idempotency_key": "capability-fit/" + digest,
+        "identity": {
+            "provider": identity["provider"],
+            "account": identity["account"],
+            "seat": identity["seat"],
+            "observer": None,
+        },
+        "provenance": {
+            "kind": "inferred",
+            "source": "orchestrator:" + orchestrator,
+            "detail": "foreign-provenance fit signal reported against allocation "
+            + lease["allocation_id"]
+            + "; Metewright does not evaluate quality",
+        },
+        "observed_at": format_time(observed_at),
+        "stale_after": format_time(stale_after),
+        "signal": {"type": CAPABILITY_SIGNAL_TYPE, "unit": None, "window": None, "facts": facts},
+    }
+
+
+def reported_fit_summary(observations, now):
+    """Aggregate fresh capability_signal observations for one seat.
+
+    Stale signals (now > stale_after) are listed in `stale_count` only and do
+    not contribute to `fit_score`; signals from the future beyond clock-skew
+    tolerance are ignored the same way."""
+    fresh = []
+    stale = 0
+    for observation in observations:
+        if observation["signal"]["type"] != CAPABILITY_SIGNAL_TYPE:
+            continue
+        fit = observation["signal"].get("facts", {}).get("fit")
+        if isinstance(fit, bool) or not isinstance(fit, (int, float)):
+            continue
+        observed_at = parse_time(observation["observed_at"], "observed_at")
+        if now > parse_time(observation["stale_after"], "stale_after") or observed_at - now > CLOCK_SKEW_TOLERANCE:
+            stale += 1
+            continue
+        fresh.append(observation)
+    fresh.sort(key=lambda item: parse_time(item["observed_at"], "observed_at"))
+    fit_score = round(sum(item["signal"]["facts"]["fit"] for item in fresh) / len(fresh), 4) if fresh else None
+    sources = sorted({item["provenance"]["source"] for item in fresh})
+    outcomes = {}
+    for item in fresh:
+        outcome = item["signal"]["facts"].get("outcome", "unknown")
+        outcomes[outcome] = outcomes.get(outcome, 0) + 1
+    return {
+        "type": "inference",
+        "advisory": True,
+        "model": FIT_MODEL,
+        "provenance": {
+            "kind": "foreign",
+            "sources": sources,
+            "detail": "orchestrator-reported fit/outcome signals; Metewright stores and aggregates, never evaluates",
+        },
+        "fit_score": fit_score,
+        "rank_adjustment": fit_rank_adjustment(fit_score),
+        "sample_count": len(fresh),
+        "stale_count": stale,
+        "outcomes": dict(sorted(outcomes.items())),
+        "latest": [
+            {
+                "observation_id": item["observation_id"],
+                "allocation_id": item["signal"]["facts"].get("allocation_id"),
+                "outcome": item["signal"]["facts"].get("outcome"),
+                "fit": item["signal"]["facts"]["fit"],
+                "task_class": item["signal"]["facts"].get("task_class"),
+                "provenance": item["provenance"],
+                "observed_at": item["observed_at"],
+                "stale_after": item["stale_after"],
+            }
+            for item in fresh[-5:]
+        ],
+    }
+
+
+def fit_rank_adjustment(fit_score):
+    if fit_score is None:
+        return 0.0
+    return round(2 * FIT_RANK_WEIGHT * (fit_score - 0.5), 4)
+
+
+def declared_capabilities_block(seat_config):
+    return {
+        "type": "fact",
+        "provenance": {"kind": "declared", "source": seat_config.get("source", "registry")},
+        "capabilities": seat_capabilities(seat_config),
+    }
+
+
+def seat_detail_document(store, seat_config, key, now):
+    provider, account, seat = key
+    observations = store.observations_for_identity(provider, account, seat)
+    return {
+        "schema_version": "metewright.seat.v1",
+        "identity": {"provider": provider, "account": account, "seat": seat},
+        **seat_config,
+        "declared_capabilities": declared_capabilities_block(seat_config),
+        "reported_fit": reported_fit_summary(observations, now),
+    }
+
+
 def seat_capabilities(seat_config):
     capabilities = seat_config.get("capabilities", {})
     return capabilities if isinstance(capabilities, dict) else {}
@@ -471,7 +653,8 @@ def pick_document(store, config, request, now):
                 remaining_ratio = ratio_base / facts["limit"]
                 remaining_score = 0.2 * max(0.0, min(1.0, remaining_ratio))
         freshness_score = 0.1 if freshness["fresh"] else 0.0
-        score = round(state_score + remaining_score + freshness_score, 4)
+        fit = reported_fit_summary(seat_observations, now)
+        score = round(state_score + remaining_score + freshness_score + fit["rank_adjustment"], 4)
         confidence = (
             "high"
             if freshness["fresh"] and derived["state"] == "available" and cost_fit == "sufficient"
@@ -504,7 +687,23 @@ def pick_document(store, config, request, now):
                     "model": "capability-freshness-v1",
                     "available_capacity": available_capacity,
                     "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit]
-                    + (["topology_node_attested"] if topology_match else []),
+                    + (["topology_node_attested"] if topology_match else [])
+                    + (
+                        ["reported_fit_" + ("positive" if fit["rank_adjustment"] > 0 else "negative")]
+                        if fit["rank_adjustment"]
+                        else []
+                    ),
+                    "reported_fit": {
+                        key: fit[key]
+                        for key in (
+                            "model",
+                            "provenance",
+                            "fit_score",
+                            "rank_adjustment",
+                            "sample_count",
+                            "stale_count",
+                        )
+                    },
                 },
             }
         )

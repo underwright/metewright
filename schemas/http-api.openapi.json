@@ -834,6 +834,61 @@
             }
           }
         }
+      },
+      "FitReportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "orchestrator",
+          "outcome"
+        ],
+        "description": "Foreign-provenance fit/outcome signal an orchestrator reports against an allocation_id (gh-158). Metewright journals it as a capability_signal observation with provenance kind=inferred, source=orchestrator:<id>; it never evaluates quality itself.",
+        "properties": {
+          "orchestrator": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Non-secret id of the reporting orchestrator; recorded as provenance.source."
+          },
+          "outcome": {
+            "enum": [
+              "success",
+              "partial",
+              "failure"
+            ]
+          },
+          "fit": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Optional fit score; defaults from outcome (success 1, partial 0.5, failure 0)."
+          },
+          "task_class": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ttl_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 7776000,
+            "description": "Freshness horizon; stale_after = observed_at + ttl (default 7 days). Stale signals stop influencing pick ranking."
+          }
+        }
       }
     }
   },
@@ -3001,7 +3056,7 @@
     "/v1/seats/{provider}/{seat}": {
       "get": {
         "operationId": "getSeat",
-        "summary": "Seat registry/config detail (gh-111)",
+        "summary": "Seat registry/config detail (gh-111); declared_capabilities (fact, declared provenance) and reported_fit (inference, foreign provenance) blocks (gh-158)",
         "parameters": [
           {
             "name": "provider",
@@ -3545,6 +3600,96 @@
           },
           "403": {
             "description": "Presented credential lacks write scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/allocations/{allocation_id}/fit": {
+      "post": {
+        "operationId": "reportAllocationFit",
+        "summary": "Report an orchestrator-issued fit/outcome signal against an allocation_id; journaled as foreign-provenance inference that adjusts pick ranking only (gh-158)",
+        "parameters": [
+          {
+            "name": "allocation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Stable allocation join key returned by a lease."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FitReportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Fit signal journaled (capability_signal observation)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Duplicate of an already journaled fit signal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Allocation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid consumption report",
             "content": {
               "application/json": {
                 "schema": {

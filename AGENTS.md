@@ -40,6 +40,7 @@ availability.
 | Annotate an observation | — | `POST /v1/observations/annotate` | `annotate_observation(...)` |
 | Advisory pre-flight seat pick | — | `POST /v1/pick` | `pick_capacity(...)` |
 | Allocation leases | — | `GET /v1/allocations/{id}`, `POST .../release`, `POST .../consumption` | — |
+| Report orchestrator fit/outcome (foreign provenance; ranking only) | — | `POST /v1/allocations/{id}/fit`; surfaced in `/v1/pick` `inference.reported_fit` and `GET /v1/seats/{p}/{s}` `reported_fit` | — |
 | Launch readiness (`harness@node` list) | `metewright agents-status` | `POST /v1/agents/status` | `agents_status(required)` |
 | Read/replace operator config | edit file | `GET /v1/config`, `PUT /v1/config` (write) | — |
 | Ship journal to central endpoint | `metewright ship` | — | — |
