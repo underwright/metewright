@@ -231,6 +231,8 @@ def emit_forecast_observations(store, now: datetime | None = None) -> int:
             if outcome["accepted"]:
                 emitted += 1
     return emitted
+
+
 # --- credit_balance expiry forecasting (gh-154) -------------------------------
 
 CREDIT_SIGNAL_TYPE = "credit_balance"
