@@ -101,6 +101,7 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | `quota-collection-research.md` | why the probe set looks the way it does |
 | `codex-provider.md`, `copilot-provider.md`, `muse-code-provider.md` | provider-specific probe notes |
 | `alerts.md` | seat-state transition alerts: classes, config, sinks, payload, retry |
+| `local-compute.md` | `local_compute` signal, node-bound local-model seats, `min_vram_bytes` pick |
 | `allocation-leases.md` | pick/lease lifecycle + consumption attribution |
 | `validation-metrics.md` | derivation/prediction validation methodology |
 | `reset-time-extraction.md` | quota-window reset parsing |

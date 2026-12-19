@@ -157,6 +157,13 @@ what the decision was based on. Omitting `nodes` preserves the previous, topolog
 behavior. Node labels are observer metadata, not capacity identity, and never include hostnames,
 credential paths, or secrets.
 
+## Local-compute requirements for pick
+
+`requirements.min_vram_bytes` / `requirements.min_mem_bytes` (positive integers) gate
+node-bound local-model seats on their latest fresh `local_compute` signal. They
+combine with `constraints.nodes`: only a signal observed on a requested node counts.
+Missing, stale, or null evidence excludes the seat. See [`local-compute.md`](local-compute.md).
+
 ## Allocation leases
 
 Lease-requested picks are write operations. Active lease reservations are included in cost-fit decisions so
