@@ -26,7 +26,13 @@ from metewright.collection import collect_now
 from metewright.config import config_document, save_config
 from metewright.dashboard import render_dashboard
 from metewright.derive import format_time, parse_time, utc_now
-from metewright.security import configured_token, read_authorized, request_credential, sanitize_observation, write_authorization
+from metewright.security import (
+    configured_token,
+    read_authorized,
+    request_credential,
+    sanitize_observation,
+    write_authorization,
+)
 from metewright.series import (
     history_document,
     parse_bucket_seconds,
@@ -136,9 +142,7 @@ def make_handler(store, config, config_path=None):
             ?access_token= query parameter, or the metewright_token cookie."""
             query = parse_qs(urlsplit(self.path).query)
             token = (query.get("token") or query.get("access_token") or [None])[0]
-            return request_credential(
-                self.headers.get("Authorization"), token, self.headers.get("Cookie")
-            )
+            return request_credential(self.headers.get("Authorization"), token, self.headers.get("Cookie"))
 
         def _read_allowed(self):
             return read_authorized(config, self._credential())

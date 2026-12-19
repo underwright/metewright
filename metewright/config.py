@@ -180,9 +180,7 @@ def validate_plan_billing(plan, path) -> list:
         if not parsed:
             errors.append(f"{path}.plan.billing.renews_at must be an ISO-8601 timestamp")
     seat_count = billing.get("seat_count")
-    if seat_count is not None and (
-        not isinstance(seat_count, int) or isinstance(seat_count, bool) or seat_count < 1
-    ):
+    if seat_count is not None and (not isinstance(seat_count, int) or isinstance(seat_count, bool) or seat_count < 1):
         errors.append(f"{path}.plan.billing.seat_count must be a positive integer")
     return errors
 
