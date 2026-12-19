@@ -284,6 +284,7 @@ def _fleet_snapshot_at(seat_configs, timed, at):
                 "state": snapshot["state"]["value"],
                 "reset_at": snapshot["reset_at"]["value"],
                 "windows": snapshot.get("windows", []),
+                "credits": snapshot.get("credits", []),
                 "availability": snapshot["availability"],
             }
         )
@@ -372,6 +373,7 @@ def snapshots_document(store, config, at=None, from_dt=None, to_dt=None):
                 "state": snapshot["state"]["value"],
                 "reset_at": snapshot["reset_at"]["value"],
                 "windows": snapshot.get("windows", []),
+                "credits": snapshot.get("credits", []),
                 "availability": snapshot["availability"],
             }
             seats.append(seat_row)

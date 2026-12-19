@@ -431,6 +431,13 @@
                       ],
                       "minimum": 1,
                       "description": "Lookback window (seconds) the burn-rate trend was computed over; null when inference was skipped."
+                    },
+                    "credit_evaporation": {
+                      "type": "array",
+                      "description": "Advisory per-credit-pool evaporation inference. Entries carry remaining/expires_at facts plus burn_rate_per_day, projected_evaporation, assumptions, warning, and status; missing expiry remains unknown rather than assumed rollover.",
+                      "items": {
+                        "type": "object"
+                      }
                     }
                   }
                 },
@@ -449,13 +456,18 @@
                         "format": "date-time"
                       },
                       "event": {
-                        "type": "string"
+                        "type": "string",
+                        "description": "quota_window_reset and credit_expiry are facts; projected_quota_exhaustion is inference. Credit expiry means capacity evaporates, not that quota resets."
                       },
                       "type": {
                         "enum": [
                           "fact",
                           "inference"
                         ]
+                      },
+                      "pool": {
+                        "type": "string",
+                        "description": "Credit pool for credit_expiry events."
                       }
                     }
                   }
@@ -834,6 +846,94 @@
             }
           }
         }
+      },
+      "CreditPool": {
+        "type": "object",
+        "required": [
+          "pool",
+          "unit",
+          "remaining",
+          "expires_at",
+          "seconds_to_expiry",
+          "state",
+          "expiry",
+          "observed_at",
+          "stale_after",
+          "fresh",
+          "provenance"
+        ],
+        "properties": {
+          "pool": {
+            "type": "string",
+            "description": "Credit grant/wallet label; separate pools are not collapsed into one balance."
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "credits",
+              "usd",
+              null
+            ],
+            "description": "Credit balance unit."
+          },
+          "remaining": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Unspent balance. Null means unknown."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When unspent credits evaporate; null means unknown and is never interpreted as rollover."
+          },
+          "seconds_to_expiry": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "available",
+              "constrained",
+              "exhausted",
+              "expired",
+              "disabled",
+              "unknown"
+            ]
+          },
+          "expiry": {
+            "enum": [
+              "pending",
+              "expired",
+              "unknown"
+            ]
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stale_after": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "fresh": {
+            "type": "boolean"
+          },
+          "provenance": {
+            "type": "object"
+          }
+        },
+        "description": "Latest factual reading for one use-it-or-lose-it credit pool. Credit expiry is distinct from quota reset."
       }
     }
   },
@@ -1635,6 +1735,9 @@
                           "identity",
                           "state",
                           "reset_at",
+                          "windows",
+                          "credits",
+                          "availability",
                           "provenance",
                           "latest_provenance",
                           "freshness",
@@ -1794,6 +1897,41 @@
                               "null"
                             ],
                             "format": "date-time"
+                          },
+                          "credits": {
+                            "type": "array",
+                            "description": "Latest factual reading per credit pool. expires_at is when unspent credits disappear and is never represented as reset_at.",
+                            "items": {
+                              "$ref": "#/components/schemas/CreditPool"
+                            }
+                          },
+                          "availability": {
+                            "type": "object",
+                            "required": [
+                              "at",
+                              "basis"
+                            ],
+                            "properties": {
+                              "at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "date-time"
+                              },
+                              "basis": {
+                                "enum": [
+                                  "currently_available",
+                                  "window_reset",
+                                  "credits_reset",
+                                  "credits_expired",
+                                  "credits_depleted",
+                                  "manual_reauth",
+                                  "insufficient_evidence"
+                                ]
+                              }
+                            },
+                            "description": "Earliest evidenced return to available. credits_expired/credits_depleted carry at=null because use-it-or-lose-it credits do not return at a quota-window reset."
                           }
                         }
                       }
@@ -2723,6 +2861,12 @@
                           },
                           "availability": {
                             "type": "object"
+                          },
+                          "credits": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/CreditPool"
+                            }
                           }
                         }
                       }
@@ -2789,6 +2933,12 @@
                                 },
                                 "availability": {
                                   "type": "object"
+                                },
+                                "credits": {
+                                  "type": "array",
+                                  "items": {
+                                    "$ref": "#/components/schemas/CreditPool"
+                                  }
                                 }
                               }
                             }
@@ -3334,9 +3484,12 @@
                         "required": [
                           "seat",
                           "state",
+                          "type",
+                          "signal_state",
                           "window",
                           "quota",
                           "reset_at",
+                          "expires_at",
                           "avail",
                           "freshness",
                           "observations"
@@ -3373,6 +3526,25 @@
                           "observations": {
                             "type": "integer",
                             "minimum": 0
+                          },
+                          "type": {
+                            "enum": [
+                              "quota",
+                              "credit",
+                              "seat"
+                            ],
+                            "description": "Row kind. Quota rows use reset_at; credit rows use expires_at and keep reset_at as '-'."
+                          },
+                          "signal_state": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Derived state of this signal/window, as distinct from the seat-level state."
+                          },
+                          "expires_at": {
+                            "type": "string",
+                            "description": "Credit expiry timestamp, 'unknown' when the credit grant has no expiry evidence, or '-' for non-credit rows."
                           }
                         }
                       }

@@ -7,11 +7,17 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `account` is optional when the provider/seat pair is unambiguous. The response wraps a
   `metewright.snapshot.v1` document with explicit freshness metadata.
 - `POST /v1/observations` — validate, sanitize, and append one idempotency-keyed
-  `metewright.observation.v1` document.
+  `metewright.observation.v1` document, including `credit_balance` manual/probe evidence.
 - `GET /v1/status` — compact fleet rows used by the standalone dashboard, including derived
   state/reset, snapshot provenance, latest capacity-observation provenance, and freshness.
   Each seat also carries `windows`: the latest reading per quota window (its own `reset_at`,
-  derived state, `fresh` flag), so multi-window seats never collapse to a single reset. The
+  derived state, `fresh` flag), so multi-window seats never collapse to a single reset, plus
+  `credits`: the latest reading per use-it-or-lose-it credit pool. Credit rows expose
+  `expires_at`, `seconds_to_expiry`, `remaining`, derived `state`, and `expiry`
+  (`pending`/`expired`/`unknown`). Credit `expires_at` is when capacity evaporates and is
+  deliberately not copied into quota `reset_at`; expired-credit and reset-pending seats stay
+  distinguishable, including through `availability.basis` (`credits_expired` or
+  `credits_depleted`, both with `at: null`, versus `window_reset`). The
   seat-level `reset_at` is the earliest upcoming reset among the freshest, strongest evidence
   tier for the derived state — deterministic, not iteration-order-dependent.
   `fleet.cost` rolls up declared `plan.billing` metadata: `seats_priced`,
@@ -25,6 +31,12 @@ The v1 surface is intentionally small and orchestrator-neutral:
   Missing/stale/conflicting/exhausted evidence is explicit and non-launchable.
 - `GET /v1/forecast?horizon=24h&window=6h` — facts and `deterministic-burn-rate/v1` inference separated for every
   configured/observed seat, including reset/projected-exhaustion timeline events and burn-rate-per-hour inference.
+  Credit pools add factual `credit_expiry` timeline events and advisory `inference.credit_evaporation`
+  entries: `days_to_expiry`, `burn_rate_per_day`, `projected_spend`, `projected_evaporation`,
+  assumptions, warning, and status. Missing expiry stays `unknown_expiry`; rollover or renewal
+  is never inferred. Top-level `facts.fresh` reports fresh **quota** evidence only — it answers
+  "is there fresh evidence to forecast burn from"; each `facts.credits[]` row carries its own
+  `fresh` flag, so credit evidence never makes stale quota evidence look fresh.
   `window` (default `6h`, same duration syntax as `horizon`, ≤30d) sets the lookback window the burn trend is
   computed over; each seat's inference echoes the applied `window_seconds`. Shorter windows react faster to
   recent usage but need denser evidence — too-narrow windows return no projection rather than a fabricated one.
@@ -76,9 +88,11 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `/v1/history` readings.
 - `GET /v1/quotas` — current per-seat quota windows and derived state from
   journaled evidence (`metewright.quotas.v1`). Rows are the same
-  display-oriented lines `metewright quotas` prints; the embedded `status`
-  document carries structured per-seat detail. Read-gated; this reads the
-  journal and never runs probes.
+  display-oriented lines `metewright quotas` prints. Rows carry `type`:
+  `quota` rows use `reset_at` and have `expires_at: "-"`, while `credit`
+  rows use `expires_at` and keep `reset_at: "-"` so expiry is never mistaken
+  for quota recovery. The embedded `status` document carries structured
+  per-seat detail. Read-gated; this reads the journal and never runs probes.
 - `POST /v1/collect` — run the configured probe cycle on demand (write-gated;
   collecting invokes provider binaries, the same side effect as
   `metewright collect`). Synchronous: the request blocks until the cycle
@@ -175,6 +189,11 @@ insufficient history produces no exhaustion prediction rather than a fabricated 
 only when repeated reset timestamps converge consistently. Validate these rules with
 `python scripts/validate_prediction.py`.
 
+Credit evaporation inference is separate from quota burn. It uses balance decreases within readings that share
+the same `expires_at` grant, requires two points before estimating burn, projects spend only until expiry, and
+reports unspent balance projected to evaporate. Missing `expires_at` is `unknown_expiry`; it is never treated
+as rollover. Validate with `python scripts/validate_credit_expiry.py`.
+
 ## Security and caching
 
 The endpoints use the bearer-auth rules in `docs/security-privacy-baseline.md` whenever service
@@ -190,6 +209,7 @@ Validate the executable contract and fixture behavior with:
 
 ```bash
 python scripts/validate_api.py
+python scripts/validate_credit_expiry.py # credit expiry/evaporation (gh-154)
 python scripts/validate_series_api.py   # series/snapshots/history/seats (gh-110)
 python scripts/validate_seat_crud.py    # seat registry CRUD + annotations (gh-111)
 ```

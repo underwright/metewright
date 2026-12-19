@@ -97,6 +97,14 @@ The answer should be fresh while the attestation is within its staleness window 
 `manual` provenance. For a real seat, prefer the replayable/live probe loop in
 [`docs/mvp-validation-runbook.md`](mvp-validation-runbook.md).
 
+Use-it-or-lose-it credit grants can be attested with the dedicated signal type. `expires_at` is when
+unspent credit evaporates; it is not a quota reset, and omitting it leaves expiry explicitly unknown
+rather than implying rollover:
+
+```bash
+metewright attest   --provider qoder   --account work   --seat primary   --signal-type credit_balance   --remaining 120   --expires-at 2027-01-15T00:00:00Z   --pool signup_bonus   --unit credits
+```
+
 ## Monitor subscription quotas
 
 Configure one or more seats with probe definitions in `~/.metewright/config.json`:

@@ -88,3 +88,50 @@ def test_quota_lines_labels_fresh_and_stale():
         assert _quota_lines(store, CONFIG)["seats"][0]["freshness"] == "stale"
     finally:
         store.close()
+
+
+def _credit(remaining=20, expires_at="2999-01-01T00:00:00Z"):
+    obs = json.loads((ROOT / "examples/observations/valid-quota-usage.json").read_text())
+    obs["observation_id"] = "obs-credit"
+    obs["idempotency_key"] = "claude/work/primary/credit"
+    obs["signal"] = {
+        "type": "credit_balance",
+        "unit": "credits",
+        "window": {"kind": "unknown", "duration": None},
+        "facts": {"remaining": remaining, "expires_at": expires_at, "pool": "signup"},
+    }
+    return obs
+
+
+def test_quota_lines_show_credit_expiry_distinct_from_reset():
+    store = SqliteStore(":memory:")
+    try:
+        assert ingest_validated(store, _quota("PT5H", "session", 40, 100))["accepted"]
+        assert ingest_validated(store, _credit())["accepted"]
+
+        document = _quota_lines(store, CONFIG)
+        rows = document["seats"]
+        credit_rows = [row for row in rows if row.get("type") == "credit"]
+        quota_rows = [row for row in rows if row.get("type") == "quota"]
+        assert len(credit_rows) == 1
+        assert len(quota_rows) == 1
+        assert credit_rows[0]["expires_at"] == "2999-01-01T00:00:00Z"
+        assert credit_rows[0]["reset_at"] == "-"
+        assert quota_rows[0]["expires_at"] == "-"
+        assert document["status"]["seats"][0]["credits"][0]["pool"] == "signup"
+    finally:
+        store.close()
+
+
+def test_quota_lines_render_unknown_credit_balance_without_inventing_expiry():
+    store = SqliteStore(":memory:")
+    try:
+        assert ingest_validated(store, _credit(None, None))["accepted"]
+        rows = _quota_lines(store, CONFIG)["seats"]
+        credit_rows = [row for row in rows if row.get("type") == "credit"]
+        assert len(credit_rows) == 1
+        assert credit_rows[0]["quota"] == "credits balance unknown"
+        assert credit_rows[0]["expires_at"] == "unknown"
+        assert credit_rows[0]["reset_at"] == "-"
+    finally:
+        store.close()

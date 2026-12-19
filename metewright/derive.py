@@ -20,7 +20,15 @@ PROVENANCE_PRECEDENCE = {
     "observed-failure": 2,
     "inferred": 1,
 }
-CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state"}
+CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state", "credit_balance"}
+# Use-it-or-lose-it credits (gh-154, vision class 2): a `credit_balance`
+# signal carries `facts.remaining` and `facts.expires_at`. Expiry is
+# independent of quota resets — `expires_at` is when capacity DISAPPEARS,
+# `reset_at` is when it RETURNS — so credit states never feed reset_at and a
+# lapsed/drained credit pool gates the seat even while a quota window still
+# shows headroom.
+CREDIT_SIGNAL_TYPE = "credit_balance"
+CREDIT_GATE_STATES = {"expired", "exhausted"}
 # A seat is only as usable as its most restrictive quota window: when
 # same-freshness evidence disagrees (e.g. a probe reporting a 5h window at
 # 0% and a weekly window at 100%), the seat derives to the most restrictive
@@ -59,9 +67,41 @@ def parse_time(value, label="timestamp") -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def observation_state(observation):
+def credit_state(facts, now: datetime | None = None) -> str:
+    """Derived state of one credit_balance reading at `now`.
+
+    - `expires_at` in the past → expired (credits evaporated)
+    - `remaining` <= 0 → exhausted (credits spent)
+    - `remaining` > 0 with a future `expires_at` → available
+    - anything else (missing/invalid `expires_at` or `remaining`) → unknown:
+      an undeclared expiry is never assumed to roll over.
+    """
+    now = now or utc_now()
+    expires_at = facts.get("expires_at")
+    remaining = facts.get("remaining")
+    expires = None
+    expiry_invalid = False
+    if expires_at is not None:
+        try:
+            expires = parse_time(expires_at, "facts.expires_at")
+        except ValueError:
+            expiry_invalid = True
+        else:
+            if expires <= now:
+                return "expired"
+    if isinstance(remaining, (int, float)) and not isinstance(remaining, bool) and remaining <= 0:
+        return "exhausted"
+    if expiry_invalid or expires is None or not isinstance(remaining, (int, float)) or isinstance(remaining, bool):
+        return "unknown"
+    return "available"
+
+
+def observation_state(observation, now: datetime | None = None):
     signal = observation["signal"]
     facts = signal.get("facts", {})
+    if signal["type"] == CREDIT_SIGNAL_TYPE:
+        # Credit expiry is not a window reset: never surface expires_at as reset_at.
+        return credit_state(facts, now), None
     reset_at = facts.get("reset_at")
     if signal["type"] == "quota_usage":
         used = facts.get("used")
@@ -89,7 +129,7 @@ def derive_state(observations, now: datetime):
         stale_after = parse_time(observation["stale_after"], "stale_after")
         if observed_at - now > CLOCK_SKEW_TOLERANCE or now > stale_after:
             continue
-        state, reset_at = observation_state(observation)
+        state, reset_at = observation_state(observation, now)
         if state in {"constrained", "exhausted"} and reset_at is not None:
             if parse_time(reset_at, "facts.reset_at") <= now:
                 continue
@@ -105,6 +145,15 @@ def derive_state(observations, now: datetime):
         )
     if not candidates:
         return {"state": "unknown", "reset_at": None, "basis": None, "selected": None, "conflict": False}
+    gate = _credit_gate(candidates, now)
+    if gate is not None:
+        return {
+            "state": gate["state"],
+            "reset_at": None,
+            "basis": gate["basis"],
+            "selected": gate["observation"],
+            "conflict": False,
+        }
     # An observation that resolves to `unknown` is absence of evidence — a
     # probe that couldn't measure (transient API failure, a status surface
     # with no quota view) must not mask fresh affirmative readings. Unknown
@@ -140,6 +189,84 @@ def derive_state(observations, now: datetime):
     }
 
 
+def _credit_gate(candidates, now: datetime):
+    """The credit pool that gates the seat, if a fresh one has lapsed/drained.
+
+    Per credit pool (capacity_signal_key), only the newest fresh reading
+    counts — a later top-up supersedes an earlier drained balance. If any
+    pool's newest reading derives expired/exhausted, the seat is credit-gated
+    regardless of quota-window headroom (gh-154 AC1); expired outranks
+    exhausted.
+    """
+    by_pool = {}
+    for item in candidates:
+        if item["observation"]["signal"]["type"] != CREDIT_SIGNAL_TYPE:
+            continue
+        key = capacity_signal_key(item["observation"]["signal"])
+        by_pool.setdefault(key, []).append(item)
+    latest = {}
+    for key, items in by_pool.items():
+        rank = max((item["observed_at"], item["precedence"]) for item in items)
+        leaders = [item for item in items if (item["observed_at"], item["precedence"]) == rank]
+        # Equal-authority contradictory credit readings must fall through to
+        # the normal conflict path; never let input order decide whether a
+        # pool gates the seat.
+        if len({item["state"] for item in leaders}) == 1:
+            latest[key] = leaders[0]
+    gated = [item for item in latest.values() if item["state"] in CREDIT_GATE_STATES]
+    if not gated:
+        return None
+    return min(gated, key=lambda item: (STATE_RESTRICTION[item["state"]], -item["observed_at"].timestamp()))
+
+
+def credit_pools_document(observations, now: datetime):
+    """Latest reading per credit pool — expiry surfaced distinctly from reset.
+
+    Each entry carries `expires_at` (capacity disappears) and never a
+    `reset_at` (capacity returns), its derived `state` at `now`, seconds until
+    expiry, and a `fresh` flag. Ordered soonest expiry first, unknown last.
+    """
+    entries = []
+    for observation in latest_capacity_signals(observations):
+        signal = observation["signal"]
+        if signal["type"] != CREDIT_SIGNAL_TYPE:
+            continue
+        facts = signal.get("facts", {})
+        observed_at = parse_time(observation["observed_at"], "observed_at")
+        stale_after = parse_time(observation["stale_after"], "stale_after")
+        expires_at = facts.get("expires_at")
+        seconds_to_expiry = None
+        if expires_at is not None:
+            try:
+                seconds_to_expiry = round((parse_time(expires_at, "facts.expires_at") - now).total_seconds(), 3)
+            except ValueError:
+                seconds_to_expiry = None
+        state = credit_state(facts, now)
+        entries.append(
+            {
+                "pool": str(facts.get("pool") or signal.get("unit") or "credits"),
+                "unit": signal.get("unit"),
+                "remaining": facts.get("remaining"),
+                "expires_at": expires_at,
+                "seconds_to_expiry": seconds_to_expiry,
+                "state": state,
+                "expiry": "expired" if state == "expired" else ("unknown" if expires_at is None else "pending"),
+                "observed_at": observation["observed_at"],
+                "stale_after": observation["stale_after"],
+                "fresh": observed_at - now <= CLOCK_SKEW_TOLERANCE and now <= stale_after,
+                "provenance": observation["provenance"],
+            }
+        )
+    return sorted(
+        entries,
+        key=lambda entry: (
+            entry["seconds_to_expiry"] is None,
+            entry["seconds_to_expiry"] if entry["seconds_to_expiry"] is not None else 0.0,
+            entry["pool"],
+        ),
+    )
+
+
 def availability_projection(observations, now: datetime):
     """When does this seat return to `available`, per the evidence we hold?
 
@@ -155,6 +282,15 @@ def availability_projection(observations, now: datetime):
     state = derived["state"]
     if state == "available":
         return {"at": format_time(now), "basis": "currently_available"}
+    selected = derived["selected"]
+    if selected is not None and selected["signal"]["type"] == CREDIT_SIGNAL_TYPE:
+        # Lapsed/drained credits never come back on a window reset. Unknown
+        # credit evidence remains insufficient evidence rather than looking
+        # like a known depletion.
+        if state == "expired":
+            return {"at": None, "basis": "credits_expired"}
+        if state in {"constrained", "exhausted"}:
+            return {"at": None, "basis": "credits_depleted"}
     degraded_resets = []
     for observation in observations:
         if observation["signal"]["type"] not in CAPACITY_SIGNAL_TYPES:
@@ -163,7 +299,7 @@ def availability_projection(observations, now: datetime):
         stale_after = parse_time(observation["stale_after"], "stale_after")
         if observed_at - now > CLOCK_SKEW_TOLERANCE or now > stale_after:
             continue
-        signal_state, reset_at = observation_state(observation)
+        signal_state, reset_at = observation_state(observation, now)
         if signal_state in {"constrained", "exhausted"} and reset_at is not None:
             if parse_time(reset_at, "facts.reset_at") > now:
                 degraded_resets.append(reset_at)
@@ -192,7 +328,14 @@ def group_observations(observations):
 def capacity_signal_key(signal):
     window = signal.get("window") or {}
     facts = signal.get("facts", {})
-    window_identity = (facts.get("limit_kind"), facts.get("model")) if signal["type"] == "quota_usage" else (None, None)
+    if signal["type"] == "quota_usage":
+        window_identity = (facts.get("limit_kind"), facts.get("model"))
+    elif signal["type"] == CREDIT_SIGNAL_TYPE:
+        # Credit grants are not quota windows; do not let a producer's
+        # null/unknown/billing_period window representation split one pool.
+        return (signal["type"], signal.get("unit"), None, None, facts.get("pool"), None)
+    else:
+        window_identity = (None, None)
     return (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"), *window_identity)
 
 
@@ -418,6 +561,7 @@ def snapshot_document(identity, observations, now: datetime):
             "stale_after": state_stale_after,
         },
         "windows": quota_windows_document(observations, now),
+        "credits": credit_pools_document(observations, now),
         "signals": signals,
         "availability": availability_projection(observations, now),
         "prediction": analyze_burn_rate(observations, now)["prediction"],

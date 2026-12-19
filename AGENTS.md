@@ -30,13 +30,13 @@ availability.
 | Current quota windows | `metewright quotas` | `GET /v1/quotas` | `current_quotas()` |
 | Collect on demand | `metewright collect`, `metewright monitor` | `POST /v1/collect` (write) | `collect_now(probe?)` |
 | Seat-state transition alerts | config `alerts` block (opt-in; `sinks`, `webhook`, `transitions`, `cooldown_seconds`) — fires on `expired`/`exhausted`/`disabled` and `recovered` (alert state → `available` or `constrained`); see `docs/alerts.md` | emissions journaled as `alert_emit` → `GET /v1/history`, shipped fleets included | — |
-| Forecast burn / time-to-exhaustion | `metewright forecast` | `GET /v1/forecast?horizon=24h` | `quota_forecast(horizon)` |
+| Forecast burn / time-to-exhaustion + credit evaporation | `metewright forecast` | `GET /v1/forecast?horizon=24h` | `quota_forecast(horizon)` |
 | Usage history / series | `metewright history` | `GET /v1/history`, `GET /v1/seats/{p}/{s}/series` | `seat_series(...)` |
 | Point-in-time fleet snapshots | — | `GET /v1/snapshots?at=` | `fleet_snapshots(...)` |
 | Register/update a seat | edit config `seats[]` | `PUT /v1/seats`, `GET /v1/seats/{p}/{s}` | `register_seat(...)` |
 | Cost/billing metadata (declared) | `seats[].plan.billing` = `amount`/`currency`/`period`/`renews_at`/`seat_count` | `plan.billing` via `PUT /v1/seats`; rollup at `GET /v1/status` → `fleet.cost` (monthlyized + next billing events) | `register_seat(..., plan={...})` |
 | Disable/decommission a seat | — | `DELETE /v1/seats/{p}/{s}` (write) | `disable_seat(...)` |
-| Manual attestation | `metewright attest` | `POST /v1/observations` | `report_quota_observation(...)` |
+| Manual attestation (seat state or credit balance) | `metewright attest` | `POST /v1/observations` | `report_quota_observation(...)` |
 | Annotate an observation | — | `POST /v1/observations/annotate` | `annotate_observation(...)` |
 | Advisory pre-flight seat pick | — | `POST /v1/pick` | `pick_capacity(...)` |
 | Allocation leases | — | `GET /v1/allocations/{id}`, `POST .../release`, `POST .../consumption` | — |

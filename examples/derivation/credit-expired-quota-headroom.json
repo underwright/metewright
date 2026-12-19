@@ -1,0 +1,76 @@
+{
+  "now": "2026-11-30T06:00:00Z",
+  "observations": [
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-claude-work-20261130t055800z",
+      "idempotency_key": "claude/work/primary/minipc/2026-11-30T05:58:00Z/quota_usage",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "primary",
+        "observer": {
+          "node": "minipc",
+          "harness": "claude-code"
+        }
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-11-30T05:58:00Z",
+      "stale_after": "2026-11-30T06:58:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 10,
+          "limit": 100,
+          "reset_at": "2026-11-30T10:58:00Z"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "obs-credit-expired",
+      "idempotency_key": "claude/work/primary/minipc/credit/expired",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "primary",
+        "observer": {
+          "node": "minipc",
+          "harness": "claude-code"
+        }
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-11-30T05:59:00Z",
+      "stale_after": "2026-11-30T06:59:00Z",
+      "signal": {
+        "type": "credit_balance",
+        "unit": "credits",
+        "window": {
+          "kind": "unknown",
+          "duration": null
+        },
+        "facts": {
+          "remaining": 25,
+          "expires_at": "2026-11-30T05:50:00Z",
+          "pool": "signup_bonus"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "state": "expired",
+    "reset_at": null,
+    "basis": "probe"
+  }
+}
