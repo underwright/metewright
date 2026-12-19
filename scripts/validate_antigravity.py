@@ -66,13 +66,18 @@ def main():
         by_key = {(q["signal"]["facts"]["group"], q["signal"]["facts"]["limit_kind"]): q for q in quota}
         ok = (
             result.returncode == 0
-            and len(quota) == 3  # disabled 5h bucket skipped
+            and len(quota) == 4  # disabled 5h bucket journaled as disabled, not skipped
             and ("Gemini Models", "gemini-weekly") in by_key
+            and ("Gemini Models", "gemini-5h") in by_key
             and ("Claude and GPT models", "3p-weekly") in by_key
             and ("Claude and GPT models", "3p-5h") in by_key
             and by_key[("Gemini Models", "gemini-weekly")]["signal"]["facts"]["used"] == 100.0
             and by_key[("Claude and GPT models", "3p-weekly")]["signal"]["facts"]["used"] == 75.0
             and by_key[("Claude and GPT models", "3p-5h")]["signal"]["facts"]["used"] == 20.0
+            and by_key[("Gemini Models", "gemini-5h")]["signal"]["facts"]["disabled"] is True
+            and by_key[("Gemini Models", "gemini-5h")]["signal"]["facts"]["used"] is None
+            and by_key[("Gemini Models", "gemini-5h")]["signal"]["facts"]["limit"] is None
+            and by_key[("Gemini Models", "gemini-5h")]["signal"]["window"] == {"kind": "rolling", "duration": "PT5H"}
             and by_key[("Claude and GPT models", "3p-5h")]["signal"]["window"]
             == {"kind": "rolling", "duration": "PT5H"}
             and by_key[("Gemini Models", "gemini-weekly")]["signal"]["window"] == {"kind": "weekly", "duration": "P7D"}
@@ -80,9 +85,19 @@ def main():
             and all(q["provenance"] == {"kind": "probe", "source": "antigravity-usage-probe"} for q in quota)
         )
         failures += not report(
-            "positive: recorded agy usage maps quota buckets to observations and skips disabled buckets",
+            "positive: recorded agy usage maps quota buckets to observations, disabled bucket journaled as disabled",
             ok,
             result.stderr or result.stdout[:300],
+        )
+
+        # negative: a disabled bucket derives `unknown`, never fabricated availability/exhaustion
+        from metewright.derive import observation_state
+
+        disabled_obs = by_key.get(("Gemini Models", "gemini-5h"))
+        failures += not report(
+            "negative: disabled bucket observation derives unknown, not a phantom state",
+            disabled_obs is not None and observation_state(disabled_obs)[0] == "unknown",
+            f"state={observation_state(disabled_obs)[0] if disabled_obs else 'missing'}",
         )
 
         # fake binary
@@ -104,7 +119,7 @@ print(Path({str(FIXTURE)!r}).read_text())
         quota2 = signal_entries(db2, "quota_usage")
         failures += not report(
             "positive: fake agy binary exercises live command path",
-            result2.returncode == 0 and len(quota2) == 3,
+            result2.returncode == 0 and len(quota2) == 4,
             result2.stderr or result2.stdout[:300],
         )
 
