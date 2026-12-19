@@ -193,9 +193,17 @@ def collect_now(store, config: dict, probe_name: str | None = None) -> dict:
         errors,
         duration_ms,
     )
+    forecasts_emitted = 0
+    try:
+        from metewright.forecast import emit_forecast_observations
+
+        forecasts_emitted = emit_forecast_observations(store)
+    except Exception as exc:  # noqa: BLE001 - forecast emit must not fail collection
+        log.warning("forecast emission failed: %s", exc)
     return {
         "schema_version": "metewright.collect.v1",
         "generated_at": format_time(utc_now()),
         "collections": collections,
+        "forecasts_emitted": forecasts_emitted,
         "quotas": quotas_document(store, config),
     }

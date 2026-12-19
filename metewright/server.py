@@ -25,7 +25,9 @@ from metewright.api import (
 from metewright.collection import collect_now
 from metewright.config import config_document, save_config
 from metewright.dashboard import render_dashboard
+from metewright.decisions import record_decision
 from metewright.derive import format_time, parse_time, utc_now
+from metewright.metrics import compute_metrics, replay_from_journal
 from metewright.security import (
     configured_token,
     read_authorized,
@@ -182,6 +184,7 @@ def make_handler(store, config, config_path=None):
                     "/v1/quotas",
                     "/v1/config",
                     "/v1/probes",
+                    "/v1/metrics",
                 }
                 and not allocation_lookup
                 and not series_lookup
@@ -193,8 +196,13 @@ def make_handler(store, config, config_path=None):
                 self._send_json(401, {"error": "unauthorized"})
                 return
             now = utc_now()
+            if parsed.path == "/v1/metrics":
+                self._send_json(200, compute_metrics(replay_from_journal(store, now)), "private, no-cache")
+                return
             if parsed.path == "/v1/status":
-                self._send_json(200, status_document(store, config))
+                document = status_document(store, config)
+                record_decision(store, parsed.path, document, now)
+                self._send_json(200, document)
                 return
             if parsed.path == "/v1/quotas":
                 self._send_json(200, quotas_document(store, config), "private, no-cache")
@@ -337,6 +345,7 @@ def make_handler(store, config, config_path=None):
                     stale_after = parse_time(response["freshness"]["stale_after"], "freshness.stale_after")
                     max_age = max(0, min(60, int((stale_after - now).total_seconds())))
                 cache_control = f"private, max-age={max_age}" if max_age else "private, no-cache"
+                record_decision(store, parsed.path, response, now)
                 self._send_json(200, response, cache_control)
                 return
             horizon = query.get("horizon", ["24h"])[0]
@@ -353,11 +362,9 @@ def make_handler(store, config, config_path=None):
                 except ValueError as exc:
                     self._send_json(400, {"error": "invalid_window", "detail": str(exc)})
                     return
-            self._send_json(
-                200,
-                forecast_document(store, config, horizon_seconds, now, window_seconds),
-                "private, max-age=15",
-            )
+            document = forecast_document(store, config, horizon_seconds, now, window_seconds)
+            record_decision(store, parsed.path, document, now)
+            self._send_json(200, document, "private, max-age=15")
 
         @_traced_request
         def do_POST(self):
@@ -462,7 +469,10 @@ def make_handler(store, config, config_path=None):
                 if errors:
                     self._send_json(422, {"error": "invalid_pick_request", "details": errors})
                     return
-                self._send_json(200, pick_document(store, config, document, utc_now()), "no-store")
+                pick_now = utc_now()
+                pick = pick_document(store, config, document, pick_now)
+                record_decision(store, parsed.path, pick, pick_now)
+                self._send_json(200, pick, "no-store")
                 return
 
             if allocation_action in {"release", "consumption"}:

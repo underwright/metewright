@@ -90,6 +90,22 @@ class Store(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def record_decision_event(self, event: dict) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def decision_events(self) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def list_allocations(self) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def list_consumption_reports(self) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
     def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
         raise NotImplementedError
 
@@ -347,6 +363,15 @@ class SqliteStore(Store):
             );
             CREATE INDEX IF NOT EXISTS {p}allocation_consumption_allocation_idx
             ON {p}allocation_consumption_reports(allocation_id, reported_at);
+            CREATE TABLE IF NOT EXISTS {p}decision_events (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                at TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                freshness TEXT NOT NULL CHECK (freshness IN ('fresh','stale','unknown')),
+                payload TEXT NOT NULL CHECK (json_valid(payload))
+            );
+            CREATE INDEX IF NOT EXISTS {p}decision_events_at_idx
+            ON {p}decision_events(at);
             CREATE TABLE IF NOT EXISTS {p}alert_markers (
                 provider TEXT NOT NULL,
                 account_key TEXT NOT NULL DEFAULT '',
@@ -1036,6 +1061,37 @@ class SqliteStore(Store):
         self.connection.commit()
         return {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
 
+    def record_decision_event(self, event: dict) -> dict:
+        payload = json.dumps(event, sort_keys=True, separators=(",", ":"))
+        cursor = self.connection.execute(
+            f"""
+            INSERT INTO {self._t("decision_events")} (at, endpoint, freshness, payload)
+            VALUES (?, ?, ?, ?)
+            """,
+            (event["at"], event["endpoint"], event["freshness"], payload),
+        )
+        self.connection.commit()
+        return {"sequence": cursor.lastrowid, "recorded": True}
+
+    def decision_events(self) -> list[dict]:
+        rows = self.connection.execute(f"SELECT payload FROM {self._t('decision_events')} ORDER BY sequence").fetchall()
+        return [json.loads(row["payload"]) for row in rows]
+
+    def list_allocations(self) -> list[dict]:
+        rows = self.connection.execute(
+            f"SELECT * FROM {self._t('allocations')} ORDER BY issued_at, allocation_id"
+        ).fetchall()
+        return [_lease_row(row) for row in rows]
+
+    def list_consumption_reports(self) -> list[dict]:
+        rows = self.connection.execute(
+            f"""
+            SELECT payload FROM {self._t("allocation_consumption_reports")}
+            ORDER BY reported_at, report_id
+            """
+        ).fetchall()
+        return [json.loads(row["payload"]) for row in rows]
+
     def close(self):
         self.connection.close()
 
@@ -1129,6 +1185,14 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                 f"CREATE INDEX IF NOT EXISTS {p}allocation_consumption_allocation_idx "
                 f"ON {p}allocation_consumption_reports(allocation_id, reported_at)"
             ),
+            f"""CREATE TABLE IF NOT EXISTS {p}decision_events (
+                sequence BIGSERIAL PRIMARY KEY,
+                at TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                freshness TEXT NOT NULL CHECK (freshness IN ('fresh','stale','unknown')),
+                payload TEXT NOT NULL
+            )""",
+            f"CREATE INDEX IF NOT EXISTS {p}decision_events_at_idx ON {p}decision_events(at)",
             f"""CREATE TABLE IF NOT EXISTS {p}alert_markers (
                 provider TEXT NOT NULL,
                 account_key TEXT NOT NULL DEFAULT '',
@@ -1433,6 +1497,32 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         )
         self.connection.commit()
         return {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
+
+    def record_decision_event(self, event: dict) -> dict:
+        payload = json.dumps(event, sort_keys=True, separators=(",", ":"))
+        row = self._exec(
+            (
+                f"INSERT INTO {self._t('decision_events')} (at, endpoint, freshness, payload)"
+                " VALUES (%s, %s, %s, %s) RETURNING sequence"
+            ),
+            (event["at"], event["endpoint"], event["freshness"], payload),
+        ).fetchone()
+        self.connection.commit()
+        return {"sequence": row["sequence"], "recorded": True}
+
+    def decision_events(self) -> list[dict]:
+        rows = self._exec(f"SELECT payload FROM {self._t('decision_events')} ORDER BY sequence").fetchall()
+        return [json.loads(row["payload"]) for row in rows]
+
+    def list_allocations(self) -> list[dict]:
+        rows = self._exec(f"SELECT * FROM {self._t('allocations')} ORDER BY issued_at, allocation_id").fetchall()
+        return [_lease_row(row) for row in rows]
+
+    def list_consumption_reports(self) -> list[dict]:
+        rows = self._exec(
+            f"SELECT payload FROM {self._t('allocation_consumption_reports')} ORDER BY reported_at, report_id"
+        ).fetchall()
+        return [json.loads(row["payload"]) for row in rows]
 
     def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
         rows = self._exec(
