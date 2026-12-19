@@ -140,7 +140,11 @@ def main() -> int:
     github = rate_limit_observations(
         probe_opts,
         "copilot",
-        {"X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(now.timestamp()) + 600)},
+        {
+            "X-RateLimit-Limit": "5000",
+            "X-RateLimit-Remaining": "0",
+            "X-RateLimit-Reset": str(int(now.timestamp()) + 600),
+        },
     )
     ok(
         "probe: x-ratelimit-* headers emit a schema-valid rate_limit observation",
@@ -171,8 +175,20 @@ def main() -> int:
         port = free_port()
         base = f"http://127.0.0.1:{port}"
         server = subprocess.Popen(
-            [sys.executable, "-m", "metewright", "serve", "--db", str(tmp_path / "rl.db"),
-             "--config", str(config_path), "--host", "127.0.0.1", "--port", str(port)],
+            [
+                sys.executable,
+                "-m",
+                "metewright",
+                "serve",
+                "--db",
+                str(tmp_path / "rl.db"),
+                "--config",
+                str(config_path),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
             cwd=ROOT,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

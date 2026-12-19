@@ -340,8 +340,15 @@ def test_derivation_fixtures_smoke():
 # --- gh-153: rate-limit capacity class ---------------------------------------
 
 
-def rate_obs(remaining, observed_at="2026-12-05T00:00:00Z", stale_after="2026-12-05T01:00:00Z", reset_at="2026-12-05T00:45:00Z", unit="requests"):
-    observation = obs("rate_limit", {"limit": 60, "remaining": remaining, "reset_at": reset_at}, observed_at, stale_after)
+def rate_obs(
+    remaining,
+    observed_at="2026-12-05T00:00:00Z",
+    stale_after="2026-12-05T01:00:00Z",
+    reset_at="2026-12-05T00:45:00Z",
+    unit="requests",
+):
+    facts = {"limit": 60, "remaining": remaining, "reset_at": reset_at}
+    observation = obs("rate_limit", facts, observed_at, stale_after)
     observation["observation_id"] += f"-{unit}-{remaining}"
     observation["signal"]["unit"] = unit
     observation["signal"]["window"] = {"kind": "rolling", "duration": "PT1M"}

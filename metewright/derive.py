@@ -149,6 +149,7 @@ def _apply_rate_limit_floor(derived, observations, now: datetime):
     derived["rate_limited"] = bool(ceilings)
     if not ceilings or derived["state"] not in {"available", "unknown"}:
         return derived
+
     # Seat returns from the rate floor when the LAST at-ceiling window resets.
     def reset_key(observation):
         reset_at = observation["signal"].get("facts", {}).get("reset_at")
