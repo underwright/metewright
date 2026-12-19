@@ -108,7 +108,7 @@
         "type": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]*$",
-          "description": "Signal type. quota_usage, failure_observation, seat_state, and collector_health are v1 types; future capacity classes reuse this envelope."
+          "description": "Signal type. quota_usage, failure_observation, seat_state, local_compute, and collector_health are v1 types; future capacity classes reuse this envelope."
         },
         "unit": {
           "type": ["string", "null"],
@@ -224,6 +224,62 @@
                 "properties": {
                   "state": {
                     "enum": ["available", "constrained", "exhausted", "expired", "disabled", "unknown"]
+                  },
+                  "reset_at": {
+                    "type": ["string", "null"],
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "local_compute"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "facts": {
+                "type": "object",
+                "required": ["free_vram_bytes", "free_mem_bytes", "cpu_load"],
+                "properties": {
+                  "free_vram_bytes": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  },
+                  "total_vram_bytes": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  },
+                  "min_free_vram_bytes": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  },
+                  "gpu_util": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "cpu_load": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  },
+                  "free_mem_bytes": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  },
+                  "total_mem_bytes": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  },
+                  "min_free_mem_bytes": {
+                    "type": ["number", "null"],
+                    "minimum": 0
                   },
                   "reset_at": {
                     "type": ["string", "null"],

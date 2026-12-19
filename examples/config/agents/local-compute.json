@@ -1,0 +1,26 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "local-ollama",
+      "account": "gpu-box-1",
+      "seat": "llama3-70b",
+      "node": "gpu-box-1",
+      "harness": "ollama",
+      "capabilities": {
+        "context_tokens": 8192,
+        "model_tier": "medium",
+        "features": ["local"]
+      },
+      "probes": [
+        {
+          "name": "local-compute-probe",
+          "stale_seconds": 120,
+          "options": {
+            "min_free_vram_bytes": 8589934592
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -209,7 +209,7 @@ def _validate_probe_options(name, options, path):
     for key, value in options.items():
         if key not in allowed:
             raise ValueError(f"{path}.options.{key} is not supported for probe {name}")
-        if key in {"stale_seconds", "timeout"}:
+        if key in {"stale_seconds", "timeout", "min_free_vram_bytes", "min_free_mem_bytes"}:
             if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{path}.options.{key} must be a positive number")
         elif key == "canary":

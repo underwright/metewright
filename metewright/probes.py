@@ -3363,6 +3363,164 @@ class AntigravityUsageProbe(Probe):
         ]
 
 
+LOCAL_COMPUTE_FACT_KEYS = (
+    "free_vram_bytes",
+    "total_vram_bytes",
+    "gpu_util",
+    "cpu_load",
+    "free_mem_bytes",
+    "total_mem_bytes",
+)
+MIB = 1024 * 1024
+
+
+def _local_number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 0:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def read_nvidia_smi(binary: str, timeout: float) -> dict:
+    """Sum free/total VRAM across GPUs, report peak utilization (percent)."""
+    completed = subprocess.run(
+        [binary, "--query-gpu=memory.free,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise ValueError(f"nvidia-smi exited {completed.returncode}: {completed.stderr.strip()[:200]}")
+    free = total = 0.0
+    util = None
+    gpus = 0
+    for line in completed.stdout.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 3:
+            continue
+        free_mib, total_mib, gpu_util = (_local_number(part) for part in parts[:3])
+        if free_mib is None or total_mib is None:
+            continue
+        gpus += 1
+        free += free_mib * MIB
+        total += total_mib * MIB
+        if gpu_util is not None:
+            util = gpu_util if util is None else max(util, gpu_util)
+    if not gpus:
+        raise ValueError("nvidia-smi reported no GPUs")
+    return {"free_vram_bytes": int(free), "total_vram_bytes": int(total), "gpu_util": util, "gpu_count": gpus}
+
+
+def read_meminfo(path: str = "/proc/meminfo") -> dict:
+    values = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            name, _, rest = line.partition(":")
+            fields = rest.split()
+            if fields and name in {"MemAvailable", "MemTotal"}:
+                values[name] = int(fields[0]) * 1024
+    return {"free_mem_bytes": values.get("MemAvailable"), "total_mem_bytes": values.get("MemTotal")}
+
+
+class LocalComputeProbe(Probe):
+    """Node-local GPU/CPU headroom as allocatable capacity (gh-157).
+
+    Emits one `local_compute` observation per cycle bound to the configured
+    seat and its `node`. Unmeasurable resources are null (cold-start honesty),
+    never zero or free. Declared floors (`min_free_vram_bytes`,
+    `min_free_mem_bytes`) — the footprint of the model the seat serves — ride
+    along in facts so derivation can mark the seat exhausted below them.
+    """
+
+    name = "local-compute-probe"
+    version = "0.1.0"
+    canary_unsupported_reason = "local compute is measured, not called; no functional canary"
+
+    def _nvidia_smi(self, options: dict) -> str | None:
+        explicit = options.get("nvidia_smi_bin")
+        if explicit:
+            path = Path(explicit).expanduser()
+            return str(path) if path.is_file() and os.access(path, os.X_OK) else None
+        return shutil.which("nvidia-smi")
+
+    def discover(self, options: dict) -> dict:
+        recorded = options.get("local_compute_recorded_response")
+        if recorded:
+            return {"available": Path(recorded).is_file(), "detail": "recorded response fixture"}
+        if not options.get("node"):
+            return {"available": False, "detail": "local compute seat must be bound to a node"}
+        meminfo = Path(options.get("meminfo_path") or "/proc/meminfo")
+        smi = self._nvidia_smi(options)
+        available = meminfo.is_file() or smi is not None
+        return {"available": available, "detail": f"nvidia_smi={smi or 'absent'} meminfo={meminfo.is_file()}"}
+
+    def _measure(self, options: dict) -> tuple[dict, str]:
+        recorded = options.get("local_compute_recorded_response")
+        if recorded:
+            payload = json.loads(Path(recorded).read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("recorded local compute response must be an object")
+            return payload, "recorded-response"
+        facts: dict = {}
+        methods = []
+        smi = self._nvidia_smi(options)
+        if smi:
+            try:
+                facts.update(read_nvidia_smi(smi, _float_option(options, "timeout", 10)))
+                methods.append("nvidia-smi")
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                log.warning("local-compute nvidia-smi unavailable: %s", exc)
+        try:
+            facts.update(read_meminfo(options.get("meminfo_path") or "/proc/meminfo"))
+            methods.append("meminfo")
+        except OSError as exc:
+            log.warning("local-compute meminfo unavailable: %s", exc)
+        try:
+            facts["cpu_load"] = os.getloadavg()[0]
+            facts["cpu_count"] = os.cpu_count()
+            methods.append("loadavg")
+        except OSError:
+            pass
+        return facts, "+".join(methods) or "none"
+
+    def collect(self, options: dict) -> ProbeResult:
+        started = time.monotonic()
+        try:
+            raw, method = self._measure(options)
+        except (OSError, ValueError) as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "misconfigured", str(exc))],
+                "error",
+                "misconfigured",
+                str(exc),
+                elapsed_ms(started),
+            )
+        facts = {key: _local_number(raw.get(key)) for key in LOCAL_COMPUTE_FACT_KEYS}
+        for key in ("gpu_count", "cpu_count"):
+            if raw.get(key) is not None:
+                facts[key] = raw[key]
+        for key in ("min_free_vram_bytes", "min_free_mem_bytes"):
+            floor = _local_number(options.get(key, raw.get(key)))
+            if floor is not None:
+                facts[key] = floor
+        facts["reset_at"] = None
+        if all(facts[key] is None for key in ("free_vram_bytes", "free_mem_bytes")):
+            log.warning("local-compute probe measured no VRAM or memory headroom on node %s", options.get("node"))
+        observation = base_observation(
+            options,
+            {"type": "local_compute", "unit": "bytes", "window": None, "facts": facts},
+            "probe",
+            self.name,
+        )
+        return ProbeResult([observation], "ok", None, method, elapsed_ms(started))
+
+
 class AuthError(ValueError):
     pass
 
