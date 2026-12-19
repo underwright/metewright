@@ -28,10 +28,18 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `window` (default `6h`, same duration syntax as `horizon`, ≤30d) sets the lookback window the burn trend is
   computed over; each seat's inference echoes the applied `window_seconds`. Shorter windows react faster to
   recent usage but need denser evidence — too-narrow windows return no projection rather than a fabricated one.
+  Each seat's facts include `rate_limit` (`status`, `remaining_ratio`, `reset_at`, `windows`); an at-ceiling
+  rate window inside the horizon adds a `rate_limit_window_reset` timeline event and an assumption noting the
+  seat is rate-limited (not quota-exhausted).
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured
   capability metadata, current state, freshness, topology, active lease reservations, and estimated
   cost fit. Without `lease`, the response is advisory only. With `lease`, the request is a write
   operation that attempts to issue a short-lived capacity lease carrying a stable `allocation_id`.
+  Each candidate's facts carry `rate_limit` (`status` `at_ceiling`/`headroom`/`stale`/`unknown`,
+  `remaining_ratio`, `reset_at`, per-window detail) and inference reasons include `rate_limit_<status>`.
+  A seat at an RPM/TPM ceiling derives `constrained` and takes an additional score penalty, so it ranks
+  below an otherwise-equal seat with rate headroom. Stale/absent rate evidence is score-neutral — never
+  counted as headroom.
 - `GET /v1/allocations/{allocation_id}` — query lease facts and consumption attribution by allocation ID.
 - `POST /v1/allocations/{allocation_id}/release` — idempotently release an active lease.
 - `POST /v1/allocations/{allocation_id}/consumption` — append actual incremental consumption, including zero.
@@ -78,7 +86,11 @@ The v1 surface is intentionally small and orchestrator-neutral:
   journaled evidence (`metewright.quotas.v1`). Rows are the same
   display-oriented lines `metewright quotas` prints; the embedded `status`
   document carries structured per-seat detail. Read-gated; this reads the
-  journal and never runs probes.
+  journal and never runs probes. Rate-limit (RPM/TPM) windows appear as extra
+  rows with `kind: "rate_limit"`, a `rate · <unit>/<duration>` window label,
+  `remaining/limit` in `quota`, and `rate_status`
+  (`at_ceiling`/`headroom`/`reset_passed`/`stale`/`unknown`); each seat in the
+  embedded `status` document carries the same `rate_limit` summary.
 - `POST /v1/collect` — run the configured probe cycle on demand (write-gated;
   collecting invokes provider binaries, the same side effect as
   `metewright collect`). Synchronous: the request blocks until the cycle

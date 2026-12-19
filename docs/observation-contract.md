@@ -26,7 +26,7 @@ Every v1 observation must include:
   when it stops supporting fresh current-state decisions.
 - `signal.type/unit/window/facts`: one normalized signal with structured
   unknowns represented as null. The initial types are `quota_usage`,
-  `failure_observation`, `seat_state`, and `collector_health`.
+  `failure_observation`, `seat_state`, `collector_health`, and `rate_limit`.
 
 The canonical schema is [`../schemas/observation.schema.json`](../schemas/observation.schema.json).
 
@@ -49,6 +49,44 @@ The taxonomy distinguishes quota exhaustion from rate limiting because their
 recovery semantics differ. Billing/credit and authentication failures are
 explicitly separate from provider errors so operators can act on them.
 
+## Rate-limit capacity class (`rate_limit`)
+
+RPM/TPM ceilings are a capacity class distinct from subscription quota
+windows: a seat can hold quota and still be unusable *right now* because it
+sits at its rate ceiling. Before `rate_limit`, this was only visible after a
+call failed (`failure_observation.facts.class = "rate_limited"`).
+
+A `rate_limit` signal carries `unit` `requests` or `tokens`, a `window`
+(normally `{"kind": "rolling", "duration": "PT1M"}` or null duration when the
+provider does not say), and `facts`:
+
+| Fact | Meaning |
+| --- | --- |
+| `limit` | Ceiling for the window (null when not exposed) |
+| `remaining` / `used` | At least one is required; `remaining` wins, else `limit - used` |
+| `reset_at` | When the rolling window replenishes (null when unknown) |
+| `retry_after_seconds` | Optional; set when derived from a 429 `retry-after` |
+| `model` | Optional per-model scope; part of the window key |
+
+Derivation rules:
+
+- `rate_limit` does **not** compete with quota evidence in steps 3–7 below.
+  After the quota-derived state is selected, a fresh `rate_limit` reading
+  with `remaining <= 0` whose `reset_at` is still ahead **floors** the seat at
+  `constrained` (only `available`/`unknown` are lowered; `exhausted`,
+  `expired`, and `disabled` stand). The seat `reset_at` becomes the latest
+  at-ceiling window reset.
+- A rate ceiling never derives `exhausted`, and quota windows keep their own
+  state — a rate-limited seat still reports its quota window as `available`.
+- Each window (keyed by unit, window kind/duration, and model) is labeled
+  `at_ceiling`, `headroom`, `reset_passed`, `stale`, or `unknown`. Only
+  fresh `headroom`/`at_ceiling` windows carry a `remaining_ratio`; stale,
+  reset-passed, and unmeasurable windows report `remaining_ratio: null`.
+  Absent or stale rate evidence is never converted into headroom.
+
+Snapshots expose these as the `rate_limits` array (see
+[`../schemas/snapshot.schema.json`](../schemas/snapshot.schema.json)).
+
 ## Deterministic state derivation
 
 The v1 derivation rules are intentionally simple and auditable:
@@ -65,6 +103,8 @@ The v1 derivation rules are intentionally simple and auditable:
      or the limit is non-positive.
    - `failure_observation`: use the taxonomy table above.
    - `seat_state`: use the attested state directly; `disabled` is an operator-supplied operational removal state.
+   - `rate_limit`: excluded here and applied afterwards as a `constrained`
+     floor (see the rate-limit capacity class section above).
    - Unknown future signal types derive `unknown` rather than failing closed.
 4. A `constrained` or `exhausted` candidate stops constraining current state
    after its `facts.reset_at` has passed. Passing reset does **not** prove the
