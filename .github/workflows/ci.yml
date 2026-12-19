@@ -103,6 +103,9 @@ jobs:
       - name: Run allocation validation harness
         run: python scripts/validate_allocation.py
 
+      - name: Run concurrency capacity class validation harness
+        run: python scripts/validate_concurrency_class.py
+
       - name: Run dashboard validation harness
         run: python scripts/validate_dashboard.py
 

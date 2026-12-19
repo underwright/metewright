@@ -335,3 +335,56 @@ def test_derivation_fixtures_smoke():
         now = parse_time(data["now"])
         result = derive_state(data["observations"], now)
         assert result["state"] == data["expect"]["state"]
+
+
+def _sessions(active, limit, **kwargs):
+    observation = obs("concurrency", {"active": active, "limit": limit}, **kwargs)
+    observation["signal"].update({"unit": "concurrency", "window": None})
+    return observation
+
+
+def _quota(used=10, limit=100):
+    observation = obs("quota_usage", {"used": used, "limit": limit, "reset_at": "2026-12-05T05:00:00Z"})
+    observation["signal"].update({"unit": "requests", "window": {"kind": "rolling", "duration": "PT5H"}})
+    return observation
+
+
+def test_concurrency_full_floors_available_seat_at_constrained():
+    from metewright.derive import concurrency_document
+
+    now = parse_time("2026-12-05T00:30:00Z")
+    full = snapshot_document(("p", "a", "s"), [_quota(), _sessions(3, 3)], now)
+    assert (full["state"]["value"], full["quota_state"], full["constraint"]) == (
+        "constrained",
+        "available",
+        "concurrency",
+    )
+    assert full["availability"] == {"at": None, "basis": "session_ceiling"}
+    roomy = snapshot_document(("p", "a", "s"), [_quota(), _sessions(1, 3)], now)
+    assert (roomy["state"]["value"], roomy["constraint"]) == ("available", None)
+    assert roomy["concurrency"]["session_headroom"] == 2
+    # Concurrency never participates in quota derivation.
+    assert derive_state([_sessions(0, 5)], now)["state"] == "unknown"
+    assert concurrency_document([], now)["known"] is False
+
+
+def test_concurrency_never_masks_quota_exhaustion_or_fabricates_headroom():
+    now = parse_time("2026-12-05T00:30:00Z")
+    drained = snapshot_document(("p", "a", "s"), [_quota(used=100), _sessions(0, 5)], now)
+    assert (drained["state"]["value"], drained["constraint"]) == ("exhausted", None)
+    stale = snapshot_document(("p", "a", "s"), [_quota(), _sessions(0, 5, stale_after="2026-12-05T00:10:00Z")], now)
+    assert stale["concurrency"]["known"] is False and stale["concurrency"]["session_headroom"] is None
+
+
+def test_lease_derived_concurrency_matches_provider_signal():
+    from metewright.derive import format_time, lease_concurrency_observation
+
+    now = parse_time("2026-12-05T00:30:00Z")
+    derived = lease_concurrency_observation(("p", "a", "s"), 2, 2, now)
+    assert derived["observed_at"] == format_time(now)
+    via_lease = snapshot_document(("p", "a", "s"), [_quota()], now, derived)
+    via_probe = snapshot_document(("p", "a", "s"), [_quota(), _sessions(2, 2)], now)
+    for field in ("known", "active", "limit", "session_headroom", "full"):
+        assert via_lease["concurrency"][field] == via_probe["concurrency"][field]
+    assert via_lease["state"]["value"] == via_probe["state"]["value"] == "constrained"
+    assert lease_concurrency_observation(("p", "a", "s"), None, 0, now) is None

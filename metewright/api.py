@@ -8,13 +8,14 @@ from metewright.derive import (
     format_time,
     freshness_document,
     group_observations,
+    lease_concurrency_observation,
     parse_time,
     snapshot_document,
 )
 from metewright.predict import WINDOW as BURN_WINDOW
 from metewright.predict import analyze_burn_rate
 from metewright.registry import AGENTS
-from metewright.service import seat_config_map
+from metewright.service import max_concurrency_for, seat_concurrency_fallback, seat_config_map
 from metewright.store import LeaseUnavailableError
 
 MODEL_TIERS = {"light": 1, "medium": 2, "heavy": 3}
@@ -162,7 +163,8 @@ def disable_seat(store, config, provider, seat, account):
 
 def availability_response(store, config, provider, seat, account, now):
     key = (provider, account, seat)
-    snapshot = snapshot_document(key, store.observations_for_identity(provider, account, seat), now)
+    fallback = seat_concurrency_fallback(store, seat_config_map(store, config).get(key), key, now)
+    snapshot = snapshot_document(key, store.observations_for_identity(provider, account, seat), now, fallback)
     return {
         "schema_version": "metewright.availability.v1",
         "generated_at": format_time(now),
@@ -413,7 +415,8 @@ def pick_document(store, config, request, now):
     requested_nodes = set(constraints.get("nodes", []))
     candidates = []
     excluded = []
-    for seat_config in seat_config_map(store, config).values():
+    seat_configs = seat_config_map(store, config)
+    for seat_config in seat_configs.values():
         if seat_config.get("disabled"):
             continue
         key = (seat_config["provider"], seat_config.get("account"), seat_config["seat"])
@@ -425,8 +428,16 @@ def pick_document(store, config, request, now):
         capabilities = seat_capabilities(seat_config)
         reasons = capability_exclusions(capabilities, requirements)
         seat_observations = grouped.get(key, [])
-        derived = derive_state(seat_observations, now)
-        snapshot = snapshot_document(key, seat_observations, now)
+        reservations = store.active_lease_reservations(provider, account, seat, now)
+        max_concurrency = max_concurrency_for(seat_config)
+        fallback = (
+            lease_concurrency_observation(key, max_concurrency, len(reservations), now)
+            if max_concurrency is not None
+            else None
+        )
+        snapshot = snapshot_document(key, seat_observations, now, fallback)
+        derived = {**derive_state(seat_observations, now), "state": snapshot["state"]["value"]}
+        concurrency = snapshot["concurrency"]
         freshness = freshness_document(snapshot, now)
         attested_nodes = sorted({item["node"] for item in snapshot["identity"]["topology"]})
         topology_match = bool(requested_nodes & set(attested_nodes))
@@ -436,7 +447,6 @@ def pick_document(store, config, request, now):
         remaining = None
         cost_fit = "unknown"
         cost = request.get("estimated_cost")
-        reservations = store.active_lease_reservations(provider, account, seat, now)
         reservation = reservation_summary(reservations, cost)
         available_capacity = None
         if latest_quota is not None and cost is not None:
@@ -453,7 +463,11 @@ def pick_document(store, config, request, now):
                     cost_fit = "sufficient" if available_capacity >= cost["amount"] else "insufficient"
                     if cost_fit == "insufficient":
                         reasons.append("estimated_cost_exceeds_remaining_capacity")
-        if cost is None and lease_request and reservations:
+        if lease_request and concurrency["full"]:
+            reasons.append("session_ceiling_reached")
+        elif cost is None and lease_request and reservations and max_concurrency is None:
+            # Without a declared session ceiling an unquantified lease stays
+            # exclusive; with one, session slots are the reserved resource.
             reasons.append("active_lease_reservation")
         if derived["state"] in {"exhausted", "expired", "disabled"}:
             reasons.append("state_" + derived["state"])
@@ -496,6 +510,10 @@ def pick_document(store, config, request, now):
                     "reserved_capacity": reservation["quantified"] if cost else None,
                     "active_lease_count": len(reservations),
                     "unquantified_active_lease_count": reservation["unquantified"],
+                    "quota_state": snapshot["quota_state"],
+                    "session_headroom": concurrency["session_headroom"],
+                    "session_limit": concurrency["limit"],
+                    "session_active": concurrency["active"],
                     "capacity_unit": cost["unit"] if cost else None,
                 },
                 "inference": {
@@ -504,11 +522,21 @@ def pick_document(store, config, request, now):
                     "model": "capability-freshness-v1",
                     "available_capacity": available_capacity,
                     "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit]
-                    + (["topology_node_attested"] if topology_match else []),
+                    + (["topology_node_attested"] if topology_match else [])
+                    + (["session_ceiling_reached"] if concurrency["full"] else []),
                 },
             }
         )
-    candidates.sort(key=lambda item: (-item["score"], item["identity"]["provider"], item["identity"]["seat"]))
+    # Equal scores: confirmed session headroom beats unknown concurrency (more
+    # headroom first); unknown never outranks a confirmed free slot.
+    candidates.sort(
+        key=lambda item: (
+            -item["score"],
+            -(item["facts"]["session_headroom"] if item["facts"]["session_headroom"] is not None else -1),
+            item["identity"]["provider"],
+            item["identity"]["seat"],
+        )
+    )
     for rank, candidate in enumerate(candidates, start=1):
         candidate["rank"] = rank
     response = {
@@ -533,6 +561,9 @@ def pick_document(store, config, request, now):
                     lease_request.get("ttl_seconds", 300),
                     now,
                     candidate["facts"]["remaining_capacity"],
+                    max_concurrency=max_concurrency_for(
+                        seat_configs.get((identity["provider"], identity.get("account"), identity["seat"]))
+                    ),
                 )
             except LeaseUnavailableError as exc:
                 lease_errors.append(f"{identity['provider']}/{identity['seat']}: {exc}")

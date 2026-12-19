@@ -5,6 +5,7 @@ from metewright.derive import (
     CAPACITY_SIGNAL_TYPES,
     freshness_document,
     latest_capacity_signals,
+    lease_concurrency_observation,
     parse_time,
     snapshot_document,
 )
@@ -57,6 +58,29 @@ def seat_config_map(store, config: dict) -> dict:
             "updated_at": row["updated_at"],
         }
     return merged
+
+
+def max_concurrency_for(seat_config) -> int | None:
+    capabilities = (seat_config or {}).get("capabilities")
+    if not isinstance(capabilities, dict):
+        return None
+    value = capabilities.get("max_concurrency")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def seat_concurrency_fallback(store, seat_config, key, now):
+    """Lease-derived `concurrency` signal: configured ceiling + live allocations.
+
+    None when the seat declares no `capabilities.max_concurrency` — absence of
+    a ceiling never fabricates session headroom.
+    """
+    limit = max_concurrency_for(seat_config)
+    if limit is None:
+        return None
+    active = len(store.active_lease_reservations(key[0], key[1], key[2], now))
+    return lease_concurrency_observation(key, limit, active, now)
 
 
 def disabled_seat_keys(store) -> set:
@@ -127,18 +151,23 @@ def status_document(store, config: dict) -> dict:
         key = (provider, account, seat)
         observed_info = observed.get(key, {"observation_count": 0, "latest_observed_at": None})
         observations = store.observations_for_identity(provider, account, seat)
-        snapshot = snapshot_document(key, observations, now)
+        seat_config = seat_configs.get(key, {})
+        snapshot = snapshot_document(
+            key, observations, now, seat_concurrency_fallback(store, seat_config, key, now)
+        )
         capacity_observations = [item for item in observations if item["signal"]["type"] in CAPACITY_SIGNAL_TYPES]
         latest_observation = None
         if capacity_observations:
             latest_observation = max(
                 capacity_observations, key=lambda item: parse_time(item["observed_at"], "observed_at")
             )
-        seat_config = seat_configs.get(key, {})
         seats.append(
             {
                 "identity": {"provider": provider, "account": account, "seat": seat},
                 "state": snapshot["state"]["value"],
+                "quota_state": snapshot["quota_state"],
+                "constraint": snapshot["constraint"],
+                "concurrency": snapshot["concurrency"],
                 "reset_at": snapshot["reset_at"]["value"],
                 "windows": snapshot["windows"],
                 "availability": snapshot["availability"],

@@ -233,6 +233,33 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "concurrency"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "facts": {
+                "type": "object",
+                "required": ["active", "limit"],
+                "properties": {
+                  "active": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  },
+                  "limit": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
         }
       ]
     }
