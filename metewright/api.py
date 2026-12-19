@@ -21,6 +21,8 @@ from metewright.service import seat_config_map
 from metewright.store import LeaseUnavailableError
 
 MODEL_TIERS = {"light": 1, "medium": 2, "heavy": 3}
+# gh-157: pick requirement -> local_compute fact it is checked against.
+COMPUTE_REQUIREMENTS = {"min_vram_bytes": "free_vram_bytes", "min_mem_bytes": "free_mem_bytes"}
 DURATION_PATTERN = re.compile(
     r"^(?:(?P<days>\d+(?:\.\d+)?)d)?(?:(?P<hours>\d+(?:\.\d+)?)h)?(?:(?P<minutes>\d+(?:\.\d+)?)m)?$"
 )
@@ -189,6 +191,60 @@ def latest_fresh_quota(observations, now):
     return sorted(candidates, key=lambda observation: parse_time(observation["observed_at"], "observed_at"))[-1]
 
 
+def latest_fresh_compute(observations, now, nodes=None):
+    """Latest fresh local_compute observation, optionally from one of `nodes`.
+
+    Stale or future-dated (beyond clock-skew tolerance) signals never count:
+    a node that stopped reporting has no headroom evidence.
+    """
+    candidates = []
+    for observation in observations:
+        if observation["signal"]["type"] != "local_compute":
+            continue
+        if nodes:
+            observer = observation["identity"].get("observer") or {}
+            if observer.get("node") not in nodes:
+                continue
+        observed_at = parse_time(observation["observed_at"], "observed_at")
+        if observed_at - now > CLOCK_SKEW_TOLERANCE or now > parse_time(observation["stale_after"], "stale_after"):
+            continue
+        candidates.append((observed_at, observation.get("observation_id") or "", observation))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[:2])[2]
+
+
+def compute_exclusions(observations, requirements, now, nodes=None):
+    """Exclusion reasons for compute requirements, plus the compute facts used."""
+    required = {field: requirements[field] for field in COMPUTE_REQUIREMENTS if field in requirements}
+    latest = latest_fresh_compute(observations, now, nodes)
+    facts = latest["signal"]["facts"] if latest is not None else None
+    compute = None
+    if latest is not None:
+        compute = {
+            "node": (latest["identity"].get("observer") or {}).get("node"),
+            "free_vram_bytes": facts.get("free_vram_bytes"),
+            "free_mem_bytes": facts.get("free_mem_bytes"),
+            "gpu_util": facts.get("gpu_util"),
+            "cpu_load": facts.get("cpu_load"),
+            "observed_at": latest["observed_at"],
+            "stale_after": latest["stale_after"],
+        }
+    if not required:
+        return [], compute
+    if latest is None:
+        return ["compute_signal_missing_or_stale"], compute
+    reasons = []
+    for field, minimum in required.items():
+        fact = COMPUTE_REQUIREMENTS[field]
+        value = facts.get(fact)
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            reasons.append(f"{fact}_unknown")
+        elif value < minimum:
+            reasons.append(f"{fact}_below_requirement")
+    return reasons, compute
+
+
 def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
     observations = journal_observations(store)
     grouped = group_observations(observations)
@@ -338,13 +394,19 @@ def validate_pick_request(document):
         errors.append("requirements must be an object")
         requirements = {}
     else:
-        unknown_requirements = sorted(set(requirements) - {"min_context_tokens", "model_tier", "features"})
+        allowed_requirements = {"min_context_tokens", "model_tier", "features", *COMPUTE_REQUIREMENTS}
+        unknown_requirements = sorted(set(requirements) - allowed_requirements)
         if unknown_requirements:
             errors.append("unknown requirements field(s): " + ",".join(unknown_requirements))
     if "min_context_tokens" in requirements:
         value = requirements["min_context_tokens"]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             errors.append("requirements.min_context_tokens must be a positive integer")
+    for field in COMPUTE_REQUIREMENTS:
+        if field in requirements:
+            value = requirements[field]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                errors.append(f"requirements.{field} must be a positive integer")
     if "model_tier" in requirements and requirements["model_tier"] not in MODEL_TIERS:
         errors.append("requirements.model_tier must be light, medium, or heavy")
     if "features" in requirements:
@@ -641,6 +703,10 @@ def pick_document(store, config, request, now):
         topology_match = bool(requested_nodes & set(attested_nodes))
         if requested_nodes and not topology_match:
             reasons.append("topology_node_not_attested")
+        # gh-157: compute requirements compose with constraints.nodes — only a
+        # fresh local_compute signal observed on a requested node counts.
+        compute_reasons, compute = compute_exclusions(seat_observations, requirements, now, requested_nodes)
+        reasons.extend(compute_reasons)
         latest_quota = latest_fresh_quota(seat_observations, now)
         remaining = None
         cost_fit = "unknown"
@@ -715,6 +781,7 @@ def pick_document(store, config, request, now):
                     "active_lease_count": len(reservations),
                     "unquantified_active_lease_count": reservation["unquantified"],
                     "capacity_unit": cost["unit"] if cost else None,
+                    "compute": compute,
                 },
                 "inference": {
                     "advisory": True,
@@ -727,7 +794,8 @@ def pick_document(store, config, request, now):
                         ["reported_fit_" + ("positive" if fit["rank_adjustment"] > 0 else "negative")]
                         if fit["rank_adjustment"]
                         else []
-                    ),
+                    )
+                    + (["compute_fit"] if any(field in requirements for field in COMPUTE_REQUIREMENTS) else []),
                     "reported_fit": {
                         key: fit[key]
                         for key in (

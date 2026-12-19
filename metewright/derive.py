@@ -20,7 +20,7 @@ PROVENANCE_PRECEDENCE = {
     "observed-failure": 2,
     "inferred": 1,
 }
-CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state", "credit_balance"}
+CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state", "credit_balance", "local_compute"}
 # Use-it-or-lose-it credits (gh-154, vision class 2): a `credit_balance`
 # signal carries `facts.remaining` and `facts.expires_at`. Expiry is
 # independent of quota resets — `expires_at` is when capacity DISAPPEARS,
@@ -29,6 +29,18 @@ CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state", "cr
 # shows headroom.
 CREDIT_SIGNAL_TYPE = "credit_balance"
 CREDIT_GATE_STATES = {"expired", "exhausted"}
+# local_compute (gh-157): node-local GPU/CPU headroom as allocatable capacity.
+# A node is `exhausted` when a measured resource has no headroom (or less than
+# the declared `min_free_*` floor the bound model needs), `constrained` when
+# headroom is at or below LOCAL_COMPUTE_CONSTRAINED_RATIO of total or the GPU
+# is saturated, and `unknown` when nothing was measured (cold-start honesty:
+# null facts are never read as free capacity).
+LOCAL_COMPUTE_CONSTRAINED_RATIO = 0.2
+LOCAL_COMPUTE_SATURATED_UTIL = 95.0
+LOCAL_COMPUTE_RESOURCES = (
+    ("free_vram_bytes", "total_vram_bytes", "min_free_vram_bytes"),
+    ("free_mem_bytes", "total_mem_bytes", "min_free_mem_bytes"),
+)
 # A seat is only as usable as its most restrictive quota window: when
 # same-freshness evidence disagrees (e.g. a probe reporting a 5h window at
 # 0% and a weekly window at 100%), the seat derives to the most restrictive
@@ -117,7 +129,36 @@ def observation_state(observation, now: datetime | None = None):
         return FAILURE_STATES[facts["class"]], reset_at
     if signal["type"] == "seat_state":
         return facts["state"], reset_at
+    if signal["type"] == "local_compute":
+        return local_compute_state(facts), reset_at
     return "unknown", reset_at
+
+
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def local_compute_state(facts) -> str:
+    """Derive a seat state from node-local compute headroom facts."""
+    states = []
+    for free_key, total_key, floor_key in LOCAL_COMPUTE_RESOURCES:
+        free = _number(facts.get(free_key))
+        if free is None:
+            continue
+        total = _number(facts.get(total_key))
+        floor = _number(facts.get(floor_key))
+        if free <= 0 or (floor is not None and free < floor):
+            states.append("exhausted")
+        elif total and total > 0 and free / total <= LOCAL_COMPUTE_CONSTRAINED_RATIO:
+            states.append("constrained")
+        else:
+            states.append("available")
+    if not states:
+        return "unknown"
+    gpu_util = _number(facts.get("gpu_util"))
+    if gpu_util is not None and gpu_util >= LOCAL_COMPUTE_SATURATED_UTIL:
+        states.append("constrained")
+    return min(states, key=lambda state: STATE_RESTRICTION[state])
 
 
 def derive_state(observations, now: datetime):

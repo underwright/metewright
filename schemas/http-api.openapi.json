@@ -108,6 +108,16 @@
                   "minLength": 1
                 },
                 "uniqueItems": true
+              },
+              "min_vram_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Local-compute requirement (gh-157). A seat is eligible only when its latest fresh local_compute signal (from a constraints.nodes node, when given) reports free_vram_bytes at or above this value. Missing, stale, or null evidence excludes the seat."
+              },
+              "min_mem_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Local-compute requirement (gh-157) against free_mem_bytes; same freshness and node rules as min_vram_bytes."
               }
             }
           },
@@ -1987,6 +1997,13 @@
                               }
                             },
                             "description": "Earliest evidenced return to available. credits_expired/credits_depleted carry at=null because use-it-or-lose-it credits do not return at a quota-window reset."
+                          },
+                          "compute": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Latest local_compute signal for node-bound local seats (gh-157): facts (free_vram_bytes, free_mem_bytes, gpu_util, cpu_load, ...), provenance, observed_at, stale_after, fresh. Null when the seat has no local_compute evidence."
                           }
                         }
                       }

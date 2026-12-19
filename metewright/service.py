@@ -111,6 +111,21 @@ def fleet_cost_document(seats: list) -> dict:
     }
 
 
+def _compute_entry(snapshot: dict, now) -> dict | None:
+    """Latest local_compute signal (gh-157) with an explicit freshness flag."""
+    compute = [signal for signal in snapshot["signals"] if signal["type"] == "local_compute"]
+    if not compute:
+        return None
+    latest = max(compute, key=lambda signal: parse_time(signal["observed_at"], "observed_at"))
+    return {
+        "facts": latest["facts"],
+        "provenance": latest["provenance"],
+        "observed_at": latest["observed_at"],
+        "stale_after": latest["stale_after"],
+        "fresh": now <= parse_time(latest["stale_after"], "stale_after"),
+    }
+
+
 def status_document(store, config: dict) -> dict:
     started = time.monotonic()
     observed = store.seat_observations()
@@ -151,6 +166,7 @@ def status_document(store, config: dict) -> dict:
                 "freshness": freshness_document(snapshot, now),
                 "observation_count": observed_info["observation_count"],
                 "latest_observed_at": observed_info["latest_observed_at"],
+                "compute": _compute_entry(snapshot, now),
             }
         )
     document = {
