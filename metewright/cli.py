@@ -798,7 +798,7 @@ def run(argv=None) -> int:
                 if args.state is None:
                     print("FAIL attest: --state is required for --signal-type seat_state", file=sys.stderr)
                     return 2
-                signal = {
+                signal_doc = {
                     "type": "seat_state",
                     "unit": None,
                     "window": None,
@@ -808,7 +808,7 @@ def run(argv=None) -> int:
                 if args.remaining is None:
                     print("FAIL attest: --remaining is required for --signal-type credit_balance", file=sys.stderr)
                     return 2
-                signal = {
+                signal_doc = {
                     "type": "credit_balance",
                     "unit": args.unit,
                     "window": {"kind": "unknown", "duration": None},
@@ -819,7 +819,7 @@ def run(argv=None) -> int:
                         "reason": args.reason,
                     },
                 }
-            observation = base_observation(options, signal, "manual", "operator-cli")
+            observation = base_observation(options, signal_doc, "manual", "operator-cli")
             outcome = ingest_validated(store, observation)
             print_json(outcome)
             return 0 if outcome["accepted"] else 2
