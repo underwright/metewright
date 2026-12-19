@@ -108,7 +108,7 @@
         "type": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]*$",
-          "description": "Signal type. quota_usage, failure_observation, seat_state, and collector_health are v1 types; future capacity classes reuse this envelope."
+          "description": "Signal type. quota_usage, failure_observation, seat_state, collector_health, and rate_limit (RPM/TPM ceilings, gh-153) are v1 types; future capacity classes reuse this envelope."
         },
         "unit": {
           "type": ["string", "null"],
@@ -228,6 +228,86 @@
                   "reset_at": {
                     "type": ["string", "null"],
                     "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "rate_limit"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "unit": {
+                "enum": [
+                  "requests",
+                  "tokens"
+                ]
+              },
+              "facts": {
+                "type": "object",
+                "required": [
+                  "limit",
+                  "reset_at"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "remaining"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "used"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "limit": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "remaining": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "used": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "reset_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  },
+                  "retry_after_seconds": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 }
               }

@@ -6,6 +6,7 @@ from metewright.derive import (
     freshness_document,
     latest_capacity_signals,
     parse_time,
+    rate_limit_summary,
     snapshot_document,
 )
 from metewright.derive import utc_now as utc_now_dt
@@ -141,6 +142,7 @@ def status_document(store, config: dict) -> dict:
                 "state": snapshot["state"]["value"],
                 "reset_at": snapshot["reset_at"]["value"],
                 "windows": snapshot["windows"],
+                "rate_limit": rate_limit_summary(observations, now),
                 "availability": snapshot["availability"],
                 "capabilities": seat_config.get("capabilities"),
                 "plan": seat_config.get("plan"),
@@ -222,7 +224,26 @@ def quotas_document(store, config: dict) -> dict:
                         "observations": seat.get("observation_count", 0),
                     }
                 )
-        else:
+        for rate in (seat.get("rate_limit") or {}).get("windows", []):
+            limit = rate.get("limit")
+            remaining = rate.get("remaining")
+            quota_str = f"{remaining}/{limit} {rate.get('unit') or ''} left".strip()
+            lines.append(
+                {
+                    "seat": label,
+                    "state": seat.get("state"),
+                    "kind": "rate_limit",
+                    "window": rate["window_label"],
+                    "quota": quota_str,
+                    "reset_at": rate.get("reset_at") or "-",
+                    "avail": avail,
+                    "freshness": "fresh" if rate["fresh"] else "stale",
+                    # Per-window evidence label: at_ceiling/headroom/reset_passed/stale/unknown.
+                    "rate_status": rate["status"],
+                    "observations": seat.get("observation_count", 0),
+                }
+            )
+        if not quotas and not (seat.get("rate_limit") or {}).get("windows"):
             lines.append(
                 {
                     "seat": label,

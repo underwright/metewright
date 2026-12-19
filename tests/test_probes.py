@@ -1267,3 +1267,39 @@ def test_claude_inactive_spent_window_does_not_exhaust(tmp_path):
     )
     assert result.status == "ok"
     assert seat(result) == "available"
+
+
+def test_parse_rate_limit_headers_families():
+    from metewright.probes import parse_rate_limit_headers
+
+    observed = "2026-12-19T00:00:00Z"
+    openai = parse_rate_limit_headers(
+        {
+            "x-ratelimit-limit-requests": "60",
+            "x-ratelimit-remaining-requests": "59",
+            "x-ratelimit-reset-requests": "1s",
+            "x-ratelimit-limit-tokens": "150000",
+            "x-ratelimit-remaining-tokens": "0",
+            "x-ratelimit-reset-tokens": "6m0s",
+        },
+        observed_at=observed,
+    )
+    assert [(r["unit"], r["remaining"], r["reset_at"]) for r in openai] == [
+        ("requests", 59, "2026-12-19T00:00:01Z"),
+        ("tokens", 0, "2026-12-19T00:06:00Z"),
+    ]
+    anthropic = parse_rate_limit_headers(
+        {"anthropic-ratelimit-requests-limit": "50", "anthropic-ratelimit-requests-remaining": "3",
+         "anthropic-ratelimit-requests-reset": "2026-12-19T00:01:00Z"},
+        observed_at=observed,
+    )
+    assert anthropic[0]["limit"] == 50 and anthropic[0]["reset_at"] == "2026-12-19T00:01:00Z"
+    github = parse_rate_limit_headers(
+        {"X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "4999", "X-RateLimit-Used": "1",
+         "X-RateLimit-Reset": "1797000000"},
+        observed_at=observed,
+    )
+    assert github[0]["used"] == 1 and github[0]["reset_at"].endswith("Z")
+    assert parse_rate_limit_headers({"Retry-After": "30"}, observed_at=observed) == []
+    retry = parse_rate_limit_headers({"Retry-After": "30"}, observed_at=observed, rate_limited=True)
+    assert retry[0]["remaining"] == 0 and retry[0]["reset_at"] == "2026-12-19T00:00:30Z"

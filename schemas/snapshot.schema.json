@@ -200,6 +200,135 @@
         }
       }
     },
+    "rate_limits": {
+      "type": "array",
+      "description": "Latest reading per rate-limit (RPM/TPM) window (gh-153). A capacity class distinct from quota windows: a fresh at-ceiling window floors the seat state at constrained without marking quota exhausted. status labels evidence: at_ceiling, headroom, reset_passed, stale, unknown; stale/unknown windows carry remaining_ratio null — never fabricated headroom.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "window_label",
+          "unit",
+          "window",
+          "limit",
+          "used",
+          "remaining",
+          "remaining_ratio",
+          "state",
+          "status",
+          "reset_at",
+          "observed_at",
+          "stale_after",
+          "fresh",
+          "provenance"
+        ],
+        "properties": {
+          "window_label": {
+            "type": "string"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "window": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "duration"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "rolling",
+                  "daily",
+                  "weekly",
+                  "monthly",
+                  "billing_period",
+                  "per_request",
+                  "unknown"
+                ]
+              },
+              "duration": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              }
+            }
+          },
+          "limit": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "used": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "remaining": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "remaining_ratio": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "state": {
+            "enum": [
+              "available",
+              "constrained",
+              "unknown"
+            ]
+          },
+          "status": {
+            "enum": [
+              "at_ceiling",
+              "headroom",
+              "reset_passed",
+              "stale",
+              "unknown"
+            ]
+          },
+          "reset_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stale_after": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "fresh": {
+            "type": "boolean"
+          },
+          "provenance": {
+            "$ref": "#/$defs/provenance"
+          }
+        }
+      }
+    },
     "signals": {
       "type": "array",
       "description": "Extensible capacity-signal list. quota_usage is the first signal type; later capacity classes add entries rather than migrating the snapshot shape.",
