@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import os
+import shlex
 import signal
 import sys
 import threading
@@ -16,7 +17,7 @@ from metewright.agents import (
     print_agents_status,
 )
 from metewright.alerts import resolve_alerts
-from metewright.api import availability_response, resolve_identity_key
+from metewright.api import availability_response, pick_document, resolve_identity_key
 from metewright.collection import configured_collections, run_collection_task
 from metewright.config import load_config, normalize_probe_config
 from metewright.derive import format_time, utc_now
@@ -36,6 +37,13 @@ log = logging.getLogger(__name__)
 
 DEFAULT_DB = "~/.metewright/metewright.db"
 DEFAULT_CONFIG = "~/.metewright/config.json"
+# Task-class shorthand for pick requirements; config `workloads` overrides/extends.
+DEFAULT_WORKLOAD_REQUIREMENTS = {
+    "design": {"model_tier": "heavy"},
+    "build": {"model_tier": "medium"},
+    "validate": {"model_tier": "light"},
+    "review": {"model_tier": "medium"},
+}
 STARTER_CONFIG = {
     "schema_version": "metewright.config.v1",
     "seats": [
@@ -47,6 +55,22 @@ STARTER_CONFIG = {
         }
     ],
 }
+
+
+def _pick_exclusion_summary(document) -> str:
+    """Aggregate why a pick found no candidates, plus earliest capacity reset."""
+    counts: dict[str, int] = {}
+    resets = []
+    for item in document.get("excluded", []):
+        for reason in item.get("reasons") or []:
+            counts[reason] = counts.get(reason, 0) + 1
+        if item.get("reset_at"):
+            resets.append(item["reset_at"])
+    parts = [f"{reason} x{n}" for reason, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    summary = "; ".join(parts)
+    if resets:
+        summary += f"{'; ' if summary else ''}earliest capacity reset at {min(resets)}"
+    return f" ({summary})" if summary else ""
 
 
 def print_json(document):
@@ -292,6 +316,26 @@ def build_parser():
     forecast_parser.add_argument(
         "--emit", action="store_true", help="journal quota_forecast observations for each computed forecast"
     )
+
+    pick_parser = subparsers.add_parser(
+        "pick", help="advisory seat pick; --command prints the launch command for the top candidate"
+    )
+    add_common_arguments(pick_parser)
+    pick_parser.add_argument("--providers", help="comma-separated provider allowlist for the pick")
+    pick_parser.add_argument(
+        "--workload",
+        help="task class to satisfy: built-in design|build|validate|review, or a name from config workloads",
+    )
+    pick_parser.add_argument("--model-tier", choices=["light", "medium", "heavy"], help="minimum seat model tier")
+    pick_parser.add_argument("--min-context", type=int, metavar="TOKENS", help="minimum seat context_tokens")
+    pick_parser.add_argument("--features", help="comma-separated required seat features")
+    pick_parser.add_argument(
+        "--command",
+        dest="pick_command",
+        action="store_true",
+        help="print the seat's partyline launch command instead of the pick document",
+    )
+    pick_parser.add_argument("--json", action="store_true", help="emit the full pick document as JSON")
 
     ship_parser = subparsers.add_parser(
         "ship", help="ship journaled observations to a central aggregation endpoint (outbox-style)"
@@ -853,6 +897,76 @@ def run(argv=None) -> int:
                             forecast_observation({"provider": provider, "account": account, "seat": seat}, key, result),
                         )
             print_json(forecasts)
+            return 0
+        if args.command == "pick":
+            request = {}
+            if args.providers:
+                providers = [item.strip() for item in args.providers.split(",") if item.strip()]
+                request["constraints"] = {"providers": providers}
+            requirements = {}
+            if args.workload:
+                named = config.get("workloads") or {}
+                if args.workload in named:
+                    requirements = dict(named[args.workload])
+                elif args.workload in DEFAULT_WORKLOAD_REQUIREMENTS:
+                    requirements = dict(DEFAULT_WORKLOAD_REQUIREMENTS[args.workload])
+                else:
+                    known = sorted(set(DEFAULT_WORKLOAD_REQUIREMENTS) | set(named))
+                    print(
+                        f"FAIL pick: unknown workload {args.workload!r}; known: {', '.join(known)}",
+                        file=sys.stderr,
+                    )
+                    return 2
+            if args.model_tier:
+                requirements["model_tier"] = args.model_tier
+            if args.min_context is not None:
+                requirements["min_context_tokens"] = args.min_context
+            if args.features:
+                requirements["features"] = [item.strip() for item in args.features.split(",") if item.strip()]
+            if requirements:
+                request["requirements"] = requirements
+            document = pick_document(store, config, request, utc_now())
+            if args.pick_command:
+                if not document["candidates"]:
+                    print(
+                        f"FAIL pick: no eligible candidates{_pick_exclusion_summary(document)}",
+                        file=sys.stderr,
+                    )
+                    return 2
+                top = document["candidates"][0]
+                partyline = top.get("partyline") or {}
+                command = partyline.get("command")
+                if not command:
+                    ident = top["identity"]
+                    print(
+                        "FAIL pick --command: seat "
+                        f"{ident['provider']}/{ident.get('account') or 'default'}/{ident['seat']}"
+                        " has no partyline.command configured",
+                        file=sys.stderr,
+                    )
+                    return 2
+                args_part = " ".join(shlex.quote(arg) for arg in partyline.get("unrestricted_args") or [])
+                print(f"{command} {args_part}".rstrip())
+                return 0
+            if args.json:
+                print_json(document)
+                return 0
+            for candidate in document["candidates"]:
+                ident = candidate["identity"]
+                partyline = candidate.get("partyline") or {}
+                command = (
+                    " ".join(
+                        [partyline["command"]] + [shlex.quote(arg) for arg in partyline.get("unrestricted_args") or []]
+                    )
+                    if partyline.get("command")
+                    else "-"
+                )
+                print(
+                    f"{candidate['rank']}. {ident['provider']}/{ident.get('account') or 'default'}/{ident['seat']}"
+                    f" score={candidate['score']} state={candidate['facts']['state']} command={command}"
+                )
+            if not document["candidates"]:
+                print(f"no eligible candidates{_pick_exclusion_summary(document)}")
             return 0
         if args.command == "ship":
             from metewright.ship import ship_observations

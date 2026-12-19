@@ -42,6 +42,7 @@ def seat_config_map(store, config: dict) -> dict:
             "seat": seat["seat"],
             "capabilities": seat.get("capabilities"),
             "plan": seat.get("plan") or seat.get("metadata"),
+            "partyline": seat.get("partyline"),
             "disabled": False,
             "source": "config",
         }
