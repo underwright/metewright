@@ -110,3 +110,79 @@ def test_forecast_observation_validates():
     assert obs["signal"]["type"] == "quota_forecast"
     assert obs["provenance"]["kind"] == "inferred"
     assert validate_observation(sanitize_observation(obs)) == []
+
+
+def _credit(days_ago, remaining, expires_at, pool="signup"):
+    obs = base_observation(
+        {"provider": "p", "account": "a", "seat": "s"},
+        {
+            "type": "credit_balance",
+            "unit": "credits",
+            "window": {"kind": "unknown", "duration": None},
+            "facts": {"remaining": remaining, "expires_at": expires_at, "pool": pool},
+        },
+        "probe",
+        "test",
+    )
+    obs["observed_at"] = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+    return obs
+
+
+def test_credit_forecast_projects_unspent_evaporation():
+    now = datetime.now(timezone.utc)
+    expires = (now + timedelta(days=3)).isoformat()
+    from metewright.forecast import credit_forecast
+
+    rows = credit_forecast([_credit(2, 130, expires), _credit(0, 120, expires)], now)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["status"] == "evaporation_projected"
+    assert abs(row["burn_rate_per_day"] - 5.0) < 0.1
+    assert abs(row["projected_evaporation"] - 105.0) < 0.5
+    assert "expire" in row["warning"] and "wasted" in row["warning"]
+
+
+def test_credit_forecast_missing_expiry_stays_unknown():
+    from metewright.forecast import credit_forecast
+
+    row = credit_forecast([_credit(0, 120, None)])[0]
+    assert row["status"] == "unknown_expiry"
+    assert row["projected_evaporation"] is None
+    assert "rollover is not assumed" in row["assumptions"][0]
+
+
+def test_credit_forecast_single_reading_assumes_zero_burn_with_explicit_assumption():
+    from metewright.forecast import credit_forecast
+
+    now = datetime.now(timezone.utc)
+    expires = (now + timedelta(days=2)).isoformat()
+    row = credit_forecast([_credit(0, 80, expires)], now)[0]
+    assert row["status"] == "evaporation_projected"
+    assert row["burn_rate_per_day"] is None
+    assert row["projected_evaporation"] == 80.0
+    assert "assumes zero burn" in row["assumptions"][0]
+
+
+def test_credit_forecast_topup_resets_burn_history_within_same_grant():
+    from metewright.forecast import credit_forecast
+
+    now = datetime.now(timezone.utc)
+    expires = (now + timedelta(days=2)).isoformat()
+    rows = [
+        _credit(4, 100, expires),
+        _credit(3, 150, expires),  # top-up: earlier burn is not part of this segment
+        _credit(1, 140, expires),
+    ]
+    row = credit_forecast(rows, now)[0]
+    assert abs(row["burn_rate_per_day"] - 5.0) < 0.1
+
+
+def test_credit_forecast_expired_positive_balance_warns_as_evaporated():
+    from metewright.forecast import credit_forecast
+
+    now = datetime.now(timezone.utc)
+    expired = (now - timedelta(hours=1)).isoformat()
+    row = credit_forecast([_credit(0, 80, expired)], now)[0]
+    assert row["status"] == "expired"
+    assert row["projected_evaporation"] == 80.0
+    assert "expired unused" in row["warning"]

@@ -108,7 +108,7 @@
         "type": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]*$",
-          "description": "Signal type. quota_usage, failure_observation, seat_state, and collector_health are v1 types; future capacity classes reuse this envelope."
+          "description": "Signal type. quota_usage, failure_observation, seat_state, collector_health, and credit_balance are v1 types; future capacity classes reuse this envelope."
         },
         "unit": {
           "type": ["string", "null"],
@@ -162,6 +162,51 @@
                   "reset_at": {
                     "type": ["string", "null"],
                     "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "credit_balance"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "unit": {
+                "enum": ["credits", "usd"],
+                "description": "Credit balance unit; credits or usd in v1."
+              },
+              "window": {
+                "properties": {
+                  "kind": {
+                    "enum": ["billing_period", "unknown"]
+                  }
+                }
+              },
+              "facts": {
+                "type": "object",
+                "required": ["remaining"],
+                "properties": {
+                  "remaining": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "description": "Unspent credit balance. Null means the balance is unknown."
+                  },
+                  "expires_at": {
+                    "type": ["string", "null"],
+                    "format": "date-time",
+                    "description": "When unspent credits evaporate. Null or omitted means expiry is unknown; it is never interpreted as rollover."
+                  },
+                  "pool": {
+                    "type": ["string", "null"],
+                    "minLength": 1,
+                    "description": "Operator/provider label distinguishing independent credit grants or wallets."
                   }
                 }
               }

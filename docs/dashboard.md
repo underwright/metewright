@@ -8,7 +8,9 @@ Each provider/account/seat row shows:
 
 - availability state (`available`, `constrained`, `exhausted`, `expired`, `disabled`, or `unknown`);
 - freshness/staleness, with stale rows visually de-emphasized;
-- countdown to reset plus the factual reset timestamp when known;
+- countdown to quota reset plus the factual reset timestamp when known, alongside separate
+  use-it-or-lose-it credit expiry countdowns labeled `credit <pool> expires` (expiry is capacity
+  evaporation, not reset/recovery);
 - latest observation time and provenance badge;
 - deterministic burn rate and predicted exhaustion, explicitly labeled as inference;
 - manual attestation controls for `available`, `exhausted`, and `disabled`, with an optional reset time.
@@ -93,4 +95,5 @@ Validate rendering, fixture state coverage, stale/unknown handling, inference la
 
 ```bash
 python scripts/validate_dashboard.py
+python scripts/validate_credit_expiry.py   # credit expiry facts/inference surfaced distinctly (gh-154)
 ```

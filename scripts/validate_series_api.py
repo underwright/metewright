@@ -229,7 +229,7 @@ def main():
         )
         try:
             started = False
-            for _ in range(50):
+            for _ in range(150):
                 if server.poll() is not None:
                     break
                 try:

@@ -31,6 +31,9 @@ jobs:
       - name: Run observation validation harness
         run: python scripts/validate_observation.py
 
+      - name: Run credit-expiry validation harness
+        run: python scripts/validate_credit_expiry.py
+
       - name: Run service scaffold validation harness
         run: python scripts/validate_service_scaffold.py
 

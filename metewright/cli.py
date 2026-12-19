@@ -146,13 +146,14 @@ def print_quotas(document):
     if not document["seats"]:
         print("(no seats configured/observed)")
         return
-    header = f"{'SEAT':<40} {'STATE':<12} {'WINDOW':<22} {'QUOTA':<28} {'RESET':<26} {'AVAIL':<26} FRESH"
+    header = f"{'SEAT':<40} {'STATE':<12} {'WINDOW':<22} {'QUOTA':<28} {'RESET':<26} {'EXPIRY':<26} {'AVAIL':<26} FRESH"
     print(header)
     print("-" * len(header))
     for row in document["seats"]:
         print(
             f"{row['seat']:<40} {str(row['state']):<12} {str(row.get('window', '-')):<22} {str(row['quota']):<28} "
-            f"{str(row['reset_at']):<26} {str(row.get('avail', '-')):<26} {row['freshness']}"
+            f"{str(row['reset_at']):<26} {str(row.get('expires_at', '-')):<26} "
+            f"{str(row.get('avail', '-')):<26} {row['freshness']}"
         )
 
 
@@ -294,9 +295,21 @@ def build_parser():
     attest_parser.add_argument("--account")
     attest_parser.add_argument("--seat", required=True)
     attest_parser.add_argument(
-        "--state", choices=["available", "constrained", "exhausted", "expired", "disabled", "unknown"], required=True
+        "--signal-type",
+        choices=["seat_state", "credit_balance"],
+        default="seat_state",
+        help="signal to attest (default: seat_state)",
+    )
+    attest_parser.add_argument(
+        "--state", choices=["available", "constrained", "exhausted", "expired", "disabled", "unknown"]
     )
     attest_parser.add_argument("--reset-at")
+    attest_parser.add_argument("--remaining", type=float, help="credit_balance: unspent credit balance")
+    attest_parser.add_argument("--expires-at", help="credit_balance: ISO timestamp when unspent credits evaporate")
+    attest_parser.add_argument("--pool", help="credit_balance: credit grant/wallet label")
+    attest_parser.add_argument(
+        "--unit", choices=["credits", "usd"], default="credits", help="credit_balance: balance unit (default: credits)"
+    )
     attest_parser.add_argument("--stale-seconds", type=int, default=3600)
     attest_parser.add_argument("--reason", default="operator attestation")
 
@@ -822,17 +835,32 @@ def run(argv=None) -> int:
                 "harness": None,
                 "stale_seconds": args.stale_seconds,
             }
-            observation = base_observation(
-                options,
-                {
+            if args.signal_type == "seat_state":
+                if args.state is None:
+                    print("FAIL attest: --state is required for --signal-type seat_state", file=sys.stderr)
+                    return 2
+                signal_doc = {
                     "type": "seat_state",
                     "unit": None,
                     "window": None,
                     "facts": {"state": args.state, "reset_at": args.reset_at, "reason": args.reason},
-                },
-                "manual",
-                "operator-cli",
-            )
+                }
+            else:
+                if args.remaining is None:
+                    print("FAIL attest: --remaining is required for --signal-type credit_balance", file=sys.stderr)
+                    return 2
+                signal_doc = {
+                    "type": "credit_balance",
+                    "unit": args.unit,
+                    "window": {"kind": "unknown", "duration": None},
+                    "facts": {
+                        "remaining": args.remaining,
+                        "expires_at": args.expires_at,
+                        "pool": args.pool,
+                        "reason": args.reason,
+                    },
+                }
+            observation = base_observation(options, signal_doc, "manual", "operator-cli")
             outcome = ingest_validated(store, observation)
             print_json(outcome)
             return 0 if outcome["accepted"] else 2
@@ -873,7 +901,13 @@ def run(argv=None) -> int:
             print_json({"policy": policy, **summary})
             return 0
         if args.command == "forecast":
-            from metewright.forecast import compute_forecast, forecast_observation, forecast_series, series_window_key
+            from metewright.forecast import (
+                compute_forecast,
+                credit_forecast,
+                forecast_observation,
+                forecast_series,
+                series_window_key,
+            )
 
             identities = sorted(store.seat_observations())
             forecasts = []
@@ -896,6 +930,16 @@ def run(argv=None) -> int:
                             store,
                             forecast_observation({"provider": provider, "account": account, "seat": seat}, key, result),
                         )
+                for credit in credit_forecast(observations):
+                    forecasts.append(
+                        {
+                            "provider": provider,
+                            "account": account,
+                            "seat": seat,
+                            "window": {"unit": credit.get("unit"), "kind": "credit_expiry", "duration": None},
+                            **credit,
+                        }
+                    )
             print_json(forecasts)
             return 0
         if args.command == "pick":

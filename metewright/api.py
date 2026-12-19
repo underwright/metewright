@@ -11,6 +11,7 @@ from metewright.derive import (
     parse_time,
     snapshot_document,
 )
+from metewright.forecast import credit_forecast
 from metewright.predict import WINDOW as BURN_WINDOW
 from metewright.predict import analyze_burn_rate
 from metewright.registry import AGENTS
@@ -196,11 +197,24 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
         seat_observations = grouped.get(key, [])
         derived = derive_state(seat_observations, now)
         latest_quota = latest_fresh_quota(seat_observations, now)
+        credit_rows = credit_forecast(seat_observations, now)
         facts = {
             "state": derived["state"],
             "fresh": latest_quota is not None,
             "usage": None,
         }
+        if credit_rows:
+            facts["credits"] = [
+                {
+                    "pool": row["pool"],
+                    "unit": row["unit"],
+                    "remaining": row["remaining"],
+                    "expires_at": row["expires_at"],
+                    "observed_at": row["observed_at"],
+                    "fresh": row["fresh"],
+                }
+                for row in credit_rows
+            ]
         timeline = []
         projected_exhausted_at = None
         burn_rate_per_hour = None
@@ -242,6 +256,18 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
                     )
         else:
             assumptions.append("no fresh quota usage evidence")
+        for credit in credit_rows:
+            expires_at = credit.get("expires_at")
+            if not isinstance(expires_at, str):
+                continue
+            try:
+                expires_time = parse_time(expires_at, "credit.expires_at")
+            except ValueError:
+                continue
+            if now <= expires_time <= horizon_end:
+                timeline.append(
+                    {"at": expires_at, "event": "credit_expiry", "type": "fact", "pool": credit.get("pool")}
+                )
         timeline.sort(key=lambda item: parse_time(item["at"], "timeline.at"))
         seats.append(
             {
@@ -254,6 +280,7 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
                     "confidence": confidence,
                     "window_seconds": inference_window_seconds,
                     "assumptions": assumptions,
+                    "credit_evaporation": credit_rows,
                 },
                 "timeline": timeline,
             }

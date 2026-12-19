@@ -141,6 +141,7 @@ def status_document(store, config: dict) -> dict:
                 "state": snapshot["state"]["value"],
                 "reset_at": snapshot["reset_at"]["value"],
                 "windows": snapshot["windows"],
+                "credits": snapshot["credits"],
                 "availability": snapshot["availability"],
                 "capabilities": seat_config.get("capabilities"),
                 "plan": seat_config.get("plan"),
@@ -194,6 +195,23 @@ def quotas_document(store, config: dict) -> dict:
         availability = seat.get("availability") or {}
         avail = availability.get("at") or availability.get("basis") or "-"
 
+        def window_key(unit, window, facts):
+            window = window or {}
+            facts = facts or {}
+            return (
+                unit,
+                window.get("kind"),
+                window.get("duration"),
+                facts.get("group"),
+                facts.get("limit_kind"),
+                facts.get("model"),
+            )
+
+        window_states = {
+            window_key(window.get("unit"), window.get("window"), window.get("facts")): window.get("state")
+            for window in seat.get("windows") or []
+        }
+
         if quotas:
             for quota in quotas:
                 facts = quota["signal"].get("facts", {})
@@ -213,23 +231,54 @@ def quotas_document(store, config: dict) -> dict:
                 lines.append(
                     {
                         "seat": label,
+                        "type": "quota",
                         "state": seat.get("state"),
+                        "signal_state": window_states.get(
+                            window_key(quota["signal"].get("unit"), quota["signal"].get("window"), facts),
+                            seat.get("state"),
+                        ),
                         "window": window_label(quota["signal"]),
                         "quota": quota_str,
                         "reset_at": reset,
+                        "expires_at": "-",
                         "avail": avail,
                         "freshness": fresh,
                         "observations": seat.get("observation_count", 0),
                     }
                 )
-        else:
+        for credit in seat.get("credits") or []:
+            remaining = credit.get("remaining")
+            unit = credit.get("unit") or "credits"
+            if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
+                balance = f"{remaining:g} {unit} remaining"
+            else:
+                balance = f"{unit} balance unknown"
             lines.append(
                 {
                     "seat": label,
+                    "type": "credit",
                     "state": seat.get("state"),
+                    "signal_state": credit.get("state") or "unknown",
+                    "window": f"credit/{credit.get('pool') or 'credits'}",
+                    "quota": balance,
+                    "reset_at": "-",
+                    "expires_at": credit.get("expires_at") or "unknown",
+                    "avail": avail,
+                    "freshness": fresh,
+                    "observations": seat.get("observation_count", 0),
+                }
+            )
+        if not quotas and not (seat.get("credits") or []):
+            lines.append(
+                {
+                    "seat": label,
+                    "type": "seat",
+                    "state": seat.get("state"),
+                    "signal_state": seat.get("state"),
                     "window": "-",
                     "quota": "-",
                     "reset_at": seat.get("reset_at") or "-",
+                    "expires_at": "-",
                     "avail": avail,
                     "freshness": fresh,
                     "observations": seat.get("observation_count", 0),

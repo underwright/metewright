@@ -58,7 +58,11 @@ def main():
     schema = load_json(SCHEMA_PATH)
     failures = 0
 
-    positive = [OBSERVATIONS_DIR / "valid-quota-usage.json", *sorted((OBSERVATIONS_DIR / "taxonomy").glob("*.json"))]
+    positive = [
+        OBSERVATIONS_DIR / "valid-quota-usage.json",
+        OBSERVATIONS_DIR / "valid-credit-balance.json",
+        *sorted((OBSERVATIONS_DIR / "taxonomy").glob("*.json")),
+    ]
     for path in positive:
         errors = validate_document(load_json(path), schema)
         failures += not report(f"positive schema {path.name}", not errors, "; ".join(errors))
@@ -67,6 +71,7 @@ def main():
         OBSERVATIONS_DIR / "invalid-missing-provenance.json",
         OBSERVATIONS_DIR / "invalid-failure-class.json",
         OBSERVATIONS_DIR / "invalid-stale-before-observed.json",
+        OBSERVATIONS_DIR / "invalid-credit-missing-remaining.json",
     ]
     for path in negative:
         errors = validate_document(load_json(path), schema)

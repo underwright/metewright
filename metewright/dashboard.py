@@ -32,6 +32,7 @@ def dashboard_rows(store, config, now):
                 "state": seat["state"],
                 "reset_at": seat["reset_at"],
                 "windows": seat.get("windows", []),
+                "credits": seat.get("credits", []),
                 "provenance": seat.get("latest_provenance") or seat["provenance"],
                 "freshness": seat["freshness"],
                 "latest_observed_at": seat["latest_observed_at"],
@@ -112,6 +113,13 @@ def render_row(row, now):
             f'<div><span class="muted">{html.escape(str(window.get("window_label") or "reset"))} '
             f"{html.escape(pct)}</span>"
             f'<span data-countdown="{window_reset}">{html.escape(_countdown(window.get("reset_at"), now))}</span></div>'
+        )
+    for credit in (row.get("credits") or [])[:2]:
+        expiry = html.escape(str(credit.get("expires_at") or ""), quote=True)
+        pool = html.escape(str(credit.get("pool") or "credits"))
+        window_cells += (
+            f'<div><span class="muted">credit {pool} expires </span>'
+            f'<span data-countdown="{expiry}">{html.escape(_countdown(credit.get("expires_at"), now))}</span></div>'
         )
     lines = [
         f'<tr class="seat-row state-{state_html} {row_class}">',
