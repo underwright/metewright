@@ -52,6 +52,8 @@ The v1 surface is intentionally small and orchestrator-neutral:
 - `GET /v1/allocations/{allocation_id}` — query lease facts and consumption attribution by allocation ID.
 - `POST /v1/allocations/{allocation_id}/release` — idempotently release an active lease.
 - `POST /v1/allocations/{allocation_id}/consumption` — append actual incremental consumption, including zero.
+- `POST /v1/allocations/{allocation_id}/fit` — journal an orchestrator-reported fit/outcome signal
+  (`capability_signal`, foreign provenance) for the allocation's seat; it nudges pick ranking only (gh-158).
 - `GET /v1/seats` — enumerate configured + observed seat identities with current state,
   per-window `windows`, freshness, and `latest_observed_at` (schema `metewright.seats.v1`).
 - `GET /v1/seats/{provider}/{seat}/series` — one usage series per quota window
@@ -183,6 +185,42 @@ parallel workers do not overcommit the same remaining capacity. Expired leases s
 automatically. Consumption reports are incremental factual capacity attribution keyed only by `allocation_id`;
 task quality and outcome attribution remain the orchestrator's job. The join contract and examples are in
 [`allocation-leases.md`](allocation-leases.md). Validate them with `python scripts/validate_allocation.py`.
+
+## Outcome-refined capability fit (foreign provenance)
+
+Metewright never evaluates quality. Orchestrators that do can report what they saw back against the
+allocation that ran the work:
+
+```http
+POST /v1/allocations/{allocation_id}/fit
+{"orchestrator": "omnigent@prod", "outcome": "success", "task_class": "refactor-L", "model": "claude-sonnet"}
+```
+
+Fields: `orchestrator` (required, non-secret id), `outcome` (`success` | `partial` | `failure`), optional `fit`
+(0–1; defaults from outcome as 1 / 0.5 / 0), `task_class`, `model`, `note`, `observed_at`, and `ttl_seconds`
+(default 7 days, max 90 days). Write auth applies, as for consumption. The report is journaled as a
+`capability_signal` observation for the allocation's seat with `provenance.kind = "inferred"` and
+`provenance.source = "orchestrator:<id>"`; `observer` is null so a fit report never attests topology. Identical
+re-posts are idempotent (`200`, `status: duplicate`). Unknown allocations are `404`; malformed reports `422`.
+
+How it is used:
+
+- **Declared capabilities stay the hard gate.** `requirements` exclusions are computed from declared
+  `seats[].capabilities` exactly as before; a high-fit seat that fails a requirement is still excluded.
+- **Fit adjusts ranking only.** Among eligible candidates, the mean `fit` of fresh signals adds
+  `0.2 × (fit − 0.5)` to the score (±0.1 max, absent = 0). That is smaller than the gap between seat states, so
+  fit reorders peers but cannot lift a constrained seat over an available one. Each candidate carries
+  `inference.reported_fit` (model `foreign-fit-mean/v1`, `provenance.kind = "foreign"`, sources, score,
+  `rank_adjustment`, `sample_count`, `stale_count`) and a `reported_fit_positive|negative` reason. It is never
+  placed under `facts`.
+- **Freshness.** A signal past its `stale_after` (or dated beyond clock-skew tolerance in the future) is counted
+  in `stale_count` and contributes nothing to `fit_score` or ranking. Retention pruning treats fit signals like
+  any other observation.
+- **Seat detail.** `GET /v1/seats/{provider}/{seat}` adds `declared_capabilities` (`type: fact`,
+  `provenance.kind: declared`) and `reported_fit` (`type: inference`, `provenance.kind: foreign`, with the latest
+  five fresh signals and their per-signal provenance) as separate blocks.
+
+Validate with `python scripts/validate_capability_fit.py`.
 
 ## Prediction semantics
 

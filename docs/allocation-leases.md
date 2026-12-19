@@ -79,7 +79,7 @@ Omnigent records:    allocation_id → task outcome, quality signals
 Join:                value = outcome / consumption
 ```
 
-Metewright owns consumption/capacity attribution only. It does not store task quality, outcome scores, prompts, or orchestrator-owned performance judgments.
+Metewright owns consumption/capacity attribution only. It does not evaluate task quality, compute outcome scores, or store prompts. Orchestrators may *report* their own fit/outcome judgment back with `POST /v1/allocations/{allocation_id}/fit`; Metewright journals it as foreign-provenance inference (`provenance.source = orchestrator:<id>`) that nudges pick ranking and never overrides declared capability gates — see [`http-api.md`](http-api.md#outcome-refined-capability-fit-foreign-provenance) and `python scripts/validate_capability_fit.py`.
 
 Validate lease issue, overcommit prevention, expiry, release, zero/positive reporting, negative input handling, and the OpenAPI contract with:
 
