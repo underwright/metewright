@@ -46,6 +46,9 @@ def seat_config_map(store, config: dict) -> dict:
             "disabled": False,
             "source": "config",
         }
+        if seat.get("fair_share") is not None:
+            # gh-161: config-only, opt-in fair-share policy for pooled seats.
+            merged[key]["fair_share"] = seat["fair_share"]
     for key, row in seat_registry_map(store).items():
         base = merged.get(key, {"provider": key[0], "account": key[1], "seat": key[2]})
         merged[key] = {
@@ -124,6 +127,10 @@ def _compute_entry(snapshot: dict, now) -> dict | None:
         "stale_after": latest["stale_after"],
         "fresh": now <= parse_time(latest["stale_after"], "stale_after"),
     }
+def _seat_consumers(store, seat_config, key, now):
+    from metewright.api import seat_consumers_document  # api imports this module
+
+    return seat_consumers_document(store, seat_config, key, now)
 
 
 def status_document(store, config: dict) -> dict:
@@ -150,25 +157,28 @@ def status_document(store, config: dict) -> dict:
                 capacity_observations, key=lambda item: parse_time(item["observed_at"], "observed_at")
             )
         seat_config = seat_configs.get(key, {})
-        seats.append(
-            {
-                "identity": {"provider": provider, "account": account, "seat": seat},
-                "state": snapshot["state"]["value"],
-                "reset_at": snapshot["reset_at"]["value"],
-                "windows": snapshot["windows"],
-                "credits": snapshot["credits"],
-                "availability": snapshot["availability"],
-                "capabilities": seat_config.get("capabilities"),
-                "plan": seat_config.get("plan"),
-                "source": seat_config.get("source", "observed"),
-                "provenance": snapshot["state"]["provenance"],
-                "latest_provenance": latest_observation["provenance"] if latest_observation else None,
-                "freshness": freshness_document(snapshot, now),
-                "observation_count": observed_info["observation_count"],
-                "latest_observed_at": observed_info["latest_observed_at"],
-                "compute": _compute_entry(snapshot, now),
-            }
-        )
+        seat_entry = {
+            "identity": {"provider": provider, "account": account, "seat": seat},
+            "state": snapshot["state"]["value"],
+            "reset_at": snapshot["reset_at"]["value"],
+            "windows": snapshot["windows"],
+            "credits": snapshot["credits"],
+            "availability": snapshot["availability"],
+            "capabilities": seat_config.get("capabilities"),
+            "plan": seat_config.get("plan"),
+            "source": seat_config.get("source", "observed"),
+            "provenance": snapshot["state"]["provenance"],
+            "latest_provenance": latest_observation["provenance"] if latest_observation else None,
+            "freshness": freshness_document(snapshot, now),
+            "observation_count": observed_info["observation_count"],
+            "latest_observed_at": observed_info["latest_observed_at"],
+            "compute": _compute_entry(snapshot, now),
+        }
+        # gh-161: per-consumer breakdown only for shared seats with config or attributed leases.
+        consumers = _seat_consumers(store, seat_config, key, now)
+        if consumers is not None:
+            seat_entry["consumers"] = consumers
+        seats.append(seat_entry)
     document = {
         "schema_version": "metewright.status.v1",
         "generated_at": utc_now(),

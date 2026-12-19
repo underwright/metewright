@@ -10,6 +10,7 @@ from opentelemetry.trace import Status, StatusCode
 
 from metewright.agents import agents_status_document, validate_required
 from metewright.api import (
+    allocations_document,
     availability_response,
     disable_seat,
     fit_observation,
@@ -20,6 +21,7 @@ from metewright.api import (
     register_seat,
     resolve_identity_key,
     seat_detail_document,
+    seat_consumers_document,
     validate_annotate_request,
     validate_consumption_report,
     validate_fit_report,
@@ -188,6 +190,7 @@ def make_handler(store, config, config_path=None):
                     "/v1/config",
                     "/v1/probes",
                     "/v1/metrics",
+                    "/v1/allocations",
                 }
                 and not allocation_lookup
                 and not series_lookup
@@ -219,6 +222,27 @@ def make_handler(store, config, config_path=None):
             if parsed.path == "/v1/probes":
                 self._send_json(200, probes_document(), "private, max-age=60")
                 return
+            if parsed.path == "/v1/allocations":
+                status_filter = query.get("status", [None])[0]
+                if status_filter is not None and status_filter not in {"active", "released", "expired"}:
+                    self._send_json(
+                        400, {"error": "invalid_status_filter", "detail": "status must be active, released, or expired"}
+                    )
+                    return
+                self._send_json(
+                    200,
+                    allocations_document(
+                        store,
+                        now,
+                        provider=query.get("provider", [None])[0],
+                        account=query.get("account", [None])[0],
+                        seat=query.get("seat", [None])[0],
+                        consumer=query.get("consumer", [None])[0],
+                        status=status_filter,
+                    ),
+                    "no-store",
+                )
+                return
             if seat_lookup:
                 provider = unquote(path_parts[2])
                 seat = unquote(path_parts[3])
@@ -231,7 +255,11 @@ def make_handler(store, config, config_path=None):
                 if seat_config is None:
                     self._send_json(404, {"error": "seat_not_found"})
                     return
-                self._send_json(200, seat_detail_document(store, seat_config, key, now), "private, no-cache")
+                seat_document = seat_detail_document(store, seat_config, key, now)
+                consumers = seat_consumers_document(store, seat_config, key, now)
+                if consumers is not None:
+                    seat_document["consumers"] = consumers
+                self._send_json(200, seat_document, "private, no-cache")
                 return
             if series_lookup:
                 provider = unquote(path_parts[2])
