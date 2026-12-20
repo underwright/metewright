@@ -132,3 +132,46 @@ def test_scan_cache_empty_rows():
     scan = cache.scan_for(("p", None, "s"), [])
     assert scan.rows == []
     assert scan.topology == []
+
+
+def test_scan_extension_through_live_store_ingest(tmp_path):
+    """End-to-end: rows ingested between status computations extend the cached
+    scan, and the document derived through the extension path is byte-identical
+    to a fresh scan of the same rows."""
+    import json
+
+    from metewright.derive import snapshot_document, utc_now
+    from metewright.service import _SCAN_CACHE, status_document
+    from metewright.store import SqliteStore
+
+    store = SqliteStore(str(tmp_path / "t.db"))
+    key = ("p", None, "s")
+
+    def make(index, ts, used):
+        return {
+            "schema_version": "metewright.observation.v1",
+            "observation_id": f"o{index}",
+            "idempotency_key": f"k{index}",
+            "identity": {"provider": "p", "account": None, "seat": "s", "observer": {"node": "n", "harness": "h"}},
+            "provenance": {"kind": "probe", "source": "t"},
+            "observed_at": ts,
+            "stale_after": "2027-01-01T00:00:00Z",
+            "signal": {
+                "type": "quota_usage",
+                "unit": "requests",
+                "window": {"kind": "rolling", "duration": "PT5H"},
+                "facts": {"used": used, "limit": 100, "reset_at": "2026-12-02T00:00:00Z"},
+            },
+        }
+
+    for index in range(1, 5):
+        store.ingest(make(index, f"2026-12-01T0{index}:00:00Z", index * 10))
+    status_document(store, {})
+    for index in range(5, 9):
+        store.ingest(make(index, f"2026-12-01T1{index - 4}:30:00Z", index * 10))
+
+    rows = store.observations_for_identity("p", None, "s")
+    now = utc_now()
+    reference = snapshot_document(key, rows, now)
+    extended = snapshot_document(key, rows, now, _scan=_SCAN_CACHE.scan_for(key, rows))
+    assert json.dumps(reference, sort_keys=True) == json.dumps(extended, sort_keys=True)
