@@ -91,6 +91,9 @@ jobs:
       - name: Run validation-metrics harness
         run: python scripts/validate_metrics.py
 
+      - name: Run metrics-scaling validation harness
+        run: python scripts/validate_metrics_scaling.py
+
       - name: Run reset-time validation harness
         run: python scripts/validate_reset_times.py
 

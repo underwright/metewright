@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
 from metewright.predict import analyze_burn_rate
 
@@ -71,11 +72,26 @@ def parse_time(value, label="timestamp") -> datetime:
     if not isinstance(value, str):
         raise ValueError(f"{label} must be a string")
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = _parse_iso_cached(value)
     except ValueError as exc:
         raise ValueError(f"{label} is not ISO-8601: {value}") from exc
     if parsed.tzinfo is None:
         raise ValueError(f"{label} must include a timezone: {value}")
+    return parsed
+
+
+@lru_cache(maxsize=262144)
+def _parse_iso_cached(value: str) -> datetime:
+    # Timestamps are re-parsed many times per request across the derivation
+    # scans (derive_state, capacity grouping, topology, prediction). The parse
+    # is a pure function of the string and datetimes are immutable, so memoize
+    # it: this was the dominant CPU cost of status/metrics on large journals.
+    # Bounded cache; lru_cache never caches exceptions, so invalid input still
+    # raises on every call. Naive datetimes are returned unconverted so the
+    # caller can raise its labelled error; aware ones are normalized to UTC.
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        return parsed
     return parsed.astimezone(timezone.utc)
 
 

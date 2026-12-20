@@ -28,9 +28,17 @@ def parse_time(value, label):
     return parsed
 
 
+@lru_cache(maxsize=1)
+def _observation_validator() -> Draft202012Validator:
+    # Validator construction (schema resolution + format checker wiring) is far
+    # more expensive than validation itself and the instance is stateless and
+    # reusable, so build it once per process. Callers validating whole journals
+    # (metrics replay, ingest bursts) depend on this.
+    return Draft202012Validator(observation_schema(), format_checker=FormatChecker())
+
+
 def validate_observation(document) -> list[str]:
-    validator = Draft202012Validator(observation_schema(), format_checker=FormatChecker())
-    errors = sorted(validator.iter_errors(document), key=lambda error: list(error.path))
+    errors = sorted(_observation_validator().iter_errors(document), key=lambda error: list(error.path))
     messages = [f"{'/'.join(map(str, error.path)) or '<root>'}: {error.message}" for error in errors]
     if isinstance(document, dict):
         try:

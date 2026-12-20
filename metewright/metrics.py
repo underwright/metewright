@@ -1,5 +1,6 @@
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
 from metewright.derive import CAPACITY_SIGNAL_TYPES, observation_state
 from metewright.validation import validate_observation
@@ -14,9 +15,16 @@ def parse_time(value, path):
     if not isinstance(value, str) or not value:
         raise ValueError(f"{path} must be an RFC3339 timestamp string")
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+        return _parse_iso_cached(value)
     except ValueError as exc:
         raise ValueError(f"{path} must be an RFC3339 timestamp: {value}") from exc
+
+
+@lru_cache(maxsize=262144)
+def _parse_iso_cached(value: str):
+    # Same reasoning as derive._parse_iso_cached: reset-window and freshness
+    # scans re-parse the same observation timestamps several times per request.
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
 def require_list(document, field):
@@ -26,7 +34,15 @@ def require_list(document, field):
     return value
 
 
-def validate_replay(document):
+def validate_replay(document, *, deep_validate_observations=True):
+    """Structural validation of a replay document.
+
+    deep_validate_observations runs full JSON-schema validation on every
+    observation. Keep it enabled for external replay files (untrusted input);
+    pass False when the replay was built from the local journal, whose rows
+    were already schema-validated at ingest time — re-validating them on every
+    metrics request is redundant work that scales linearly with journal size.
+    """
     if not isinstance(document, dict):
         raise ValueError("metrics replay root must be an object")
     if document.get("schema_version") != REPLAY_SCHEMA:
@@ -37,10 +53,11 @@ def validate_replay(document):
     forecast_evaluations = require_list(document, "forecast_evaluations")
     allocation_events = require_list(document, "allocation_events")
     consumption_reports = require_list(document, "consumption_reports")
-    for index, observation in enumerate(observations):
-        errors = validate_observation(observation)
-        if errors:
-            raise ValueError(f"observations[{index}] is invalid: " + "; ".join(errors))
+    if deep_validate_observations:
+        for index, observation in enumerate(observations):
+            errors = validate_observation(observation)
+            if errors:
+                raise ValueError(f"observations[{index}] is invalid: " + "; ".join(errors))
     for index, event in enumerate(decision_events):
         if not isinstance(event, dict):
             raise ValueError(f"decision_events[{index}] must be an object")
@@ -269,8 +286,8 @@ def allocation_metrics(events, reports):
     }
 
 
-def compute_metrics(replay):
-    validated = validate_replay(replay)
+def compute_metrics(replay, *, deep_validate_observations=True):
+    validated = validate_replay(replay, deep_validate_observations=deep_validate_observations)
     observations = validated["observations"]
     decision_events = validated["decision_events"]
     forecast_evaluations = validated["forecast_evaluations"]
@@ -328,6 +345,13 @@ def evaluate_forecasts(observations, generated_at, tolerance_seconds=FORECAST_EV
     """
     ordered = sorted(observations, key=lambda item: item.get("observed_at") or "")
     capacity = [item for item in ordered if (item.get("signal") or {}).get("type") in CAPACITY_SIGNAL_TYPES]
+    # Index capacity observations by seat identity once: pairing then scans only
+    # same-seat candidates instead of nesting every forecast over every capacity
+    # observation (O(F x C), which dominated metrics latency on large journals).
+    capacity_by_key = defaultdict(list)
+    for candidate in capacity:
+        identity = candidate.get("identity") or {}
+        capacity_by_key[(identity.get("provider"), identity.get("account"), identity.get("seat"))].append(candidate)
     evaluations = []
     for forecast in ordered:
         if (forecast.get("signal") or {}).get("type") != "quota_forecast":
@@ -341,10 +365,7 @@ def evaluate_forecasts(observations, generated_at, tolerance_seconds=FORECAST_EV
         key = (identity.get("provider"), identity.get("account"), identity.get("seat"))
         window_key = _forecast_window_key(forecast)
         observed_at = None
-        for candidate in capacity:
-            other = candidate.get("identity") or {}
-            if (other.get("provider"), other.get("account"), other.get("seat")) != key:
-                continue
+        for candidate in capacity_by_key.get(key, ()):
             if (candidate.get("observed_at") or "") <= emitted_at:
                 continue
             if _is_exhaustion_evidence(candidate, window_key):

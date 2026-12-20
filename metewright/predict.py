@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from statistics import pstdev
 
 MODEL = "deterministic-burn-rate/v1"
@@ -6,6 +7,14 @@ WINDOW = timedelta(hours=6)
 
 
 def parse_time(value):
+    # Memoized: derivation/prediction scans re-parse the same timestamps many
+    # times per request (see derive._parse_iso_cached); a pure function of the
+    # input string, and datetimes are immutable.
+    return _parse_iso_cached(value)
+
+
+@lru_cache(maxsize=262144)
+def _parse_iso_cached(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
