@@ -266,18 +266,25 @@ def main():
             text=True,
         )
         try:
+            # Deadline-based readiness: the fixed 50-iteration loop this replaces
+            # gave the service only ~5s to start — not enough on a loaded host
+            # (observed intermittent FAIL locally) — and it stopped retrying after
+            # any non-200 response instead of only on success.
             started = False
-            for _ in range(50):
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
                 if server.poll() is not None:
                     break
                 try:
                     # /v1/probes is not a journaled decision endpoint — safe for
                     # readiness polling without skewing the event count.
                     code, _ = request_json(base + "/v1/probes")
-                    started = code == 200
-                    break
+                    if code == 200:
+                        started = True
+                        break
                 except (OSError, json.JSONDecodeError):
-                    time.sleep(0.1)
+                    pass
+                time.sleep(0.2)
             failures += not report("positive: service starts for live pipeline run", started)
             if started:
                 for index, used in enumerate((10, 20, 30, 40)):
