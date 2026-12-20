@@ -108,7 +108,8 @@ Notes:
   read a slow first response as a hang.
 - **Memory scales with the live journal**: the store caches decoded observation
   payloads (immutable rows, keyed by sequence) so repeat reads stay fast on
-  large journals. Expect resident memory roughly proportional to journal size;
+  large journals, and the serving path caches per-seat derivation scans on top
+  of them. Expect resident memory roughly proportional to journal size;
   `metewright prune` reclaims both. If the journal grows unbounded, retention
   is the lever — not a service restart.
 - **Concurrent load**: the server is thread-per-connection. A slow endpoint

@@ -2,16 +2,21 @@ import logging
 import time
 
 from metewright.derive import (
-    CAPACITY_SIGNAL_TYPES,
     freshness_document,
     latest_capacity_signals,
     parse_time,
     snapshot_document,
 )
 from metewright.derive import utc_now as utc_now_dt
+from metewright.evidence import ScanCache
 from metewright.store import utc_now
 
 log = logging.getLogger(__name__)
+
+# Incremental per-seat scan cache shared across requests (gh-172): rows are
+# annotated once per journal row ever instead of once per request. Validity
+# is self-verifying per request — see ScanCache.
+_SCAN_CACHE = ScanCache()
 
 
 def window_label(signal):
@@ -142,13 +147,13 @@ def status_document(store, config: dict) -> dict:
         key = (provider, account, seat)
         observed_info = observed.get(key, {"observation_count": 0, "latest_observed_at": None})
         observations = store.observations_for_identity(provider, account, seat)
-        snapshot = snapshot_document(key, observations, now)
-        capacity_observations = [item for item in observations if item["signal"]["type"] in CAPACITY_SIGNAL_TYPES]
+        scan = _SCAN_CACHE.scan_for(key, observations)
+        snapshot = snapshot_document(key, observations, now, _scan=scan)
         latest_observation = None
-        if capacity_observations:
-            latest_observation = max(
-                capacity_observations, key=lambda item: parse_time(item["observed_at"], "observed_at")
-            )
+        if scan.capacity_rows:
+            # max ties go to the first row in journal order, as before; the
+            # scan's pre-parsed timestamps are the same values.
+            latest_observation = max(scan.capacity_rows, key=lambda row: row.observed_at).observation
         seat_config = seat_configs.get(key, {})
         seats.append(
             {
@@ -204,7 +209,8 @@ def quotas_document(store, config: dict) -> dict:
         ident = seat["identity"]
         label = "/".join([x for x in [ident.get("provider"), ident.get("account"), ident.get("seat")] if x])
         obs = store.observations_for_identity(ident["provider"], ident.get("account"), ident["seat"])
-        signals = latest_capacity_signals(obs)
+        scan = _SCAN_CACHE.scan_for((ident["provider"], ident.get("account"), ident["seat"]), obs)
+        signals = latest_capacity_signals(obs, _scan=scan)
         quotas = [s for s in signals if s["signal"]["type"] == "quota_usage"]
         freshness = seat.get("freshness", {})
         fresh = "fresh" if freshness.get("fresh") else ("stale" if freshness.get("stale") else "unknown")

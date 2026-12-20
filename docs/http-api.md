@@ -260,10 +260,20 @@ with a no-update trigger), decoded payloads are cached by sequence in the
 store. First reads after startup decode; repeat reads of unchanged rows do not.
 Memory scales with the live journal and is reclaimed by `metewright prune` —
 the same retention discipline that bounds the journal bounds the cache.
-Validate latency and concurrency on a >=90k-observation journal with:
+
+Derivation follows the same discipline one layer up (gh-172): each seat's rows
+are annotated once into a shared scan — parsed timestamps, capacity keys,
+burn-rate series grouping, observer topology, reset-time sets — instead of
+being re-walked by every consumer per request. The scan extends incrementally
+as new rows arrive and is verified per request against the store's immutable
+rows, so stale scans can never be served: any mismatch (prune, backfilled
+inserts, cache rebuild) falls back to a full rescan. The derived documents are
+byte-identical to pre-consolidation output for a fixed journal+clock, pinned
+by validator golden digests. Validate latency and concurrency with:
 
 ```bash
-python scripts/validate_metrics_scaling.py
+python scripts/validate_metrics_scaling.py  # metrics latency + concurrency (gh-171)
+python scripts/validate_status_scaling.py   # status latency on production shape (gh-172)
 ```
 
 ## Security and caching
