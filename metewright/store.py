@@ -529,24 +529,31 @@ class SqliteStore(Store):
         return {(row["provider"], row["account"], row["seat"]) for row in rows}
 
     def observations_for_identity(self, provider: str, account: str | None, seat: str) -> list[dict]:
+        # Two-phase read (gh-178): journal order comes from a slim sequence
+        # listing satisfied by the identity index, then payload text is fetched
+        # only for sequences missing from the decode cache — steady-state
+        # requests transfer ~no payload bytes instead of the whole journal.
         with self._store_lock:
             rows = self.connection.execute(
                 f"""
-                SELECT sequence, payload FROM {self._t("observations")}
+                SELECT sequence FROM {self._t("observations")}
                 WHERE provider = ? AND seat = ? AND account IS ?
                 ORDER BY observed_at, sequence
                 """,
                 (provider, seat, account),
             ).fetchall()
-        cache = self._payload_cache
-        observations = []
-        for row in rows:
-            observation = cache.get(row["sequence"])
-            if observation is None:
-                observation = json.loads(row["payload"])
-                cache[row["sequence"]] = observation
-            observations.append(observation)
-        return observations
+            cache = self._payload_cache
+            missing = [row["sequence"] for row in rows if row["sequence"] not in cache]
+            for start in range(0, len(missing), 500):
+                chunk = missing[start : start + 500]
+                placeholders = ", ".join("?" * len(chunk))
+                fetched = self.connection.execute(
+                    f"SELECT sequence, payload FROM {self._t('observations')} WHERE sequence IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for row in fetched:
+                    cache[row["sequence"]] = json.loads(row["payload"])
+        return [cache[row["sequence"]] for row in rows]
 
     def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
         rows = self.connection.execute(
