@@ -106,6 +106,14 @@ Notes:
 - **Cold first request**: the first `GET /` can take several seconds while the
   dashboard asset and derivation warm; subsequent requests are fast. Don't
   read a slow first response as a hang.
+- **Memory scales with the live journal**: the store caches decoded observation
+  payloads (immutable rows, keyed by sequence) so repeat reads stay fast on
+  large journals. Expect resident memory roughly proportional to journal size;
+  `metewright prune` reclaims both. If the journal grows unbounded, retention
+  is the lever — not a service restart.
+- **Concurrent load**: the server is thread-per-connection. A slow endpoint
+  (metrics over a large journal, history export) no longer blocks status,
+  pick, or collector writes; heavy CPU endpoints still share the host's cores.
 - **Restart policy**: `Restart=on-failure`, bounded by
   `StartLimitIntervalSec=300`/`StartLimitBurst=5`.
 - **Logs**: the journal is authoritative under systemd; `~/.metewright/serve.log`

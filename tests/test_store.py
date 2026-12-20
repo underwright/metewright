@@ -123,3 +123,63 @@ def test_record_consumption_and_unknown_allocation():
         assert store.get_allocation("missing", now) is None
     finally:
         store.close()
+
+
+def test_concurrent_reads_and_writes_are_serialized():
+    """Threaded service surface: concurrent readers/writers on one store must
+    stay correct — no interleaved transactions, no lost or corrupted rows."""
+    import threading
+
+    store = SqliteStore(":memory:")
+    errors = []
+
+    def writer(offset):
+        try:
+            for index in range(25):
+                store.ingest(_obs(observation_id=f"obs-{offset}-{index}", idempotency_key=f"k-{offset}-{index}"))
+        except Exception as exc:  # pragma: no cover - failure path asserted below
+            errors.append(exc)
+
+    def reader():
+        try:
+            for _ in range(30):
+                entries = store.journal()
+                sequences = [entry["sequence"] for entry in entries]
+                assert sequences == sorted(sequences), "journal order must be stable under concurrency"
+                store.observations_for_identity("p", "a", "s")
+                store.observation_count()
+        except Exception as exc:  # pragma: no cover - failure path asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(2)]
+    threads += [threading.Thread(target=reader) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    try:
+        assert not errors, f"threaded store use raised: {errors[0]!r}"
+        assert store.observation_count() == 50
+        journal_ids = [entry["observation"]["observation_id"] for entry in store.journal()]
+        assert len(set(journal_ids)) == 50
+    finally:
+        store.close()
+
+
+def test_payload_cache_returns_consistent_objects_and_prune_evicts(tmp_path):
+    """The decoded-payload cache keys immutable rows by sequence: repeat reads
+    are the same objects, and prune deletion drops cached memory."""
+    db = tmp_path / "cache.db"
+    store = SqliteStore(db)
+    try:
+        store.ingest(_obs())
+        first = store.journal()[0]["observation"]
+        second = store.journal()[0]["observation"]
+        assert first is second, "cached repeat read must avoid re-decoding immutable payloads"
+        assert store.observations_for_identity("p", "a", "s")[0] is first
+        summary = store.prune(health_days=0, observation_days=0, rollup_days=0)
+        # observation is days old against a zero-day horizon: deleted, cache evicted
+        assert summary["observations_deleted"] == 1
+        assert len(store._payload_cache) == 0
+    finally:
+        store.close()

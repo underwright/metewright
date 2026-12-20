@@ -44,7 +44,9 @@ The v1 surface is intentionally small and orchestrator-neutral:
   live store: forecast accuracy by confidence, decision freshness, reset-window utilization,
   and allocation calibration. Metrics without sufficient evidence report
   `status: unmeasurable` with a reason — never fabricated zeros. Equivalent to
-  `metewright metrics --db` over HTTP; see `validation-metrics.md`.
+  `metewright metrics --db` over HTTP; see `validation-metrics.md`. Cost scales
+  with journal size on the first read after startup; repeat reads reuse the
+  decoded-payload cache (below).
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured
   capability metadata, current state, freshness, topology, active lease reservations, and estimated
   cost fit. Without `lease`, the response is advisory only. With `lease`, the request is a write
@@ -243,6 +245,26 @@ Credit evaporation inference is separate from quota burn. It uses balance decrea
 the same `expires_at` grant, requires two points before estimating burn, projects spend only until expiry, and
 reports unspent balance projected to evaporate. Missing `expires_at` is `unknown_expiry`; it is never treated
 as rollover. Validate with `python scripts/validate_credit_expiry.py`.
+
+## Concurrency and read scaling
+
+The service runs a thread-per-connection HTTP server: one slow endpoint — a
+metrics computation or history export over a large journal — never blocks the
+others. Store access is serialized inside the store implementations at method
+(transaction) granularity, so concurrent requests stay correct under the
+threaded surface; large journal reads fetch under the store lock but decode
+payloads outside it, so readers do not queue behind another request's parsing.
+
+Because journal rows are immutable (the observations table enforces append-only
+with a no-update trigger), decoded payloads are cached by sequence in the
+store. First reads after startup decode; repeat reads of unchanged rows do not.
+Memory scales with the live journal and is reclaimed by `metewright prune` —
+the same retention discipline that bounds the journal bounds the cache.
+Validate latency and concurrency on a >=90k-observation journal with:
+
+```bash
+python scripts/validate_metrics_scaling.py
+```
 
 ## Security and caching
 

@@ -1,6 +1,8 @@
+import functools
 import hashlib
 import json
 import sqlite3
+import threading
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
@@ -19,6 +21,40 @@ class IdempotencyConflictError(ValueError):
 
 class LeaseUnavailableError(ValueError):
     pass
+
+
+def _synchronized_method(method):
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._store_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+def _serialize_store_methods(cls=None, *, skip=()):
+    """Serialize a Store implementation's public methods behind its instance RLock.
+
+    Several store methods are transaction-granular — check-then-act lease
+    issuance, upserts, multi-row writes — so concurrent use of one instance
+    must serialize whole methods, not individual SQL statements: otherwise a
+    commit in one thread could commit another thread's half-finished write
+    sequence. Internal cross-calls stay safe because the lock is re-entrant.
+    Methods in `skip` manage their own finer-grained locking: big reads fetch
+    under the lock but decode JSON outside it, so concurrent readers never
+    queue behind another thread's payload parsing.
+    """
+
+    def apply(cls):
+        for name, member in list(vars(cls).items()):
+            if name.startswith("_") or name in skip or not callable(member):
+                continue
+            setattr(cls, name, _synchronized_method(member))
+        return cls
+
+    if cls is not None:
+        return apply(cls)
+    return apply
 
 
 class Store(ABC):
@@ -275,16 +311,30 @@ def _lease_status(lease: dict, now) -> str:
     return "active" if lease["expires_at"] > _format_time(now) else "expired"
 
 
+@_serialize_store_methods(skip=("journal", "observations_for_identity"))
 class SqliteStore(Store):
     """SQLite implementation of the Store ABC (local/default)."""
 
     def __init__(self, path: str | Path, *, table_prefix: str = "metewright_"):
+        # The RLock must exist before initialize() runs: public methods (which
+        # initialize is) serialize behind it. check_same_thread=False because
+        # the HTTP service is multi-threaded; the lock is what serializes use.
+        self._store_lock = threading.RLock()
+        # Parsed-payload cache keyed by journal sequence. Observation payloads
+        # are immutable — the schema-enforced no-update trigger on the
+        # observations table makes updates impossible — so a parsed row can
+        # never go stale. Large journals otherwise pay full JSON-decoding cost
+        # on every status/metrics/history read, which was the dominant CPU
+        # cost of the service at scale. Entries are dropped by prune(); memory
+        # therefore scales with the live journal exactly as retention policy
+        # bounds it.
+        self._payload_cache = {}
         raw_path = str(path)
         self.path = raw_path if raw_path == ":memory:" else Path(path).expanduser()
         requested = _normalize_table_prefix(table_prefix)
         if self.path != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.connection = sqlite3.connect(self.path)
+        self.connection = sqlite3.connect(self.path, check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
         # Backward compat: existing unprefixed DBs keep working when default prefix is requested.
         self.table_prefix = self._resolve_prefix(requested)
@@ -479,24 +529,33 @@ class SqliteStore(Store):
         return {(row["provider"], row["account"], row["seat"]) for row in rows}
 
     def observations_for_identity(self, provider: str, account: str | None, seat: str) -> list[dict]:
-        rows = self.connection.execute(
-            f"""
-            SELECT payload FROM {self._t("observations")}
-            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
-            ORDER BY observed_at, sequence
-            """,
-            (provider, seat, account, account),
-        ).fetchall()
-        return [json.loads(row["payload"]) for row in rows]
+        with self._store_lock:
+            rows = self.connection.execute(
+                f"""
+                SELECT sequence, payload FROM {self._t("observations")}
+                WHERE provider = ? AND seat = ? AND account IS ?
+                ORDER BY observed_at, sequence
+                """,
+                (provider, seat, account),
+            ).fetchall()
+        cache = self._payload_cache
+        observations = []
+        for row in rows:
+            observation = cache.get(row["sequence"])
+            if observation is None:
+                observation = json.loads(row["payload"])
+                cache[row["sequence"]] = observation
+            observations.append(observation)
+        return observations
 
     def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
         rows = self.connection.execute(
             f"""
             SELECT payload FROM {self._t("observations")}
-            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
+            WHERE provider = ? AND seat = ? AND account IS ?
             ORDER BY observed_at DESC, sequence DESC
             """,
-            (provider, seat, account, account),
+            (provider, seat, account),
         ).fetchall()
         for row in rows:
             payload = json.loads(row["payload"])
@@ -573,9 +632,9 @@ class SqliteStore(Store):
                    min_used, max_used, last_used, last_observed_at, limit_value,
                    observation_count, rolled_at
             FROM {self._t("observation_rollups")}
-            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
+            WHERE provider = ? AND seat = ? AND account IS ?
         """
-        params = [provider, seat, account, account]
+        params = [provider, seat, account]
         if from_day is not None:
             query += " AND day >= ?"
             params.append(from_day)
@@ -807,6 +866,11 @@ class SqliteStore(Store):
                 f"DELETE FROM {self._t('observations')} WHERE observed_at < ?", (obs_cutoff,)
             )
             summary["observations_deleted"] = max(cursor.rowcount, 0)
+            if summary["observations_deleted"] or summary["health_deleted"]:
+                # Deleted rows can never be re-read, so their cache entries are
+                # harmless — but dropping them reclaims the memory retention
+                # policy intends to free.
+                self._payload_cache.clear()
             self.connection.commit()
         finally:
             self.connection.execute(
@@ -857,21 +921,32 @@ class SqliteStore(Store):
         row = self.connection.execute(
             f"""
             SELECT COUNT(*) AS n FROM {self._t("observations")}
-            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
+            WHERE provider = ? AND seat = ? AND account IS ?
               AND observed_at >= ? AND payload LIKE '%"kind":"functional"%'
             """,
-            (provider, seat, account, account, since),
+            (provider, seat, account, since),
         ).fetchone()
         return row["n"]
 
     def journal(self) -> list[dict]:
-        rows = self.connection.execute(
-            f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} ORDER BY sequence"
-        ).fetchall()
-        return [
-            {"sequence": row["sequence"], "ingested_at": row["ingested_at"], "observation": json.loads(row["payload"])}
-            for row in rows
-        ]
+        with self._store_lock:
+            rows = self.connection.execute(
+                f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} ORDER BY sequence"
+            ).fetchall()
+        # Payload decoding dominates wall time on large journals and touches no
+        # connection state, so it runs outside the lock: concurrent readers
+        # (status, pick) never queue behind another thread's JSON parsing.
+        # Immutable payloads are decoded once per process and cached by sequence.
+        cache = self._payload_cache
+        entries = []
+        for row in rows:
+            sequence = row["sequence"]
+            observation = cache.get(sequence)
+            if observation is None:
+                observation = json.loads(row["payload"])
+                cache[sequence] = observation
+            entries.append({"sequence": sequence, "ingested_at": row["ingested_at"], "observation": observation})
+        return entries
 
     def observation_count(self) -> int:
         return self.connection.execute(f"SELECT COUNT(*) FROM {self._t('observations')}").fetchone()[0]
@@ -935,10 +1010,10 @@ class SqliteStore(Store):
                 f"""
                 SELECT * FROM {self._t("allocations")}
                 WHERE provider = ? AND seat = ?
-                  AND ((account IS NULL AND ? IS NULL) OR account = ?)
+                  AND account IS ?
                   AND released_at IS NULL AND expires_at > ?
                 """,
-                (provider, seat, account, account, issued_at),
+                (provider, seat, account, issued_at),
             ).fetchall()
             active = [_lease_row(row) for row in rows]
             unquantified = [
@@ -1096,6 +1171,7 @@ class SqliteStore(Store):
         self.connection.close()
 
 
+@_serialize_store_methods(skip=("journal", "observations_for_identity"))
 class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
     """PostgreSQL implementation of the Store ABC. Requires psycopg (v3).
 
@@ -1115,6 +1191,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         self.table_prefix = _normalize_table_prefix(table_prefix)
         self._p = self.table_prefix
         self.dsn = dsn
+        self._store_lock = threading.RLock()
         self.connection = psycopg.connect(dsn, autocommit=False, row_factory=dict_row)
         self.initialize()
 
@@ -1306,20 +1383,22 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         return {(row["provider"], row["account"], row["seat"]) for row in rows}
 
     def observations_for_identity(self, provider: str, account: str | None, seat: str) -> list[dict]:
-        rows = self._exec(
-            f"""
-            SELECT payload FROM {self._t("observations")}
-            WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
-            ORDER BY observed_at, sequence
-            """,
-            (provider, seat, account, account),
-        ).fetchall()
+        with self._store_lock:
+            rows = self._exec(
+                f"""
+                SELECT payload FROM {self._t("observations")}
+                WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
+                ORDER BY observed_at, sequence
+                """,
+                (provider, seat, account),
+            ).fetchall()
         return [json.loads(row["payload"]) for row in rows]
 
     def journal(self) -> list[dict]:
-        rows = self._exec(
-            f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} ORDER BY sequence"
-        ).fetchall()
+        with self._store_lock:
+            rows = self._exec(
+                f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} ORDER BY sequence"
+            ).fetchall()
         return [
             {"sequence": row["sequence"], "ingested_at": row["ingested_at"], "observation": json.loads(row["payload"])}
             for row in rows
@@ -1531,7 +1610,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
             WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
             ORDER BY observed_at DESC, sequence DESC
             """,
-            (provider, seat, account, account),
+            (provider, seat, account),
         ).fetchall()
         for row in rows:
             payload = json.loads(row["payload"])

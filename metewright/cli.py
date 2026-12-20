@@ -527,10 +527,12 @@ def run(argv=None) -> int:
                 except (OSError, json.JSONDecodeError) as exc:
                     print(f"FAIL metrics: cannot load replay JSON: {exc}", file=sys.stderr)
                     return 2
+                deep_validate = True  # external file: untrusted input, full schema validation
             else:
                 replay = replay_from_journal(store, utc_now())
+                deep_validate = False  # journal rows were schema-validated at ingest time
             try:
-                print_json(compute_metrics(replay))
+                print_json(compute_metrics(replay, deep_validate_observations=deep_validate))
             except ValueError as exc:
                 print(f"FAIL metrics: {exc}", file=sys.stderr)
                 return 2
