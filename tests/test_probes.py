@@ -1267,3 +1267,76 @@ def test_claude_inactive_spent_window_does_not_exhaust(tmp_path):
     )
     assert result.status == "ok"
     assert seat(result) == "available"
+
+
+# ---- gh-183: Devin free-tier surface — generic windows + ACU/credits ----
+
+
+def _devin_payload(plan_status, *, pro=True, plan_name="Pro"):
+    return {
+        "userStatus": {
+            "pro": pro,
+            "planStatus": {"planInfo": {"planName": plan_name, **plan_status.pop("planInfo", {})}, **plan_status},
+        }
+    }
+
+
+def test_devin_free_tier_measured_cadence_and_acu():
+    from metewright.probes import DevinUsageProbe
+
+    reset_unix = int(__import__("time").time()) + 1800
+    payload = _devin_payload(
+        {
+            "planInfo": {"hideWeeklyQuota": True, "teamsTier": "TEAMS_TIER_DEVIN_FREE"},
+            "dailyQuotaRemainingPercent": 35,
+            "dailyQuotaResetAtUnix": str(reset_unix),
+            "acuConsumed": 4.5,
+            "acuLimit": 8,
+            "availablePromptCredits": -1,
+        },
+        pro=False,
+        plan_name="Free",
+    )
+    obs = DevinUsageProbe()._map_payload(payload, {"provider": "devin", "seat": "primary"})
+    windows = {o["signal"]["facts"]["limit_kind"]: o["signal"] for o in obs if o["signal"]["type"] == "quota_usage"}
+    assert set(windows) == {"daily", "acu"}, f"windows: {sorted(windows)}"
+    daily = windows["daily"]["facts"]
+    assert daily["used"] == 65.0 and daily["plan_name"] == "Free" and daily["pro"] is False
+    assert 1700 <= daily["reset_in_seconds"] <= 1800
+    acu = windows["acu"]["facts"]
+    assert acu["used"] == 4.5 and acu["limit"] == 8.0 and windows["acu"]["unit"] == "acu"
+
+
+def test_devin_generic_period_maps_with_schema_legal_window_kind():
+    from metewright.probes import DevinUsageProbe
+
+    payload = _devin_payload(
+        {
+            "hourlyQuotaRemainingPercent": 80,
+            "hourlyQuotaResetAtUnix": str(int(__import__("time").time()) + 900),
+        }
+    )
+    obs = DevinUsageProbe()._map_payload(payload, {"provider": "devin", "seat": "primary"})
+    hourly = [o for o in obs if o["signal"]["facts"].get("limit_kind") == "hourly"]
+    assert len(hourly) == 1
+    signal = hourly[0]["signal"]
+    assert signal["facts"]["used"] == 20.0
+    assert signal["window"]["duration"] == "PT1H"
+    assert signal["window"]["kind"] == "rolling"  # schema enum has no hourly kind
+
+
+def test_devin_credit_sentinel_negative_one_is_no_balance():
+    from metewright.probes import DevinUsageProbe
+
+    payload = _devin_payload({"weeklyQuotaRemainingPercent": 90, "availablePromptCredits": -1})
+    obs = DevinUsageProbe()._map_payload(payload, {"provider": "devin", "seat": "primary"})
+    kinds = {o["signal"]["facts"].get("limit_kind") for o in obs}
+    assert "credit_balance" not in kinds
+
+    payload["userStatus"]["planStatus"]["availablePromptCredits"] = 42.5
+    payload["userStatus"]["planStatus"]["usedPromptCredits"] = 7.5
+    obs = DevinUsageProbe()._map_payload(payload, {"provider": "devin", "seat": "primary"})
+    windows = {o["signal"]["facts"]["limit_kind"]: o["signal"] for o in obs if o["signal"]["type"] == "quota_usage"}
+    credit = windows["credit_balance"]
+    assert credit["facts"]["limit"] == 42.5 and credit["unit"] == "credits"
+    assert credit["facts"]["used_prompt_credits"] == 7.5

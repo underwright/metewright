@@ -218,6 +218,74 @@ def main():
             hidden.stderr,
         )
 
+        FREE_FIXTURE = ROOT / "examples" / "probes" / "devin" / "recorded-free-tier.json"
+        free_payload = json.loads(FREE_FIXTURE.read_text(encoding="utf-8"))
+        free_reset_unix = int(time.time()) + 3600
+        free_payload["userStatus"]["planStatus"]["dailyQuotaResetAtUnix"] = str(free_reset_unix)
+        free_file = tmp_path / "free-tier.json"
+        free_file.write_text(json.dumps(free_payload), encoding="utf-8")
+        free_db = tmp_path / "free.db"
+        free = collect(free_db, "--devin-recorded-response", str(free_file))
+        w = windows(free_db)
+        free_ok = (
+            free.returncode == 0
+            and w.get("daily", {}).get("facts", {}).get("used") == 65.0
+            and "weekly" not in w
+            and w["daily"]["facts"].get("plan_name") == "Free"
+            and w["daily"]["facts"].get("pro") is False
+            and 3500 <= (w["daily"]["facts"].get("reset_in_seconds") or -1) <= 3600
+            and w.get("acu", {}).get("facts", {}).get("used") == 4.5
+            and w["acu"]["facts"].get("limit") == 8.0
+            and "credit_balance" not in w
+            and state_of(free_db) in ("available", "constrained")
+        )
+        failures += not report(
+            "positive: free-tier payload — measured reset cadence, ACU surface, weekly hidden, credit sentinel skipped",
+            free_ok,
+            free.stderr,
+        )
+
+        hourly_payload = json.loads(FULL_FIXTURE.read_text(encoding="utf-8"))
+        hourly_reset_unix = int(time.time()) + 900
+        hourly_payload["userStatus"]["planStatus"]["hourlyQuotaRemainingPercent"] = 80
+        hourly_payload["userStatus"]["planStatus"]["hourlyQuotaResetAtUnix"] = str(hourly_reset_unix)
+        hourly_file = tmp_path / "hourly.json"
+        hourly_file.write_text(json.dumps(hourly_payload), encoding="utf-8")
+        hourly_db = tmp_path / "hourly.db"
+        hourly = collect(hourly_db, "--devin-recorded-response", str(hourly_file))
+        w = windows(hourly_db)
+        hourly_ok = (
+            hourly.returncode == 0
+            and w.get("hourly", {}).get("facts", {}).get("used") == 20.0
+            and w["hourly"]["window"].get("duration") == "PT1H"
+            and (w["hourly"]["facts"].get("reset_in_seconds") or 0) > 0
+        )
+        failures += not report(
+            "positive: unknown <period>QuotaRemainingPercent fields map generically (hourly)",
+            hourly_ok,
+            hourly.stderr,
+        )
+
+        credit_payload = json.loads(FREE_FIXTURE.read_text(encoding="utf-8"))
+        credit_payload["userStatus"]["planStatus"]["availablePromptCredits"] = 42.5
+        credit_payload["userStatus"]["planStatus"]["usedPromptCredits"] = 7.5
+        credit_file = tmp_path / "credits.json"
+        credit_file.write_text(json.dumps(credit_payload), encoding="utf-8")
+        credit_db = tmp_path / "credits.db"
+        credit = collect(credit_db, "--devin-recorded-response", str(credit_file))
+        w = windows(credit_db)
+        credit_ok = (
+            credit.returncode == 0
+            and w.get("credit_balance", {}).get("facts", {}).get("limit") == 42.5
+            and w["credit_balance"]["facts"].get("used_prompt_credits") == 7.5
+            and w["credit_balance"]["unit"] == "credits"
+        )
+        failures += not report(
+            "positive: real available credits become a credit_balance window",
+            credit_ok,
+            credit.stderr,
+        )
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), DevinHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
