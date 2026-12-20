@@ -1,0 +1,17 @@
+{
+  "schema_version": "metewright.config.v1",
+  "seats": [
+    {
+      "provider": "muse",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "muse",
+      "probes": [
+        {
+          "name": "muse-usage-probe"
+        }
+      ]
+    }
+  ]
+}

@@ -435,7 +435,8 @@
         {
           "name": "muse_recorded_response"
         }
-      ]
+      ],
+      "example_config": "examples/config/agents/muse.json"
     },
     {
       "provider": "opencode",
