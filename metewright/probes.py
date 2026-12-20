@@ -2137,6 +2137,18 @@ class ApiQuotaCliProbe(CliStatusProbe):
             return self._api_map(payload, options)
         return self._api_fetch_live(options)
 
+    def discover(self, options: dict) -> dict:
+        # Dual-surface fixtures also satisfy discovery: a recorded api or cli
+        # response means collect() has real data to work with even when the
+        # binary is absent — without this, fixture-driven validation passes
+        # only on hosts that happen to have the CLI installed.
+        base = self.name.replace("-", "_")
+        given = [options.get(f"{base}_api_recorded_response"), options.get(f"{base}_cli_recorded_response")]
+        fixtures = [p for p in given if p]
+        if fixtures:
+            return {"available": any(Path(p).is_file() for p in fixtures), "detail": "recorded response fixture"}
+        return super().discover(options)
+
 
 class CursorUsageProbe(ApiQuotaCliProbe):
     name = "cursor-usage-probe"

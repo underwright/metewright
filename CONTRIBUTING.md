@@ -45,6 +45,12 @@ A validation script must, where possible:
 - clearly document any live-credential or environment-dependent portions if
   they cannot be fixture-based.
 
+Validators must not merge unwired: every `scripts/validate_*.py` is either
+referenced in `.github/workflows/ci.yml` or carries a `manual-only:` reason in
+its module docstring (for validators needing hardware, credentials, or a live
+deployment). `validate_repo_hygiene` enforces this in CI — a new validator that
+is neither wired nor annotated fails the build.
+
 Existing example:
 
 ```bash
