@@ -81,4 +81,5 @@ The positive and negative validation harnesses are:
 python scripts/validate_metrics.py           # replay math + contract
 python scripts/validate_metrics_pipeline.py  # live store -> replay -> metrics (gh-159)
 python scripts/validate_metrics_scaling.py   # large-journal latency + concurrency (gh-171)
+python scripts/validate_status_scaling.py    # status derivation scaling, production shape (gh-172)
 ```

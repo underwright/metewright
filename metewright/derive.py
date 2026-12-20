@@ -1,6 +1,11 @@
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
+# Re-exported for backwards compatibility: these definitions moved to
+# metewright.evidence (gh-172) so the scan layer can use them without a
+# circular import; existing importers from derive keep working.
+from metewright.evidence import CAPACITY_SIGNAL_TYPES as CAPACITY_SIGNAL_TYPES
+from metewright.evidence import CREDIT_SIGNAL_TYPE, capacity_signal_key, scan_observations
 from metewright.predict import analyze_burn_rate
 
 FAILURE_STATES = {
@@ -21,14 +26,12 @@ PROVENANCE_PRECEDENCE = {
     "observed-failure": 2,
     "inferred": 1,
 }
-CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state", "credit_balance", "local_compute"}
 # Use-it-or-lose-it credits (gh-154, vision class 2): a `credit_balance`
 # signal carries `facts.remaining` and `facts.expires_at`. Expiry is
 # independent of quota resets — `expires_at` is when capacity DISAPPEARS,
 # `reset_at` is when it RETURNS — so credit states never feed reset_at and a
 # lapsed/drained credit pool gates the seat even while a quota window still
 # shows headroom.
-CREDIT_SIGNAL_TYPE = "credit_balance"
 CREDIT_GATE_STATES = {"expired", "exhausted"}
 # local_compute (gh-157): node-local GPU/CPU headroom as allocatable capacity.
 # A node is `exhausted` when a measured resource has no headroom (or less than
@@ -177,13 +180,15 @@ def local_compute_state(facts) -> str:
     return min(states, key=lambda state: STATE_RESTRICTION[state])
 
 
-def derive_state(observations, now: datetime):
+def derive_state(observations, now: datetime, _scan=None):
+    # `_scan` is internal: callers deriving several documents from the same
+    # rows pass the one-pass annotation to avoid re-walking the journal.
+    scan = _scan if _scan is not None else scan_observations(observations)
     candidates = []
-    for observation in observations:
-        if observation["signal"]["type"] not in CAPACITY_SIGNAL_TYPES:
-            continue
-        observed_at = parse_time(observation["observed_at"], "observed_at")
-        stale_after = parse_time(observation["stale_after"], "stale_after")
+    for row in scan.capacity_rows:
+        observation = row.observation
+        observed_at = row.observed_at
+        stale_after = row.stale_after
         if observed_at - now > CLOCK_SKEW_TOLERANCE or now > stale_after:
             continue
         state, reset_at = observation_state(observation, now)
@@ -276,21 +281,23 @@ def _credit_gate(candidates, now: datetime):
     return min(gated, key=lambda item: (STATE_RESTRICTION[item["state"]], -item["observed_at"].timestamp()))
 
 
-def credit_pools_document(observations, now: datetime):
+def credit_pools_document(observations, now: datetime, _scan=None):
     """Latest reading per credit pool — expiry surfaced distinctly from reset.
 
     Each entry carries `expires_at` (capacity disappears) and never a
     `reset_at` (capacity returns), its derived `state` at `now`, seconds until
     expiry, and a `fresh` flag. Ordered soonest expiry first, unknown last.
     """
+    scan = _scan if _scan is not None else scan_observations(observations)
     entries = []
-    for observation in latest_capacity_signals(observations):
-        signal = observation["signal"]
+    for row in latest_rows(scan):
+        observation = row.observation
+        signal = row.signal
         if signal["type"] != CREDIT_SIGNAL_TYPE:
             continue
-        facts = signal.get("facts", {})
-        observed_at = parse_time(observation["observed_at"], "observed_at")
-        stale_after = parse_time(observation["stale_after"], "stale_after")
+        facts = row.facts
+        observed_at = row.observed_at
+        stale_after = row.stale_after
         expires_at = facts.get("expires_at")
         seconds_to_expiry = None
         if expires_at is not None:
@@ -324,7 +331,7 @@ def credit_pools_document(observations, now: datetime):
     )
 
 
-def availability_projection(observations, now: datetime):
+def availability_projection(observations, now: datetime, _scan=None):
     """When does this seat return to `available`, per the evidence we hold?
 
     - available now → {"at": <now>, "basis": "currently_available"}
@@ -335,7 +342,8 @@ def availability_projection(observations, now: datetime):
       quota windows) → that reset; without one → manual re-auth.
     - unknown/no usable evidence → {"at": None, "basis": "insufficient_evidence"}
     """
-    derived = derive_state(observations, now)
+    scan = _scan if _scan is not None else scan_observations(observations)
+    derived = derive_state(observations, now, _scan=scan)
     state = derived["state"]
     if state == "available":
         return {"at": format_time(now), "basis": "currently_available"}
@@ -349,11 +357,10 @@ def availability_projection(observations, now: datetime):
         if state in {"constrained", "exhausted"}:
             return {"at": None, "basis": "credits_depleted"}
     degraded_resets = []
-    for observation in observations:
-        if observation["signal"]["type"] not in CAPACITY_SIGNAL_TYPES:
-            continue
-        observed_at = parse_time(observation["observed_at"], "observed_at")
-        stale_after = parse_time(observation["stale_after"], "stale_after")
+    for row in scan.capacity_rows:
+        observation = row.observation
+        observed_at = row.observed_at
+        stale_after = row.stale_after
         if observed_at - now > CLOCK_SKEW_TOLERANCE or now > stale_after:
             continue
         signal_state, reset_at = observation_state(observation, now)
@@ -380,20 +387,6 @@ def group_observations(observations):
     for group in grouped.values():
         group.sort(key=lambda observation: parse_time(observation["observed_at"], "observed_at"))
     return grouped
-
-
-def capacity_signal_key(signal):
-    window = signal.get("window") or {}
-    facts = signal.get("facts", {})
-    if signal["type"] == "quota_usage":
-        window_identity = (facts.get("limit_kind"), facts.get("model"))
-    elif signal["type"] == CREDIT_SIGNAL_TYPE:
-        # Credit grants are not quota windows; do not let a producer's
-        # null/unknown/billing_period window representation split one pool.
-        return (signal["type"], signal.get("unit"), None, None, facts.get("pool"), None)
-    else:
-        window_identity = (None, None)
-    return (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"), *window_identity)
 
 
 def _restriction(item):
@@ -480,7 +473,7 @@ def window_label(signal) -> str:
     return base
 
 
-def quota_windows_document(observations, now: datetime):
+def quota_windows_document(observations, now: datetime, _scan=None):
     """Latest reading per quota window — every window surfaced, none dropped.
 
     One entry per distinct capacity-signal key (type/unit/window/limit_kind/
@@ -490,21 +483,23 @@ def quota_windows_document(observations, now: datetime):
     reset (soonest first, unknown last), then signal identity — a fully
     deterministic order.
     """
+    scan = _scan if _scan is not None else scan_observations(observations)
     entries = []
-    for observation in latest_capacity_signals(observations):
-        signal = observation["signal"]
+    for row in latest_rows(scan):
+        observation = row.observation
+        signal = row.signal
         if signal["type"] != "quota_usage":
             continue
-        observed_at = parse_time(observation["observed_at"], "observed_at")
-        stale_after = parse_time(observation["stale_after"], "stale_after")
-        facts = signal.get("facts", {})
+        observed_at = row.observed_at
+        stale_after = row.stale_after
+        facts = row.facts
         used = facts.get("used")
         limit = facts.get("limit")
         remaining = limit - used if isinstance(used, (int, float)) and isinstance(limit, (int, float)) else None
         state, _ = observation_state(observation)
         entries.append(
             (
-                capacity_signal_key(signal),
+                row.cap_key,
                 {
                     "window_label": window_label(signal),
                     "unit": signal.get("unit"),
@@ -536,32 +531,35 @@ def quota_windows_document(observations, now: datetime):
     return [entry for _, entry in sorted(entries, key=sort_key)]
 
 
-def latest_capacity_signals(observations):
-    latest = {}
-    for observation in observations:
-        signal = observation["signal"]
-        if signal["type"] not in CAPACITY_SIGNAL_TYPES:
-            continue
-        key = capacity_signal_key(signal)
-        if key not in latest or parse_time(observation["observed_at"], "observed_at") >= parse_time(
-            latest[key]["observed_at"], "observed_at"
-        ):
-            latest[key] = observation
+def latest_rows(scan):
+    """Latest row per capacity key in the canonical sorted order.
+
+    The reduction itself happens once inside the scan with the historical
+    tie semantics (a later-or-equal observed_at replaces the incumbent, so
+    ties go to the later row in original iteration order).
+    """
     return sorted(
-        latest.values(),
-        key=lambda observation: (parse_time(observation["observed_at"], "observed_at"), observation["observation_id"]),
+        scan.latest_by_key.values(),
+        key=lambda row: (row.observed_at, row.observation["observation_id"]),
     )
+
+
+def latest_capacity_signals(observations, _scan=None):
+    scan = _scan if _scan is not None else scan_observations(observations)
+    return [row.observation for row in latest_rows(scan)]
 
 
 def inference_provenance(detail):
     return {"kind": "inferred", "source": "metewright-derivation", "detail": detail}
 
 
-def snapshot_document(identity, observations, now: datetime):
-    derived = derive_state(observations, now)
+def snapshot_document(identity, observations, now: datetime, _scan=None):
+    scan = _scan if _scan is not None else scan_observations(observations)
+    derived = derive_state(observations, now, _scan=scan)
     signals = []
-    for observation in latest_capacity_signals(observations):
-        signal = observation["signal"]
+    for row in latest_rows(scan):
+        observation = row.observation
+        signal = row.signal
         signals.append(
             {
                 "type": signal["type"],
@@ -583,8 +581,7 @@ def snapshot_document(identity, observations, now: datetime):
         state_provenance = inference_provenance(detail)
         state_observed_at = format_time(now)
         state_stale_after = format_time(now)
-    capacity_observations = [item for item in observations if item["signal"]["type"] in CAPACITY_SIGNAL_TYPES]
-    observed_times = [parse_time(item["observed_at"], "observed_at") for item in capacity_observations]
+    observed_times = [row.observed_at for row in scan.capacity_rows]
     # Signals retain stale readings for visibility; the snapshot's validity
     # horizon must come only from evidence that is fresh right now, or a
     # retained stale signal pins the seat stale forever.
@@ -601,7 +598,7 @@ def snapshot_document(identity, observations, now: datetime):
             "provider": provider,
             "account": account,
             "seat": seat,
-            "topology": topology_for(observations),
+            "topology": topology_for(observations, _scan=scan),
         },
         "state": {
             "value": derived["state"],
@@ -617,45 +614,21 @@ def snapshot_document(identity, observations, now: datetime):
             "observed_at": state_observed_at,
             "stale_after": state_stale_after,
         },
-        "windows": quota_windows_document(observations, now),
-        "credits": credit_pools_document(observations, now),
+        "windows": quota_windows_document(observations, now, _scan=scan),
+        "credits": credit_pools_document(observations, now, _scan=scan),
         "signals": signals,
-        "availability": availability_projection(observations, now),
-        "prediction": analyze_burn_rate(observations, now)["prediction"],
+        "availability": availability_projection(observations, now, _scan=scan),
+        "prediction": analyze_burn_rate(observations, now, _scan=scan)["prediction"],
         "observed_at": format_time(max(observed_times)) if observed_times else format_time(now),
         "stale_after": format_time(min(fresh_signal_stale_times)) if fresh_signal_stale_times else format_time(now),
     }
 
 
-def topology_for(observations):
-    topology = {}
-    for observation in observations:
-        observer = observation["identity"].get("observer") or {}
-        node = observer.get("node")
-        harness = observer.get("harness")
-        if not node or not harness:
-            continue
-        key = (node, harness)
-        existing = topology.setdefault(
-            key,
-            {
-                "node": node,
-                "harness": harness,
-                "roles": ["observer"],
-                "provenance": observation["provenance"],
-            },
-        )
-        if "_latest" not in existing or parse_time(observation["observed_at"], "observed_at") >= parse_time(
-            existing["_latest"], "observed_at"
-        ):
-            existing["provenance"] = observation["provenance"]
-            existing["_latest"] = observation["observed_at"]
-    result = []
-    for item in topology.values():
-        item = dict(item)
-        item.pop("_latest", None)
-        result.append(item)
-    return sorted(result, key=lambda item: (item["node"], item["harness"]))
+def topology_for(observations, _scan=None):
+    scan = _scan if _scan is not None else scan_observations(observations)
+    # scan.topology is the precomputed final ordering; copy the entries so
+    # callers receive the fresh mutable dicts the contract always returned.
+    return [dict(entry) for entry in scan.topology]
 
 
 def freshness_document(snapshot, now: datetime):
