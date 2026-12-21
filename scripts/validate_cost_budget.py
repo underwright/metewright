@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Validate the cost_budget capacity class (gh-155): metered dollar caps as capacity.
 
-Requirements: the metewright package installed in the running interpreter's
-environment (console script `metewright` beside `sys.executable` or on PATH)
-plus `jsonschema`. Fixtures: a temporary config + SQLite journal under a
+Requirements: run from the repository root with `jsonschema` installed; the
+server and CLI are invoked with `sys.executable -m metewright` from this
+checkout. Fixtures: a temporary config + SQLite journal under a
 TemporaryDirectory, served by `metewright serve` on a free loopback port;
 teardown terminates the server and removes the directory. No shared state.
 
@@ -11,6 +11,7 @@ Cases (PASS/FAIL per line, non-zero exit on any FAIL):
   positive  cost_budget with headroom derives available; pick selects it for a fitting usd estimated_cost
   positive  spent near cap derives constrained
   positive  forecast reports projected_budget_exhaustion (time-to-cap) from a spend series
+  positive  Cursor Team Admin spend collection emits schema-valid cost_budget capacity
   positive  `metewright attest-budget` (manual attestation collector) is accepted
   negative  spent == cap derives exhausted and pick excludes it
   negative  remaining budget < estimated_cost is excluded (estimated_cost_exceeds_remaining_capacity)
@@ -20,7 +21,6 @@ Cases (PASS/FAIL per line, non-zero exit on any FAIL):
 """
 
 import json
-import shutil
 import socket
 import subprocess
 import sys
@@ -31,11 +31,16 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from jsonschema import Draft202012Validator, FormatChecker
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from metewright.probes import CursorUsageProbe  # noqa: E402
+from metewright.validation import validate_observation  # noqa: E402
+
 PROVIDER = "openai-api"
-SEATS = ["key-headroom", "key-near-cap", "key-at-cap", "key-unknown"]
+SEATS = ["key-headroom", "key-near-cap", "key-at-cap", "key-unknown", "key-mixed", "key-capped-mixed"]
 
 
 def report(name, ok, detail=""):
@@ -44,11 +49,6 @@ def report(name, ok, detail=""):
 
 
 def cli_command():
-    executable = Path(sys.executable).with_name("metewright")
-    if executable.is_file():
-        return [str(executable)]
-    if shutil.which("metewright"):
-        return ["metewright"]
     return [sys.executable, "-m", "metewright"]
 
 
@@ -97,6 +97,17 @@ def budget(seat, observed_at, spent, cap, reset_at, suffix, currency="USD"):
             "facts": {"spent": spent, "cap": cap, "reset_at": iso(reset_at), "currency": currency},
         },
     }
+
+
+def percent_quota(seat, observed_at, used, limit, reset_at, suffix):
+    document = budget(seat, observed_at, None, None, reset_at, f"quota-{suffix}")
+    document["signal"] = {
+        "type": "quota_usage",
+        "unit": "percent",
+        "window": {"kind": "rolling", "duration": "PT5H"},
+        "facts": {"used": used, "limit": limit, "reset_at": iso(reset_at)},
+    }
+    return document
 
 
 def wait_for_server(base, server):
@@ -159,6 +170,7 @@ def main():
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            cwd=ROOT,
         )
         try:
             if not report("setup: metewright serve starts", wait_for_server(base, server)):
@@ -174,6 +186,10 @@ def main():
                 budget("key-near-cap", now, 47.0, 50.0, period_end, "1", currency="usd"),
                 budget("key-at-cap", now, 50.0, 50.0, period_end, "1"),
                 budget("key-unknown", now, None, 50.0, period_end, "1"),
+                percent_quota("key-mixed", now - timedelta(minutes=1), 10.0, 100.0, period_end, "1"),
+                budget("key-mixed", now - timedelta(minutes=2), 30.0, 50.0, period_end, "1"),
+                percent_quota("key-capped-mixed", now, 10.0, 100.0, period_end, "1"),
+                budget("key-capped-mixed", now - timedelta(minutes=1), 50.0, 50.0, period_end, "1"),
             ]
             codes = [request_json(base + "/v1/observations", "POST", item)[0] for item in fixtures]
             failures += not report(
@@ -204,9 +220,37 @@ def main():
                 availability(base, "key-at-cap"),
             )
             failures += not report(
+                "negative: an older at-cap budget still gates a newer available percent quota",
+                availability(base, "key-capped-mixed") == "exhausted",
+                availability(base, "key-capped-mixed"),
+            )
+            failures += not report(
                 "negative: unknown spend stays unknown",
                 availability(base, "key-unknown") == "unknown",
                 availability(base, "key-unknown"),
+            )
+
+            code, availability_doc = request_json(
+                f"{base}/v1/availability?provider={PROVIDER}&account=fleet&seat=key-headroom"
+            )
+            snapshot_schema = json.loads((ROOT / "schemas" / "snapshot.schema.json").read_text(encoding="utf-8"))
+            snapshot_errors = []
+            if code == 200:
+                validator = Draft202012Validator(snapshot_schema, format_checker=FormatChecker())
+                snapshot_errors = list(validator.iter_errors(availability_doc.get("snapshot") or {}))
+            budget_window = None
+            if code == 200:
+                for window in (availability_doc.get("snapshot") or {}).get("windows", []):
+                    if window.get("signal_type") == "cost_budget":
+                        budget_window = window
+            failures += not report(
+                "positive: cost_budget snapshot is schema-valid with a normalized budget window",
+                code == 200
+                and not snapshot_errors
+                and budget_window is not None
+                and budget_window.get("unit") == "usd"
+                and budget_window.get("remaining") == 34.0,
+                [str(error.message) for error in snapshot_errors[:3]] or json.dumps(availability_doc)[:400],
             )
 
             code, pick = request_json(
@@ -224,6 +268,15 @@ def main():
                 and top["facts"]["capacity_signal"] == "cost_budget"
                 and "cost_fit_sufficient" in top["inference"]["reasons"],
                 json.dumps(pick)[:600],
+            )
+            mixed = next((c for c in pick.get("candidates", []) if c["identity"]["seat"] == "key-mixed"), None)
+            failures += not report(
+                "positive: mixed percent-quota/usd-budget seat prices work against the budget reading",
+                mixed is not None
+                and mixed["facts"]["remaining_capacity"] == 20.0
+                and mixed["facts"]["capacity_signal"] == "cost_budget"
+                and mixed["facts"]["capacity_unit"] == "usd",
+                json.dumps(mixed),
             )
             failures += not report(
                 "negative: pick excludes seat whose remaining budget < estimated_cost",
@@ -257,7 +310,39 @@ def main():
                 json.dumps(upper_excluded),
             )
 
-            code, forecast = request_json(base + "/v1/forecast?horizon=48h")
+            code, lease_pick = request_json(
+                base + "/v1/pick",
+                "POST",
+                {
+                    "requirements": {"model_tier": "heavy"},
+                    "estimated_cost": {"amount": 10.0, "unit": "USD"},
+                    "lease": {"ttl_seconds": 120, "harness": "cost-budget-validation"},
+                },
+            )
+            allocation_id = (lease_pick.get("lease") or {}).get("allocation_id") if code == 200 else None
+            failures += not report(
+                "positive: lease can reserve metered budget capacity",
+                code == 200
+                and allocation_id
+                and (lease_pick.get("lease") or {}).get("status") == "active"
+                and lease_pick.get("candidates", [{}])[0].get("identity", {}).get("seat") == "key-headroom",
+                json.dumps(lease_pick)[:500],
+            )
+            code, after_lease = request_json(
+                base + "/v1/pick",
+                "POST",
+                {"requirements": {"model_tier": "heavy"}, "estimated_cost": {"amount": 25.0, "unit": "usd"}},
+            )
+            after_excluded = {e["identity"]["seat"]: e["reasons"] for e in after_lease.get("excluded", [])}
+            failures += not report(
+                "negative: quantified lease reservations subtract from remaining budget across USD case",
+                "estimated_cost_exceeds_remaining_capacity" in after_excluded.get("key-headroom", []),
+                json.dumps(after_lease)[:600],
+            )
+            if allocation_id:
+                request_json(base + f"/v1/allocations/{allocation_id}/release", "POST", {})
+
+            code, forecast = request_json(base + "/v1/forecast?horizon=21d")
             seat_fc = None
             if code == 200:
                 for item in forecast.get("seats", []):
@@ -273,6 +358,69 @@ def main():
                 hours is not None and 15.5 <= hours <= 18.5,
                 f"hours={hours} forecast={json.dumps(seat_fc)[:600]}",
             )
+            timeline_events = {(e.get("event"), e.get("type")) for e in (seat_fc or {}).get("timeline", [])}
+            failures += not report(
+                "positive: forecast distinguishes budget reset/exhaustion timeline events",
+                ("budget_period_reset", "fact") in timeline_events
+                and ("projected_budget_exhaustion", "inference") in timeline_events,
+                json.dumps((seat_fc or {}).get("timeline", [])),
+            )
+
+            code, series_doc = request_json(base + f"/v1/seats/{PROVIDER}/key-headroom/series?account=fleet")
+            budget_series = []
+            if code == 200:
+                budget_series = [
+                    item for item in series_doc.get("series", []) if item.get("window_label") == "budget usd"
+                ]
+            points = budget_series[0].get("points", []) if budget_series else []
+            failures += not report(
+                "positive: series API normalizes cost_budget spend as used/limit capacity",
+                code == 200
+                and len(budget_series) == 1
+                and budget_series[0].get("signal_type") == "cost_budget"
+                and budget_series[0].get("unit") == "usd"
+                and [point.get("used") for point in points] == [10.0, 12.0, 14.0, 16.0]
+                and points[-1].get("limit") == 50.0
+                and points[-1].get("remaining") == 34.0,
+                json.dumps(series_doc)[:500],
+            )
+
+            code, history_doc = request_json(base + "/v1/history?type=cost_budget")
+            history_rows = []
+            if code == 200:
+                history_rows = [
+                    row
+                    for row in history_doc.get("readings", [])
+                    if row.get("identity", {}).get("seat") == "key-headroom"
+                ]
+            failures += not report(
+                "positive: history API normalizes cost_budget spend as used/limit capacity",
+                code == 200
+                and len(history_rows) == 4
+                and [row.get("used") for row in history_rows] == [10.0, 12.0, 14.0, 16.0]
+                and history_rows[-1].get("limit") == 50.0
+                and history_rows[-1].get("unit") == "usd",
+                json.dumps(history_doc)[:500],
+            )
+
+            code, quotas_doc = request_json(base + "/v1/quotas")
+            budget_rows = []
+            if code == 200:
+                budget_rows = [
+                    row
+                    for row in quotas_doc.get("seats", [])
+                    if row.get("signal_type") == "cost_budget" and row.get("seat") == f"{PROVIDER}/fleet/key-headroom"
+                ]
+            failures += not report(
+                "positive: quotas surface lists metered budget headroom as capacity",
+                code == 200
+                and len(budget_rows) == 1
+                and budget_rows[0].get("type") == "quota"
+                and budget_rows[0].get("window") == "budget usd"
+                and "34 left" in budget_rows[0].get("quota", "")
+                and budget_rows[0].get("signal_state") == "available",
+                json.dumps(quotas_doc)[:500],
+            )
 
             for path in ("/v1/invoices", "/v1/billing/tasks", "/v1/spend"):
                 code, _ = request_json(base + path)
@@ -283,6 +431,40 @@ def main():
                 server.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 server.kill()
+
+        cursor_payload = tmp_path / "cursor-team-spend.json"
+        cursor_payload.write_text(
+            json.dumps(
+                {
+                    "teamMemberSpend": [
+                        {"email": "seat@example.test", "overallSpendCents": 2450.0, "effectivePerUserLimitDollars": 100}
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        cursor_result = CursorUsageProbe().collect(
+            {
+                "provider": "cursor",
+                "account": "fleet",
+                "seat": "cursor-primary",
+                "timeout": 5,
+                "cursor_usage_probe_api_recorded_response": str(cursor_payload),
+            }
+        )
+        cursor_budgets = [o for o in cursor_result.observations if o["signal"]["type"] == "cost_budget"]
+        cursor_errors = validate_observation(cursor_budgets[0]) if cursor_budgets else ["no cost_budget observation"]
+        cursor_facts = cursor_budgets[0]["signal"]["facts"] if cursor_budgets else {}
+        failures += not report(
+            "positive: Cursor team-spend collector emits schema-valid cost_budget capacity",
+            cursor_result.status == "ok"
+            and len(cursor_budgets) == 1
+            and not cursor_errors
+            and cursor_facts.get("spent") == 24.5
+            and cursor_facts.get("cap") == 100.0
+            and cursor_facts.get("label") == "team_cycle_spend",
+            f"errors={cursor_errors} observations={json.dumps(cursor_result.observations)[:500]}",
+        )
 
         attest = subprocess.run(
             [
@@ -309,6 +491,7 @@ def main():
             ],
             capture_output=True,
             text=True,
+            cwd=ROOT,
         )
         ok = attest.returncode == 0 and json.loads(attest.stdout or "{}").get("accepted") is True
         failures += not report("positive: attest-budget manual attestation accepted", ok, attest.stdout + attest.stderr)
@@ -331,6 +514,7 @@ def main():
             ],
             capture_output=True,
             text=True,
+            cwd=ROOT,
         )
         failures += not report(
             "negative: attest-budget rejects a negative cap", attest_bad.returncode != 0, attest_bad.stdout

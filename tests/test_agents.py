@@ -149,6 +149,25 @@ def test_agents_status_expired_reset_no_longer_blocks():
         store.close()
 
 
+def test_agents_status_cost_budget_uses_normalized_window_state():
+    signal = {
+        "type": "cost_budget",
+        "unit": "usd",
+        "window": {"kind": "billing_period", "duration": None},
+        "facts": {"spent": 90.0, "cap": 100.0, "reset_at": "2026-12-31T00:00:00Z", "currency": "USD"},
+    }
+    store = SqliteStore(":memory:")
+    try:
+        _seed(store, signal)
+        agent = agents_status_document(store, {}, _required(), NOW)["agents"][0]
+
+        assert agent["status"] == "constrained"
+        assert agent["launchable"] is True
+        assert agent["quota_windows"][0]["remaining"] == 10.0
+    finally:
+        store.close()
+
+
 def test_required_list_validation_negatives():
     assert validate_required({"required": []}) != []
     assert validate_required({"required": [{"agent_id": "codex@node", "harness": "codex"}]}) == []

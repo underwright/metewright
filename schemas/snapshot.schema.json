@@ -141,7 +141,11 @@
         "properties": {
           "window_label": {
             "type": "string",
-            "description": "Human label: limit_kind, model, or window duration/kind."
+            "description": "Human label: limit_kind, model, budget currency, or window duration/kind."
+          },
+          "signal_type": {
+            "type": "string",
+            "description": "Metered signal type supplying this window when it is not quota_usage (cost_budget in v1)."
           },
           "unit": {
             "type": ["string", "null"]
@@ -197,6 +201,40 @@
             "type": "object",
             "description": "Raw quota facts including group, limit_kind, and model when present."
           }
+        }
+      }
+    },
+    "credits": {
+      "type": "array",
+      "description": "Latest reading per credit pool. expires_at is when unspent credit capacity disappears; it is deliberately separate from quota reset_at, which is when window capacity returns.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pool",
+          "unit",
+          "remaining",
+          "expires_at",
+          "seconds_to_expiry",
+          "state",
+          "expiry",
+          "observed_at",
+          "stale_after",
+          "fresh",
+          "provenance"
+        ],
+        "properties": {
+          "pool": {"type": "string"},
+          "unit": {"enum": ["credits", "usd", null]},
+          "remaining": {"type": ["number", "null"], "minimum": 0},
+          "expires_at": {"type": ["string", "null"], "format": "date-time"},
+          "seconds_to_expiry": {"type": ["number", "null"]},
+          "state": {"enum": ["available", "constrained", "exhausted", "expired", "disabled", "unknown"]},
+          "expiry": {"enum": ["pending", "expired", "unknown"]},
+          "observed_at": {"type": "string", "format": "date-time"},
+          "stale_after": {"type": "string", "format": "date-time"},
+          "fresh": {"type": "boolean"},
+          "provenance": {"$ref": "#/$defs/provenance"}
         }
       }
     },
@@ -277,6 +315,58 @@
                 }
               }
             }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "credit_balance"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "unit": {"enum": ["credits", "usd"]},
+                "window": {
+                  "properties": {
+                    "kind": {"enum": ["billing_period", "unknown"]}
+                  }
+                },
+                "facts": {
+                  "type": "object",
+                  "required": ["remaining"],
+                  "properties": {
+                    "remaining": {"type": ["number", "null"], "minimum": 0},
+                    "expires_at": {"type": ["string", "null"], "format": "date-time"},
+                    "pool": {"type": ["string", "null"], "minLength": 1}
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "cost_budget"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "facts": {
+                  "type": "object",
+                  "required": ["spent", "cap", "reset_at"],
+                  "properties": {
+                    "spent": {"type": ["number", "null"], "minimum": 0},
+                    "cap": {"type": ["number", "null"], "minimum": 0},
+                    "reset_at": {"type": ["string", "null"], "format": "date-time"},
+                    "currency": {"type": "string", "pattern": "^[A-Za-z]{3}$"},
+                    "label": {"type": "string", "minLength": 1}
+                  }
+                }
+              }
+            }
           }
         ]
       }
@@ -293,8 +383,8 @@
           "description": "Time the seat is expected to return to `available`, or null when the basis carries no time (manual_reauth / insufficient_evidence)."
         },
         "basis": {
-          "enum": ["currently_available", "window_reset", "credits_reset", "manual_reauth", "insufficient_evidence"],
-          "description": "How 'at' was derived: usable now; provider-published window reset; credits failure recoverable at window reset; needs manual re-auth/top-up; or no published reset exists."
+          "enum": ["currently_available", "window_reset", "credits_reset", "credits_expired", "credits_depleted", "manual_reauth", "insufficient_evidence"],
+          "description": "How 'at' was derived: usable now; provider-published window reset; credits failure recoverable at window reset; use-it-or-lose-it credits expired or depleted with no automatic return; needs manual re-auth/top-up; or no published reset exists."
         }
       }
     },

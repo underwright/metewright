@@ -1,11 +1,22 @@
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from statistics import pstdev
+
+from metewright.evidence import quota_signal_key, scan_observations
 
 MODEL = "deterministic-burn-rate/v1"
 WINDOW = timedelta(hours=6)
 
 
 def parse_time(value):
+    # Memoized: derivation/prediction scans re-parse the same timestamps many
+    # times per request (see derive._parse_iso_cached); a pure function of the
+    # input string, and datetimes are immutable.
+    return _parse_iso_cached(value)
+
+
+@lru_cache(maxsize=262144)
+def _parse_iso_cached(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
@@ -14,55 +25,15 @@ def format_time(value):
 
 
 def quota_key(observation):
-    signal = observation["signal"]
-    facts = signal.get("facts", {})
-    window = signal.get("window") or {}
-    return (
-        signal.get("unit"),
-        window.get("kind"),
-        window.get("duration"),
-        facts.get("limit_kind"),
-        facts.get("model"),
-    )
+    return quota_signal_key(observation["signal"])
 
 
-def metered_view(observation):
-    """Return `observation` with metered facts normalized to used/limit/reset_at.
-
-    quota_usage passes through untouched. cost_budget (gh-155) is projected
-    onto the same shape — spent→used, cap→limit, period_end→reset_at — so the
-    burn-rate/time-to-cap math is identical to quota. Returns None for other
-    signal types.
-    """
-    from metewright.derive import capacity_reading
-
-    signal = observation["signal"]
-    if signal["type"] == "quota_usage":
-        return observation
-    if signal["type"] != "cost_budget":
-        return None
-    reading = capacity_reading(observation)
-    facts = {
-        **(signal.get("facts") or {}),
-        "used": reading["used"],
-        "limit": reading["limit"],
-        "reset_at": reading["reset_at"],
-    }
-    return {**observation, "signal": {**signal, "unit": reading["unit"], "facts": facts}}
-
-
-def grouped_quota(observations):
-    groups = {}
-    for observation in observations:
-        observation = metered_view(observation)
-        if observation is None:
-            continue
-        facts = observation["signal"].get("facts", {})
-        if isinstance(facts.get("used"), (int, float)) and isinstance(facts.get("limit"), (int, float)):
-            groups.setdefault((observation["signal"]["type"], *quota_key(observation)), []).append(observation)
-    for group in groups.values():
-        group.sort(key=lambda item: parse_time(item["observed_at"]))
-    return groups
+def grouped_quota(observations, _scan=None):
+    scan = _scan if _scan is not None else scan_observations(observations)
+    # scan.quota_groups holds immutable tuples of the same observations in the
+    # same order the historical per-request grouping produced; copy into lists
+    # so callers receive the mutable values the contract always returned.
+    return {key: list(members) for key, members in scan.quota_groups.items()}
 
 
 def choose_series(groups):
@@ -101,14 +72,9 @@ def coefficient_of_variance(rates):
     return pstdev(values) / mean if mean > 0 else 0.0
 
 
-def learn_reset_cadence(observations):
-    reset_times = sorted(
-        {
-            parse_time(item["signal"]["facts"]["reset_at"])
-            for item in observations
-            if item["signal"]["type"] == "quota_usage" and item["signal"].get("facts", {}).get("reset_at")
-        }
-    )
+def learn_reset_cadence(observations, _scan=None):
+    scan = _scan if _scan is not None else scan_observations(observations)
+    reset_times = sorted(scan.reset_times)
     intervals = [(current - previous).total_seconds() for previous, current in zip(reset_times, reset_times[1:])]
     intervals = [interval for interval in intervals if interval > 0]
     if len(intervals) < 2:
@@ -125,16 +91,17 @@ def _format_window(window):
     return f"{seconds / 3600:g}h"
 
 
-def analyze_burn_rate(observations, now, window=None):
+def analyze_burn_rate(observations, now, window=None, _scan=None):
+    scan = _scan if _scan is not None else scan_observations(observations)
     window = window or WINDOW
-    series = choose_series(grouped_quota(observations))
+    series = choose_series(scan.quota_groups)
     result = {
         "prediction": None,
         "confidence": "low",
         "assumptions": [],
         "latest_quota": series[-1] if series else None,
         "burn_rate_per_second": None,
-        "reset_cadence": learn_reset_cadence(observations),
+        "reset_cadence": learn_reset_cadence(observations, _scan=scan),
         "window_seconds": int(window.total_seconds()),
     }
     if not series:

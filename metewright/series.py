@@ -10,6 +10,8 @@ import bisect
 
 from metewright.derive import (
     CAPACITY_SIGNAL_TYPES,
+    METERED_SIGNAL_TYPES,
+    capacity_reading,
     capacity_signal_key,
     format_time,
     group_observations,
@@ -87,18 +89,17 @@ def _series_key(signal):
 
 
 def _series_point(observation):
-    signal = observation["signal"]
-    facts = signal.get("facts", {})
-    used = facts.get("used")
-    limit = facts.get("limit")
-    remaining = limit - used if isinstance(used, (int, float)) and isinstance(limit, (int, float)) else None
+    reading = capacity_reading(observation)
+    used = reading["used"]
+    limit = reading["limit"]
+    remaining = limit - used if used is not None and limit is not None else None
     state, _ = observation_state(observation)
     return {
         "observed_at": observation["observed_at"],
         "used": used,
         "limit": limit,
         "remaining": remaining,
-        "reset_at": facts.get("reset_at"),
+        "reset_at": reading["reset_at"],
         "state": state,
         "provenance": observation["provenance"],
     }
@@ -142,7 +143,7 @@ def series_document(store, provider, account, seat, window_filter=None, from_dt=
     (source: "rollup") so long-range queries don't silently truncate.
     """
     observations = store.observations_for_identity(provider, account, seat)
-    quota = [o for o in observations if o["signal"]["type"] == "quota_usage"]
+    quota = [o for o in observations if o["signal"]["type"] in METERED_SIGNAL_TYPES]
     if from_dt is not None:
         quota = [o for o in quota if parse_time(o["observed_at"], "observed_at") >= from_dt]
     if to_dt is not None:
@@ -171,7 +172,8 @@ def series_document(store, provider, account, seat, window_filter=None, from_dt=
             {
                 "key": _series_key(signal),
                 "window_label": window_label(signal),
-                "unit": signal.get("unit"),
+                **({"signal_type": signal["type"]} if signal["type"] != "quota_usage" else {}),
+                "unit": capacity_reading(items[0])["unit"],
                 "window": signal.get("window"),
                 "source": "journal",
                 "point_count": len(points),
@@ -284,6 +286,7 @@ def _fleet_snapshot_at(seat_configs, timed, at):
                 "state": snapshot["state"]["value"],
                 "reset_at": snapshot["reset_at"]["value"],
                 "windows": snapshot.get("windows", []),
+                "credits": snapshot.get("credits", []),
                 "availability": snapshot["availability"],
             }
         )
@@ -372,6 +375,7 @@ def snapshots_document(store, config, at=None, from_dt=None, to_dt=None):
                 "state": snapshot["state"]["value"],
                 "reset_at": snapshot["reset_at"]["value"],
                 "windows": snapshot.get("windows", []),
+                "credits": snapshot.get("credits", []),
                 "availability": snapshot["availability"],
             }
             seats.append(seat_row)
@@ -412,6 +416,7 @@ def history_document(store, provider=None, seat=None, account=None, signal_type=
         if to_dt and observed > to_dt:
             continue
         facts = signal.get("facts", {})
+        reading = capacity_reading(observation)
         readings.append(
             {
                 "observed_at": observation["observed_at"],
@@ -423,12 +428,12 @@ def history_document(store, provider=None, seat=None, account=None, signal_type=
                     "seat": identity.get("seat"),
                 },
                 "provenance": observation.get("provenance"),
-                "unit": signal.get("unit"),
+                "unit": reading["unit"] if reading is not None else signal.get("unit"),
                 "window": signal.get("window"),
                 "window_label": window_label(signal),
-                "used": facts.get("used"),
-                "limit": facts.get("limit"),
-                "reset_at": facts.get("reset_at"),
+                "used": reading["used"] if reading is not None else facts.get("used"),
+                "limit": reading["limit"] if reading is not None else facts.get("limit"),
+                "reset_at": reading["reset_at"] if reading is not None else facts.get("reset_at"),
                 "facts": facts,
             }
         )

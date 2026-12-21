@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import os
+import shlex
 import signal
 import sys
 import threading
@@ -16,10 +17,10 @@ from metewright.agents import (
     print_agents_status,
 )
 from metewright.alerts import resolve_alerts
-from metewright.api import availability_response, resolve_identity_key
+from metewright.api import availability_response, pick_document, resolve_identity_key
 from metewright.collection import configured_collections, run_collection_task
 from metewright.config import load_config, normalize_probe_config
-from metewright.derive import format_time, utc_now
+from metewright.derive import capacity_reading, format_time, utc_now
 from metewright.ingest import ingest_validated
 from metewright.mcp import serve_mcp
 from metewright.metrics import compute_metrics, replay_from_journal
@@ -36,6 +37,13 @@ log = logging.getLogger(__name__)
 
 DEFAULT_DB = "~/.metewright/metewright.db"
 DEFAULT_CONFIG = "~/.metewright/config.json"
+# Task-class shorthand for pick requirements; config `workloads` overrides/extends.
+DEFAULT_WORKLOAD_REQUIREMENTS = {
+    "design": {"model_tier": "heavy"},
+    "build": {"model_tier": "medium"},
+    "validate": {"model_tier": "light"},
+    "review": {"model_tier": "medium"},
+}
 STARTER_CONFIG = {
     "schema_version": "metewright.config.v1",
     "seats": [
@@ -47,6 +55,22 @@ STARTER_CONFIG = {
         }
     ],
 }
+
+
+def _pick_exclusion_summary(document) -> str:
+    """Aggregate why a pick found no candidates, plus earliest capacity reset."""
+    counts: dict[str, int] = {}
+    resets = []
+    for item in document.get("excluded", []):
+        for reason in item.get("reasons") or []:
+            counts[reason] = counts.get(reason, 0) + 1
+        if item.get("reset_at"):
+            resets.append(item["reset_at"])
+    parts = [f"{reason} x{n}" for reason, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    summary = "; ".join(parts)
+    if resets:
+        summary += f"{'; ' if summary else ''}earliest capacity reset at {min(resets)}"
+    return f" ({summary})" if summary else ""
 
 
 def print_json(document):
@@ -79,6 +103,7 @@ def _history_readings(store, provider=None, account=None, seat=None, signal_type
             if upper is not None and captured > upper:
                 continue
         facts = signal.get("facts", {})
+        reading = capacity_reading(observation)
         readings.append(
             {
                 "sequence": entry["sequence"],
@@ -92,12 +117,12 @@ def _history_readings(store, provider=None, account=None, seat=None, signal_type
                     "seat": identity.get("seat"),
                 },
                 "provenance": observation.get("provenance"),
-                "unit": signal.get("unit"),
+                "unit": reading["unit"] if reading is not None else signal.get("unit"),
                 "window": signal.get("window"),
                 "window_label": window_label(signal),
-                "used": facts.get("used"),
-                "limit": facts.get("limit"),
-                "reset_at": facts.get("reset_at"),
+                "used": reading["used"] if reading is not None else facts.get("used"),
+                "limit": reading["limit"] if reading is not None else facts.get("limit"),
+                "reset_at": reading["reset_at"] if reading is not None else facts.get("reset_at"),
                 "facts": facts,
             }
         )
@@ -122,13 +147,14 @@ def print_quotas(document):
     if not document["seats"]:
         print("(no seats configured/observed)")
         return
-    header = f"{'SEAT':<40} {'STATE':<12} {'WINDOW':<22} {'QUOTA':<28} {'RESET':<26} {'AVAIL':<26} FRESH"
+    header = f"{'SEAT':<40} {'STATE':<12} {'WINDOW':<22} {'QUOTA':<28} {'RESET':<26} {'EXPIRY':<26} {'AVAIL':<26} FRESH"
     print(header)
     print("-" * len(header))
     for row in document["seats"]:
         print(
             f"{row['seat']:<40} {str(row['state']):<12} {str(row.get('window', '-')):<22} {str(row['quota']):<28} "
-            f"{str(row['reset_at']):<26} {str(row.get('avail', '-')):<26} {row['freshness']}"
+            f"{str(row['reset_at']):<26} {str(row.get('expires_at', '-')):<26} "
+            f"{str(row.get('avail', '-')):<26} {row['freshness']}"
         )
 
 
@@ -270,9 +296,21 @@ def build_parser():
     attest_parser.add_argument("--account")
     attest_parser.add_argument("--seat", required=True)
     attest_parser.add_argument(
-        "--state", choices=["available", "constrained", "exhausted", "expired", "disabled", "unknown"], required=True
+        "--signal-type",
+        choices=["seat_state", "credit_balance"],
+        default="seat_state",
+        help="signal to attest (default: seat_state)",
+    )
+    attest_parser.add_argument(
+        "--state", choices=["available", "constrained", "exhausted", "expired", "disabled", "unknown"]
     )
     attest_parser.add_argument("--reset-at")
+    attest_parser.add_argument("--remaining", type=float, help="credit_balance: unspent credit balance")
+    attest_parser.add_argument("--expires-at", help="credit_balance: ISO timestamp when unspent credits evaporate")
+    attest_parser.add_argument("--pool", help="credit_balance: credit grant/wallet label")
+    attest_parser.add_argument(
+        "--unit", choices=["credits", "usd"], default="credits", help="credit_balance: balance unit (default: credits)"
+    )
     attest_parser.add_argument("--stale-seconds", type=int, default=3600)
     attest_parser.add_argument("--reason", default="operator attestation")
 
@@ -289,6 +327,7 @@ def build_parser():
     budget_parser.add_argument("--currency", default="usd", help="ISO-4217 currency (default usd)")
     budget_parser.add_argument("--reset-at", help="budget period end (RFC 3339)")
     budget_parser.add_argument("--stale-seconds", type=int, default=3600)
+    budget_parser.add_argument("--reason", default="operator budget attestation")
 
     prune_parser = subparsers.add_parser(
         "prune", help="apply retention policy: roll up old quota series, delete expired rows"
@@ -306,6 +345,26 @@ def build_parser():
     forecast_parser.add_argument(
         "--emit", action="store_true", help="journal quota_forecast observations for each computed forecast"
     )
+
+    pick_parser = subparsers.add_parser(
+        "pick", help="advisory seat pick; --command prints the launch command for the top candidate"
+    )
+    add_common_arguments(pick_parser)
+    pick_parser.add_argument("--providers", help="comma-separated provider allowlist for the pick")
+    pick_parser.add_argument(
+        "--workload",
+        help="task class to satisfy: built-in design|build|validate|review, or a name from config workloads",
+    )
+    pick_parser.add_argument("--model-tier", choices=["light", "medium", "heavy"], help="minimum seat model tier")
+    pick_parser.add_argument("--min-context", type=int, metavar="TOKENS", help="minimum seat context_tokens")
+    pick_parser.add_argument("--features", help="comma-separated required seat features")
+    pick_parser.add_argument(
+        "--command",
+        dest="pick_command",
+        action="store_true",
+        help="print the seat's partyline launch command instead of the pick document",
+    )
+    pick_parser.add_argument("--json", action="store_true", help="emit the full pick document as JSON")
 
     ship_parser = subparsers.add_parser(
         "ship", help="ship journaled observations to a central aggregation endpoint (outbox-style)"
@@ -484,13 +543,12 @@ def run(argv=None) -> int:
                 except (OSError, json.JSONDecodeError) as exc:
                     print(f"FAIL metrics: cannot load replay JSON: {exc}", file=sys.stderr)
                     return 2
+                deep_validate = True  # external file: untrusted input, full schema validation
             else:
-                replay = replay_from_journal(
-                    [entry["observation"] for entry in store.journal()],
-                    utc_now(),
-                )
+                replay = replay_from_journal(store, utc_now())
+                deep_validate = False  # journal rows were schema-validated at ingest time
             try:
-                print_json(compute_metrics(replay))
+                print_json(compute_metrics(replay, deep_validate_observations=deep_validate))
             except ValueError as exc:
                 print(f"FAIL metrics: {exc}", file=sys.stderr)
                 return 2
@@ -795,17 +853,32 @@ def run(argv=None) -> int:
                 "harness": None,
                 "stale_seconds": args.stale_seconds,
             }
-            observation = base_observation(
-                options,
-                {
+            if args.signal_type == "seat_state":
+                if args.state is None:
+                    print("FAIL attest: --state is required for --signal-type seat_state", file=sys.stderr)
+                    return 2
+                signal_doc = {
                     "type": "seat_state",
                     "unit": None,
                     "window": None,
                     "facts": {"state": args.state, "reset_at": args.reset_at, "reason": args.reason},
-                },
-                "manual",
-                "operator-cli",
-            )
+                }
+            else:
+                if args.remaining is None:
+                    print("FAIL attest: --remaining is required for --signal-type credit_balance", file=sys.stderr)
+                    return 2
+                signal_doc = {
+                    "type": "credit_balance",
+                    "unit": args.unit,
+                    "window": {"kind": "unknown", "duration": None},
+                    "facts": {
+                        "remaining": args.remaining,
+                        "expires_at": args.expires_at,
+                        "pool": args.pool,
+                        "reason": args.reason,
+                    },
+                }
+            observation = base_observation(options, signal_doc, "manual", "operator-cli")
             outcome = ingest_validated(store, observation)
             print_json(outcome)
             return 0 if outcome["accepted"] else 2
@@ -829,6 +902,7 @@ def run(argv=None) -> int:
                         "cap": args.cap,
                         "reset_at": args.reset_at,
                         "currency": args.currency.upper(),
+                        "reason": args.reason,
                     },
                 },
                 "manual",
@@ -874,7 +948,13 @@ def run(argv=None) -> int:
             print_json({"policy": policy, **summary})
             return 0
         if args.command == "forecast":
-            from metewright.forecast import compute_forecast, forecast_observation, forecast_series, series_window_key
+            from metewright.forecast import (
+                compute_forecast,
+                credit_forecast,
+                forecast_observation,
+                forecast_series,
+                series_window_key,
+            )
 
             identities = sorted(store.seat_observations())
             forecasts = []
@@ -888,8 +968,17 @@ def run(argv=None) -> int:
                             "provider": provider,
                             "account": account,
                             "seat": seat,
-                            "signal_type": series[0]["signal"]["type"],
-                            "window": {"unit": key[0], "kind": key[1], "duration": key[2]},
+                            **(
+                                {"signal_type": series[0]["signal"]["type"]}
+                                if series[0]["signal"]["type"] != "quota_usage"
+                                else {}
+                            ),
+                            "window": {
+                                "unit": key[0],
+                                "kind": key[1],
+                                "duration": key[2],
+                                **({"label": key[3]} if len(key) > 3 else {}),
+                            },
                             **result,
                         }
                     )
@@ -898,7 +987,87 @@ def run(argv=None) -> int:
                             store,
                             forecast_observation({"provider": provider, "account": account, "seat": seat}, key, result),
                         )
+                for credit in credit_forecast(observations):
+                    forecasts.append(
+                        {
+                            "provider": provider,
+                            "account": account,
+                            "seat": seat,
+                            "window": {"unit": credit.get("unit"), "kind": "credit_expiry", "duration": None},
+                            **credit,
+                        }
+                    )
             print_json(forecasts)
+            return 0
+        if args.command == "pick":
+            request = {}
+            if args.providers:
+                providers = [item.strip() for item in args.providers.split(",") if item.strip()]
+                request["constraints"] = {"providers": providers}
+            requirements = {}
+            if args.workload:
+                named = config.get("workloads") or {}
+                if args.workload in named:
+                    requirements = dict(named[args.workload])
+                elif args.workload in DEFAULT_WORKLOAD_REQUIREMENTS:
+                    requirements = dict(DEFAULT_WORKLOAD_REQUIREMENTS[args.workload])
+                else:
+                    known = sorted(set(DEFAULT_WORKLOAD_REQUIREMENTS) | set(named))
+                    print(
+                        f"FAIL pick: unknown workload {args.workload!r}; known: {', '.join(known)}",
+                        file=sys.stderr,
+                    )
+                    return 2
+            if args.model_tier:
+                requirements["model_tier"] = args.model_tier
+            if args.min_context is not None:
+                requirements["min_context_tokens"] = args.min_context
+            if args.features:
+                requirements["features"] = [item.strip() for item in args.features.split(",") if item.strip()]
+            if requirements:
+                request["requirements"] = requirements
+            document = pick_document(store, config, request, utc_now())
+            if args.pick_command:
+                if not document["candidates"]:
+                    print(
+                        f"FAIL pick: no eligible candidates{_pick_exclusion_summary(document)}",
+                        file=sys.stderr,
+                    )
+                    return 2
+                top = document["candidates"][0]
+                partyline = top.get("partyline") or {}
+                command = partyline.get("command")
+                if not command:
+                    ident = top["identity"]
+                    print(
+                        "FAIL pick --command: seat "
+                        f"{ident['provider']}/{ident.get('account') or 'default'}/{ident['seat']}"
+                        " has no partyline.command configured",
+                        file=sys.stderr,
+                    )
+                    return 2
+                args_part = " ".join(shlex.quote(arg) for arg in partyline.get("unrestricted_args") or [])
+                print(f"{command} {args_part}".rstrip())
+                return 0
+            if args.json:
+                print_json(document)
+                return 0
+            for candidate in document["candidates"]:
+                ident = candidate["identity"]
+                partyline = candidate.get("partyline") or {}
+                command = (
+                    " ".join(
+                        [partyline["command"]] + [shlex.quote(arg) for arg in partyline.get("unrestricted_args") or []]
+                    )
+                    if partyline.get("command")
+                    else "-"
+                )
+                print(
+                    f"{candidate['rank']}. {ident['provider']}/{ident.get('account') or 'default'}/{ident['seat']}"
+                    f" score={candidate['score']} state={candidate['facts']['state']} command={command}"
+                )
+            if not document["candidates"]:
+                print(f"no eligible candidates{_pick_exclusion_summary(document)}")
             return 0
         if args.command == "ship":
             from metewright.ship import ship_observations

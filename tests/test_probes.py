@@ -519,8 +519,11 @@ def test_cursor_api_team_spend(tmp_path):
             ]
         },
     )
-    facts = quota_windows(result)
-    assert len(facts) == 1 and facts[0]["used"] == 24.5 and facts[0]["limit"] == 100
+    budgets = [o["signal"]["facts"] for o in result.observations if o["signal"]["type"] == "cost_budget"]
+    assert len(budgets) == 1
+    assert budgets[0]["spent"] == 24.5 and budgets[0]["cap"] == 100
+    assert budgets[0]["currency"] == "USD" and budgets[0]["label"] == "team_cycle_spend"
+    assert not quota_windows(result)
     assert seat(result) == "available"
 
 

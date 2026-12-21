@@ -64,5 +64,12 @@ for _agent in AGENTS:
 CLI_FLAG_DESTS = [flag["name"] for flag in CLI_FLAGS]
 
 
-def expected_example_agents() -> set[str]:
-    return {agent["provider"] for agent in AGENTS if agent.get("example_config")}
+def expected_example_configs() -> set[str]:
+    """Repo-relative example config paths every registry agent declares.
+
+    Keyed by file path, not provider: local-runtime seats intentionally use
+    `provider=local-<runtime>` (docs/local-compute.md) rather than the
+    registry's generic provider key, so provider-string equality is the wrong
+    coverage check.
+    """
+    return {agent["example_config"] for agent in AGENTS if agent.get("example_config")}

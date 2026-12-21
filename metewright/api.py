@@ -1,9 +1,11 @@
+import hashlib
 import math
 import re
 from datetime import timedelta
 
 from metewright.config import COMMON_PROBE_OPTION_KEYS, validate_plan_billing
 from metewright.derive import (
+    CLOCK_SKEW_TOLERANCE,
     METERED_SIGNAL_TYPES,
     capacity_reading,
     derive_state,
@@ -13,6 +15,7 @@ from metewright.derive import (
     parse_time,
     snapshot_document,
 )
+from metewright.forecast import credit_forecast
 from metewright.predict import WINDOW as BURN_WINDOW
 from metewright.predict import analyze_burn_rate
 from metewright.registry import AGENTS
@@ -20,6 +23,8 @@ from metewright.service import seat_config_map
 from metewright.store import LeaseUnavailableError
 
 MODEL_TIERS = {"light": 1, "medium": 2, "heavy": 3}
+# gh-157: pick requirement -> local_compute fact it is checked against.
+COMPUTE_REQUIREMENTS = {"min_vram_bytes": "free_vram_bytes", "min_mem_bytes": "free_mem_bytes"}
 DURATION_PATTERN = re.compile(
     r"^(?:(?P<days>\d+(?:\.\d+)?)d)?(?:(?P<hours>\d+(?:\.\d+)?)h)?(?:(?P<minutes>\d+(?:\.\d+)?)m)?$"
 )
@@ -174,29 +179,26 @@ def availability_response(store, config, provider, seat, account, now):
 
 
 def quota_observations(observations):
-    """Metered capacity observations: quota_usage and cost_budget (gh-155)."""
     return [observation for observation in observations if observation["signal"]["type"] in METERED_SIGNAL_TYPES]
 
 
-def _unit_matches(reading, unit):
-    """Compare a metered reading's unit to a requested unit.
+def _currency_unit_matches(left, right):
+    if not isinstance(left, str) or not isinstance(right, str):
+        return False
+    if len(left) == len(right) == 3 and left.isalpha() and right.isalpha():
+        return left.lower() == right.lower()
+    return left == right
 
-    cost_budget units are currencies, which are case-insensitive (`USD` == `usd`).
-    """
+
+def _unit_matches(reading, unit):
     if reading is None or reading["unit"] is None or unit is None:
         return False
     if reading.get("signal_type") == "cost_budget":
-        return reading["unit"] == str(unit).lower()
+        return _currency_unit_matches(reading["unit"], unit)
     return reading["unit"] == unit
 
 
 def latest_fresh_quota(observations, now, unit=None):
-    """Latest fresh metered reading; with `unit`, prefer readings in that unit.
-
-    A seat may carry both a percent quota and a dollar budget. When a pick
-    request prices work in `usd`, the dollar budget is the comparable reading,
-    so unit-matching readings win over a newer reading in another unit.
-    """
     candidates = []
     for observation in quota_observations(observations):
         stale_after = parse_time(observation["stale_after"], "stale_after")
@@ -211,6 +213,60 @@ def latest_fresh_quota(observations, now, unit=None):
     return sorted(candidates, key=lambda observation: parse_time(observation["observed_at"], "observed_at"))[-1]
 
 
+def latest_fresh_compute(observations, now, nodes=None):
+    """Latest fresh local_compute observation, optionally from one of `nodes`.
+
+    Stale or future-dated (beyond clock-skew tolerance) signals never count:
+    a node that stopped reporting has no headroom evidence.
+    """
+    candidates = []
+    for observation in observations:
+        if observation["signal"]["type"] != "local_compute":
+            continue
+        if nodes:
+            observer = observation["identity"].get("observer") or {}
+            if observer.get("node") not in nodes:
+                continue
+        observed_at = parse_time(observation["observed_at"], "observed_at")
+        if observed_at - now > CLOCK_SKEW_TOLERANCE or now > parse_time(observation["stale_after"], "stale_after"):
+            continue
+        candidates.append((observed_at, observation.get("observation_id") or "", observation))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[:2])[2]
+
+
+def compute_exclusions(observations, requirements, now, nodes=None):
+    """Exclusion reasons for compute requirements, plus the compute facts used."""
+    required = {field: requirements[field] for field in COMPUTE_REQUIREMENTS if field in requirements}
+    latest = latest_fresh_compute(observations, now, nodes)
+    facts = latest["signal"]["facts"] if latest is not None else None
+    compute = None
+    if latest is not None:
+        compute = {
+            "node": (latest["identity"].get("observer") or {}).get("node"),
+            "free_vram_bytes": facts.get("free_vram_bytes"),
+            "free_mem_bytes": facts.get("free_mem_bytes"),
+            "gpu_util": facts.get("gpu_util"),
+            "cpu_load": facts.get("cpu_load"),
+            "observed_at": latest["observed_at"],
+            "stale_after": latest["stale_after"],
+        }
+    if not required:
+        return [], compute
+    if latest is None:
+        return ["compute_signal_missing_or_stale"], compute
+    reasons = []
+    for field, minimum in required.items():
+        fact = COMPUTE_REQUIREMENTS[field]
+        value = facts.get(fact)
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            reasons.append(f"{fact}_unknown")
+        elif value < minimum:
+            reasons.append(f"{fact}_below_requirement")
+    return reasons, compute
+
+
 def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
     observations = journal_observations(store)
     grouped = group_observations(observations)
@@ -221,11 +277,24 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
         seat_observations = grouped.get(key, [])
         derived = derive_state(seat_observations, now)
         latest_quota = latest_fresh_quota(seat_observations, now)
+        credit_rows = credit_forecast(seat_observations, now)
         facts = {
             "state": derived["state"],
             "fresh": latest_quota is not None,
             "usage": None,
         }
+        if credit_rows:
+            facts["credits"] = [
+                {
+                    "pool": row["pool"],
+                    "unit": row["unit"],
+                    "remaining": row["remaining"],
+                    "expires_at": row["expires_at"],
+                    "observed_at": row["observed_at"],
+                    "fresh": row["fresh"],
+                }
+                for row in credit_rows
+            ]
         timeline = []
         projected_exhausted_at = None
         burn_rate_per_hour = None
@@ -241,7 +310,11 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
             remaining = limit - used if used is not None and limit is not None else None
             budget = latest_quota["signal"]["type"] == "cost_budget"
             facts["usage"] = {
-                "signal_type": latest_quota["signal"]["type"],
+                **(
+                    {"signal_type": latest_quota["signal"]["type"]}
+                    if latest_quota["signal"]["type"] != "quota_usage"
+                    else {}
+                ),
                 "used": used,
                 "limit": limit,
                 "remaining": remaining,
@@ -279,6 +352,18 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
                     )
         else:
             assumptions.append("no fresh quota usage evidence")
+        for credit in credit_rows:
+            expires_at = credit.get("expires_at")
+            if not isinstance(expires_at, str):
+                continue
+            try:
+                expires_time = parse_time(expires_at, "credit.expires_at")
+            except ValueError:
+                continue
+            if now <= expires_time <= horizon_end:
+                timeline.append(
+                    {"at": expires_at, "event": "credit_expiry", "type": "fact", "pool": credit.get("pool")}
+                )
         timeline.sort(key=lambda item: parse_time(item["at"], "timeline.at"))
         seats.append(
             {
@@ -291,6 +376,7 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
                     "confidence": confidence,
                     "window_seconds": inference_window_seconds,
                     "assumptions": assumptions,
+                    "credit_evaporation": credit_rows,
                 },
                 "timeline": timeline,
             }
@@ -346,13 +432,19 @@ def validate_pick_request(document):
         errors.append("requirements must be an object")
         requirements = {}
     else:
-        unknown_requirements = sorted(set(requirements) - {"min_context_tokens", "model_tier", "features"})
+        allowed_requirements = {"min_context_tokens", "model_tier", "features", *COMPUTE_REQUIREMENTS}
+        unknown_requirements = sorted(set(requirements) - allowed_requirements)
         if unknown_requirements:
             errors.append("unknown requirements field(s): " + ",".join(unknown_requirements))
     if "min_context_tokens" in requirements:
         value = requirements["min_context_tokens"]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             errors.append("requirements.min_context_tokens must be a positive integer")
+    for field in COMPUTE_REQUIREMENTS:
+        if field in requirements:
+            value = requirements[field]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                errors.append(f"requirements.{field} must be a positive integer")
     if "model_tier" in requirements and requirements["model_tier"] not in MODEL_TIERS:
         errors.append("requirements.model_tier must be light, medium, or heavy")
     if "features" in requirements:
@@ -406,6 +498,186 @@ def validate_consumption_report(document):
     return errors
 
 
+# Foreign-provenance capability fit (gh-158). Orchestrators own quality
+# evaluation; Metewright only journals the fit/outcome signals they report
+# against an allocation_id and lets fresh ones nudge pick ranking. Declared
+# seat capabilities stay the hard gate; reported fit never excludes a seat.
+CAPABILITY_SIGNAL_TYPE = "capability_signal"
+FIT_OUTCOME_SCORES = {"success": 1.0, "partial": 0.5, "failure": 0.0}
+FIT_DEFAULT_TTL_SECONDS = 7 * 86400
+FIT_MAX_TTL_SECONDS = 90 * 86400
+# Max ranking adjustment either way. Smaller than the gap between seat states
+# (available 0.7 vs constrained 0.4), so fit reorders peers but cannot lift a
+# constrained seat over an available one.
+FIT_RANK_WEIGHT = 0.1
+FIT_MODEL = "foreign-fit-mean/v1"
+
+
+def validate_fit_report(document):
+    errors = []
+    if not isinstance(document, dict):
+        return ["report root must be an object"]
+    allowed = {"orchestrator", "outcome", "fit", "task_class", "model", "note", "observed_at", "ttl_seconds"}
+    unknown = sorted(set(document) - allowed)
+    if unknown:
+        errors.append("unknown report field(s): " + ",".join(unknown))
+    orchestrator = document.get("orchestrator")
+    if not isinstance(orchestrator, str) or not orchestrator.strip() or len(orchestrator) > 128:
+        errors.append("orchestrator is required: the reporting orchestrator's non-secret id (1-128 chars)")
+    if document.get("outcome") not in FIT_OUTCOME_SCORES:
+        errors.append("outcome must be one of: " + ", ".join(FIT_OUTCOME_SCORES))
+    if "fit" in document:
+        fit = document["fit"]
+        if isinstance(fit, bool) or not isinstance(fit, (int, float)) or not math.isfinite(fit) or not 0 <= fit <= 1:
+            errors.append("fit must be a number from 0 through 1")
+    for field, limit in (("task_class", 64), ("model", 128), ("note", 500)):
+        if field in document and (
+            not isinstance(document[field], str) or not document[field] or len(document[field]) > limit
+        ):
+            errors.append(f"{field} must be a non-empty string of at most {limit} characters")
+    if "observed_at" in document:
+        try:
+            parse_time(document["observed_at"], "observed_at")
+        except ValueError as exc:
+            errors.append(str(exc))
+    if "ttl_seconds" in document:
+        ttl = document["ttl_seconds"]
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 1 or ttl > FIT_MAX_TTL_SECONDS:
+            errors.append(f"ttl_seconds must be an integer from 1 through {FIT_MAX_TTL_SECONDS}")
+    return errors
+
+
+def fit_observation(allocation, report, now):
+    """Build the journal observation for an orchestrator-reported fit signal.
+
+    Provenance is `inferred` (never a Metewright fact) and names the reporting
+    orchestrator; observer is null so the signal never attests topology."""
+    lease = allocation["lease"]
+    identity = lease["identity"]
+    orchestrator = report["orchestrator"].strip()
+    observed_at = parse_time(report["observed_at"], "observed_at") if "observed_at" in report else now
+    stale_after = observed_at + timedelta(seconds=report.get("ttl_seconds", FIT_DEFAULT_TTL_SECONDS))
+    fit = float(report["fit"]) if "fit" in report else FIT_OUTCOME_SCORES[report["outcome"]]
+    facts = {
+        "allocation_id": lease["allocation_id"],
+        "orchestrator": orchestrator,
+        "outcome": report["outcome"],
+        "fit": fit,
+        "harness": lease.get("harness"),
+    }
+    for field in ("task_class", "model", "note"):
+        if field in report:
+            facts[field] = report[field]
+    digest = hashlib.sha256(
+        "|".join(
+            [lease["allocation_id"], orchestrator, format_time(observed_at), report["outcome"], repr(fit)]
+        ).encode()
+    ).hexdigest()[:24]
+    return {
+        "schema_version": "metewright.observation.v1",
+        "observation_id": "obs-fit-" + digest,
+        "idempotency_key": "capability-fit/" + digest,
+        "identity": {
+            "provider": identity["provider"],
+            "account": identity["account"],
+            "seat": identity["seat"],
+            "observer": None,
+        },
+        "provenance": {
+            "kind": "inferred",
+            "source": "orchestrator:" + orchestrator,
+            "detail": "foreign-provenance fit signal reported against allocation "
+            + lease["allocation_id"]
+            + "; Metewright does not evaluate quality",
+        },
+        "observed_at": format_time(observed_at),
+        "stale_after": format_time(stale_after),
+        "signal": {"type": CAPABILITY_SIGNAL_TYPE, "unit": None, "window": None, "facts": facts},
+    }
+
+
+def reported_fit_summary(observations, now):
+    """Aggregate fresh capability_signal observations for one seat.
+
+    Stale signals (now > stale_after) are listed in `stale_count` only and do
+    not contribute to `fit_score`; signals from the future beyond clock-skew
+    tolerance are ignored the same way."""
+    fresh = []
+    stale = 0
+    for observation in observations:
+        if observation["signal"]["type"] != CAPABILITY_SIGNAL_TYPE:
+            continue
+        fit = observation["signal"].get("facts", {}).get("fit")
+        if isinstance(fit, bool) or not isinstance(fit, (int, float)):
+            continue
+        observed_at = parse_time(observation["observed_at"], "observed_at")
+        if now > parse_time(observation["stale_after"], "stale_after") or observed_at - now > CLOCK_SKEW_TOLERANCE:
+            stale += 1
+            continue
+        fresh.append(observation)
+    fresh.sort(key=lambda item: parse_time(item["observed_at"], "observed_at"))
+    fit_score = round(sum(item["signal"]["facts"]["fit"] for item in fresh) / len(fresh), 4) if fresh else None
+    sources = sorted({item["provenance"]["source"] for item in fresh})
+    outcomes = {}
+    for item in fresh:
+        outcome = item["signal"]["facts"].get("outcome", "unknown")
+        outcomes[outcome] = outcomes.get(outcome, 0) + 1
+    return {
+        "type": "inference",
+        "advisory": True,
+        "model": FIT_MODEL,
+        "provenance": {
+            "kind": "foreign",
+            "sources": sources,
+            "detail": "orchestrator-reported fit/outcome signals; Metewright stores and aggregates, never evaluates",
+        },
+        "fit_score": fit_score,
+        "rank_adjustment": fit_rank_adjustment(fit_score),
+        "sample_count": len(fresh),
+        "stale_count": stale,
+        "outcomes": dict(sorted(outcomes.items())),
+        "latest": [
+            {
+                "observation_id": item["observation_id"],
+                "allocation_id": item["signal"]["facts"].get("allocation_id"),
+                "outcome": item["signal"]["facts"].get("outcome"),
+                "fit": item["signal"]["facts"]["fit"],
+                "task_class": item["signal"]["facts"].get("task_class"),
+                "provenance": item["provenance"],
+                "observed_at": item["observed_at"],
+                "stale_after": item["stale_after"],
+            }
+            for item in fresh[-5:]
+        ],
+    }
+
+
+def fit_rank_adjustment(fit_score):
+    if fit_score is None:
+        return 0.0
+    return round(2 * FIT_RANK_WEIGHT * (fit_score - 0.5), 4)
+
+
+def declared_capabilities_block(seat_config):
+    return {
+        "type": "fact",
+        "provenance": {"kind": "declared", "source": seat_config.get("source", "registry")},
+        "capabilities": seat_capabilities(seat_config),
+    }
+
+
+def seat_detail_document(store, seat_config, key, now):
+    provider, account, seat = key
+    observations = store.observations_for_identity(provider, account, seat)
+    return {
+        "schema_version": "metewright.seat.v1",
+        "identity": {"provider": provider, "account": account, "seat": seat},
+        **seat_config,
+        "declared_capabilities": declared_capabilities_block(seat_config),
+        "reported_fit": reported_fit_summary(observations, now),
+    }
+
+
 def seat_capabilities(seat_config):
     capabilities = seat_config.get("capabilities", {})
     return capabilities if isinstance(capabilities, dict) else {}
@@ -428,12 +700,17 @@ def capability_exclusions(capabilities, requirements):
     return reasons
 
 
-def reservation_summary(reservations, cost):
+def reservation_summary(reservations, cost, currency_units=False):
     quantified = 0.0
     unquantified = 0
     for lease in reservations:
         lease_cost = lease.get("estimated_cost")
-        if cost is None or lease_cost is None or lease_cost["unit"] != cost["unit"]:
+        lease_unit = lease_cost.get("unit") if lease_cost is not None else None
+        if currency_units:
+            units_match = _currency_unit_matches(lease_unit, cost["unit"] if cost else None)
+        else:
+            units_match = cost is not None and lease_unit == cost["unit"]
+        if cost is None or lease_cost is None or not units_match:
             unquantified += 1
         else:
             quantified += lease_cost["amount"]
@@ -469,13 +746,21 @@ def pick_document(store, config, request, now):
         topology_match = bool(requested_nodes & set(attested_nodes))
         if requested_nodes and not topology_match:
             reasons.append("topology_node_not_attested")
+        # gh-157: compute requirements compose with constraints.nodes — only a
+        # fresh local_compute signal observed on a requested node counts.
+        compute_reasons, compute = compute_exclusions(seat_observations, requirements, now, requested_nodes)
+        reasons.extend(compute_reasons)
         cost = request.get("estimated_cost")
         latest_quota = latest_fresh_quota(seat_observations, now, cost["unit"] if cost else None)
         latest_reading = capacity_reading(latest_quota) if latest_quota is not None else None
         remaining = None
         cost_fit = "unknown"
         reservations = store.active_lease_reservations(provider, account, seat, now)
-        reservation = reservation_summary(reservations, cost)
+        reservation = reservation_summary(
+            reservations,
+            cost,
+            currency_units=latest_reading is not None and latest_reading.get("signal_type") == "cost_budget",
+        )
         available_capacity = None
         if latest_reading is not None and cost is not None:
             used, limit = latest_reading["used"], latest_reading["limit"]
@@ -497,7 +782,15 @@ def pick_document(store, config, request, now):
         if constraints.get("exclude_unknown") and derived["state"] == "unknown":
             reasons.append("state_unknown_excluded_by_constraint")
         if reasons:
-            excluded.append({"identity": identity, "reasons": reasons})
+            entry = {"identity": identity, "reasons": reasons}
+            # For capacity-driven exclusions, surface when the seat recovers —
+            # "no capacity for X" answers need an "until when".
+            if derived.get("reset_at") and any(
+                reason.startswith("state_") or reason == "estimated_cost_exceeds_remaining_capacity"
+                for reason in reasons
+            ):
+                entry["reset_at"] = derived["reset_at"]
+            excluded.append(entry)
             continue
         state_score = {"available": 0.7, "constrained": 0.4, "unknown": 0.2, "disabled": 0.0}[derived["state"]]
         remaining_score = 0.0
@@ -508,7 +801,8 @@ def pick_document(store, config, request, now):
                 remaining_ratio = ratio_base / limit
                 remaining_score = 0.2 * max(0.0, min(1.0, remaining_ratio))
         freshness_score = 0.1 if freshness["fresh"] else 0.0
-        score = round(state_score + remaining_score + freshness_score, 4)
+        fit = reported_fit_summary(seat_observations, now)
+        score = round(state_score + remaining_score + freshness_score + fit["rank_adjustment"], 4)
         confidence = (
             "high"
             if freshness["fresh"] and derived["state"] == "available" and cost_fit == "sufficient"
@@ -535,6 +829,7 @@ def pick_document(store, config, request, now):
                     "unquantified_active_lease_count": reservation["unquantified"],
                     "capacity_unit": cost["unit"] if cost else None,
                     "capacity_signal": latest_quota["signal"]["type"] if latest_quota is not None else None,
+                    "compute": compute,
                 },
                 "inference": {
                     "advisory": True,
@@ -542,8 +837,26 @@ def pick_document(store, config, request, now):
                     "model": "capability-freshness-v1",
                     "available_capacity": available_capacity,
                     "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit]
-                    + (["topology_node_attested"] if topology_match else []),
+                    + (["topology_node_attested"] if topology_match else [])
+                    + (
+                        ["reported_fit_" + ("positive" if fit["rank_adjustment"] > 0 else "negative")]
+                        if fit["rank_adjustment"]
+                        else []
+                    )
+                    + (["compute_fit"] if any(field in requirements for field in COMPUTE_REQUIREMENTS) else []),
+                    "reported_fit": {
+                        key: fit[key]
+                        for key in (
+                            "model",
+                            "provenance",
+                            "fit_score",
+                            "rank_adjustment",
+                            "sample_count",
+                            "stale_count",
+                        )
+                    },
                 },
+                "partyline": seat_config.get("partyline"),
             }
         )
     candidates.sort(key=lambda item: (-item["score"], item["identity"]["provider"], item["identity"]["seat"]))
