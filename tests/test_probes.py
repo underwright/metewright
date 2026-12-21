@@ -1299,7 +1299,7 @@ def test_devin_free_tier_measured_cadence_and_acu():
     )
     obs = DevinUsageProbe()._map_payload(payload, {"provider": "devin", "seat": "primary"})
     windows = {o["signal"]["facts"]["limit_kind"]: o["signal"] for o in obs if o["signal"]["type"] == "quota_usage"}
-    assert set(windows) == {"daily", "acu"}, f"windows: {sorted(windows)}"
+    assert set(windows) == {"daily", "acu", "unmetered"}, f"windows: {sorted(windows)}"
     daily = windows["daily"]["facts"]
     assert daily["used"] == 65.0 and daily["plan_name"] == "Free" and daily["pro"] is False
     assert 1700 <= daily["reset_in_seconds"] <= 1800
@@ -1340,3 +1340,29 @@ def test_devin_credit_sentinel_negative_one_is_no_balance():
     credit = windows["credit_balance"]
     assert credit["facts"]["limit"] == 42.5 and credit["unit"] == "credits"
     assert credit["facts"]["used_prompt_credits"] == 7.5
+
+
+def test_devin_unmetered_swe_models_floor_seat_at_constrained():
+    from metewright.probes import DevinUsageProbe
+
+    payload = _devin_payload({"weeklyQuotaRemainingPercent": 0})
+    obs = DevinUsageProbe()._map_payload(payload, {"provider": "devin", "seat": "primary"})
+
+    # swe-2/swe-2.1 emit as a labeled unmetered pool — a contract surface, not
+    # a measurement — so a metered-exhausted seat stays usable for them.
+    unmetered = [o for o in obs if o["signal"]["facts"].get("unmetered")]
+    assert {o["signal"]["facts"]["model"] for o in unmetered} == {"swe-2", "swe-2.1"}
+    assert all(o["signal"]["facts"]["group"] == "swe-models" for o in unmetered)
+
+    # Metered windows are the other pool so least-restrictive merge applies.
+    metered = [o for o in obs if o["signal"]["facts"].get("group") == "metered"]
+    assert metered and all(o["signal"]["type"] == "quota_usage" for o in metered)
+
+    states = [o for o in obs if o["signal"]["type"] == "seat_state"]
+    assert states[-1]["signal"]["facts"]["state"] == "constrained"
+    assert "unmetered" in states[-1]["signal"]["facts"]["reason"]
+
+    available = DevinUsageProbe()._map_payload(
+        _devin_payload({"weeklyQuotaRemainingPercent": 90}), {"provider": "devin", "seat": "primary"}
+    )
+    assert [o for o in available if o["signal"]["type"] == "seat_state"][-1]["signal"]["facts"]["state"] == "available"

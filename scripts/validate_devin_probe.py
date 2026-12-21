@@ -174,7 +174,7 @@ def main():
         w = windows(daily_db)
         daily_ok = (
             daily.returncode == 0
-            and set(w) == {"daily", "overage_balance"}
+            and set(w) == {"daily", "overage_balance", "unmetered"}
             and w["daily"]["facts"]["used"] == 10.0
             and abs(w["overage_balance"]["facts"]["limit"] - 0.0) < 0.001
             and w["overage_balance"]["facts"]["overage_balance_micros"] == "-98118"
@@ -188,13 +188,21 @@ def main():
         exhausted_db = tmp_path / "exhausted.db"
         exhausted = collect(exhausted_db, "--devin-recorded-response", str(EXHAUSTED_FIXTURE))
         exhausted_states = signal_entries(exhausted_db, "seat_state")
+        unmetered_models = {
+            o["signal"]["facts"].get("model")
+            for o in signal_entries(exhausted_db, "quota_usage")
+            if o["signal"]["facts"].get("unmetered")
+        }
         exhausted_ok = (
             exhausted.returncode == 0
-            and state_of(exhausted_db) == "exhausted"
+            # Metered bucket is dead but swe-2/swe-2.1 are unmetered — the
+            # floor is `constrained` (usable for those models), not `exhausted`.
+            and state_of(exhausted_db) == "constrained"
+            and unmetered_models == {"swe-2", "swe-2.1"}
             and exhausted_states[0]["signal"]["facts"]["reset_at"] == DAILY_RESET
         )
         failures += not report(
-            "negative: 0% daily remaining derives exhausted seat_state with the window reset",
+            "negative: 0% daily remaining — seat floors at constrained (swe-2/swe-2.1 unmetered) with the window reset",
             exhausted_ok,
             exhausted.stderr,
         )

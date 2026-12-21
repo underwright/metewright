@@ -1518,7 +1518,17 @@ class DevinUsageProbe(Probe):
     visible even when the field is named "daily". hideDailyQuota folds the
     daily value into weekly; hideWeeklyQuota is honored symmetrically
     (gh-183). ACU/dollar limits and credit pools emit their own windows;
-    the -1 sentinel in credit fields means "no balance", not zero."""
+    the -1 sentinel in credit fields means "no balance", not zero.
+
+    Devin's SWE-family models are unmetered (operator-confirmed contract):
+    selecting swe-2 or swe-2.1 does not consume the quota buckets. They emit
+    as a labeled always-available `swe-models` pool — a metered-exhausted
+    seat therefore derives `constrained` (usable for those workloads), never
+    `exhausted`, while the metered pool keeps its own honest windows."""
+
+    # Provider contract (not a measured field): these model families do not
+    # consume Devin quota. Emitted as an unmetered pool, not a measurement.
+    _UNMETERED_MODELS = ("swe-2", "swe-2.1")
 
     name = "devin-usage-probe"
     version = "0.1.0"
@@ -1723,6 +1733,7 @@ class DevinUsageProbe(Probe):
                     window_kind=_PERIOD_WINDOW_KINDS.get(period, "rolling"),
                     extra_facts={
                         **plan_facts,
+                        "group": "metered",
                         "remaining_percent": remaining,
                         "reset_in_seconds": reset_seconds,
                     },
@@ -1754,7 +1765,7 @@ class DevinUsageProbe(Probe):
                     reset_at=None,
                     unit=unit,
                     window_kind="billing_period",
-                    extra_facts={**plan_facts},
+                    extra_facts={**plan_facts, "group": "metered"},
                 )
             )
 
@@ -1792,6 +1803,7 @@ class DevinUsageProbe(Probe):
                     window_kind="billing_period",
                     extra_facts={
                         **plan_facts,
+                        "group": "metered",
                         "available_prompt_credits": credit_pools.get("prompt"),
                         "available_flow_credits": credit_pools.get("flow"),
                         "available_flex_credits": credit_pools.get("flex"),
@@ -1821,6 +1833,7 @@ class DevinUsageProbe(Probe):
                         window_kind="billing_period",
                         extra_facts={
                             **plan_facts,
+                            "group": "metered",
                             "overage_balance_micros": overage_micros,
                             "note": "add-on overage balance, clamped to >=0",
                         },
@@ -1828,12 +1841,43 @@ class DevinUsageProbe(Probe):
                 )
 
         if observations:
+            # Unmetered SWE models: a labeled provider-contract surface, not a
+            # measurement — the pool never depletes, so a metered-exhausted
+            # seat still derives usable-for-these-models. Only rides along when
+            # the response mapped at least one real plan surface; an empty
+            # planStatus still derives `unknown` below.
+            for model in self._UNMETERED_MODELS:
+                observations.append(
+                    _quota_window_obs(
+                        options,
+                        self.name,
+                        duration=None,
+                        limit_kind="unmetered",
+                        used=0.0,
+                        limit=100.0,
+                        reset_at=None,
+                        unit="percent",
+                        window_kind="unknown",
+                        extra_facts={
+                            **plan_facts,
+                            "group": "swe-models",
+                            "model": model,
+                            "unmetered": True,
+                        },
+                    )
+                )
             spent = any(
                 (f := (o["signal"]["facts"])).get("remaining") is not None and f["remaining"] <= 0 and f.get("limit")
                 for o in observations
             )
             exhausted = exhausted or spent
-            state, reason = _derived_seat_state(exhausted, "Devin")
+            if exhausted:
+                state, reason = (
+                    "constrained",
+                    "Devin metered quota exhausted; swe-2/swe-2.1 inference unmetered (provider contract)",
+                )
+            else:
+                state, reason = _derived_seat_state(exhausted, "Devin")
             observations.append(
                 _seat_state_obs(
                     options,
