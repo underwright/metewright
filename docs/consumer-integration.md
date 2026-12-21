@@ -157,7 +157,7 @@ imports nothing from Metewright.
 
 ```bash
 python scripts/validate_second_consumer.py               # spawns a local serve with write auth
-MW_CONSUMER_TOKEN=… python scripts/validate_second_consumer.py --base-url http://127.0.0.1:8780   # live serve
+MW_CONSUMER_TOKEN=<write-token> python scripts/validate_second_consumer.py --base-url http://127.0.0.1:8780   # live serve
 ```
 
 Positive: a scripted consumer (orchestrator `omnigent`) completes pick →
