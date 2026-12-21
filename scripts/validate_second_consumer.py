@@ -159,10 +159,17 @@ def static_checks():
     }
     contract = json.loads((ROOT / "schemas" / "http-api.openapi.json").read_text(encoding="utf-8"))
     documented = set(contract.get("paths", {}))
+    expected_paths = {
+        "/v1/pick",
+        "/v1/allocations/{allocation_id}",
+        "/v1/allocations/{allocation_id}/consumption",
+        "/v1/allocations/{allocation_id}/fit",
+        "/v1/allocations/{allocation_id}/release",
+    }
     report(
-        "positive: reference consumer uses only OpenAPI-documented /v1 endpoints",
-        used_paths and used_paths <= documented,
-        json.dumps(sorted(used_paths - documented)),
+        "positive: reference consumer uses exactly the documented neutral lifecycle endpoints",
+        used_paths == expected_paths and used_paths <= documented,
+        json.dumps({"undocumented": sorted(used_paths - documented), "missing": sorted(expected_paths - used_paths)}),
     )
     leaks = UNDERWRIGHT_ONLY.findall(client_source)
     report(
