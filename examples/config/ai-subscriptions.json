@@ -120,6 +120,18 @@
           "name": "qoder-usage-probe"
         }
       ]
+    },
+    {
+      "provider": "muse",
+      "account": "default",
+      "seat": "primary",
+      "node": "local",
+      "harness": "muse",
+      "probes": [
+        {
+          "name": "muse-usage-probe"
+        }
+      ]
     }
   ]
 }
