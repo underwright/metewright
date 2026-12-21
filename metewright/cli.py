@@ -570,7 +570,7 @@ def run(argv=None) -> int:
         if args.command == "collect":
             iterations = args.iterations if args.iterations > 0 else 10**9
             if args.from_config:
-                tasks = configured_collections(config)
+                tasks = configured_collections(config, store)
                 if not tasks:
                     print("FAIL collect: no configured probes found in config", file=sys.stderr)
                     return 2
@@ -600,7 +600,7 @@ def run(argv=None) -> int:
             probes_ok = all(item["status"] == "ok" for item in summaries)
             return 0 if ingest_ok and probes_ok else 2
         if args.command == "monitor":
-            tasks = configured_collections(config)
+            tasks = configured_collections(config, store)
             if not tasks:
                 print("FAIL monitor: no configured probes found in config", file=sys.stderr)
                 return 2
@@ -695,7 +695,7 @@ def run(argv=None) -> int:
                 return 0
             return 0 if ingest_ok and probes_ok else 2
         if args.command == "canary":
-            tasks = configured_collections(config)
+            tasks = configured_collections(config, store)
             if args.probe:
                 tasks = [task for task in tasks if task["probe"] == args.probe]
             if not tasks:
@@ -744,7 +744,7 @@ def run(argv=None) -> int:
 
         if args.command == "quotas":
             if not args.no_collect:
-                tasks = configured_collections(config)
+                tasks = configured_collections(config, store)
                 if not tasks:
                     print(
                         "FAIL quotas: no configured probes found in config "

@@ -125,14 +125,32 @@ def register_seat(store, config, document):
         capabilities=document.get("capabilities"),
         plan=document.get("plan"),
     )
-    if document.get("disabled") is True:
-        store.set_seat_disabled(document["provider"], document.get("account"), document["seat"], True)
-        row["disabled"] = True
+    # An explicit disabled flag (true or false) is applied; omitting it keeps the current state.
+    if "disabled" in document:
+        store.set_seat_disabled(document["provider"], document.get("account"), document["seat"], document["disabled"])
+        row["disabled"] = document["disabled"]
+    key = (row["provider"], row["account"], row["seat"])
+    bound = any(
+        (seat["provider"], seat.get("account"), seat["seat"]) == key and seat.get("probes")
+        for seat in config.get("seats", [])
+    )
+    collecting = bound and not row["disabled"]
+    if collecting:
+        note = None
+    elif row["disabled"]:
+        note = "seat is disabled in the registry; collection is paused until re-enabled"
+    else:
+        note = (
+            "no probe bindings in config.json for this seat; registry fields do not "
+            "make it collect. Add probes via PUT /v1/config (probe editor) to start collection"
+        )
     response = {
         "schema_version": "metewright.seat.v1",
         "status": "updated" if existed else "created",
         "identity": {"provider": row["provider"], "account": row["account"], "seat": row["seat"]},
         **{k: row[k] for k in ("capabilities", "plan", "disabled", "created_at", "updated_at")},
+        "collecting": collecting,
+        "collection_note": note,
     }
     return response, 200 if existed else 201, None
 
