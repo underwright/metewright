@@ -36,6 +36,7 @@ availability.
 | Register/update a seat | edit config `seats[]` | `PUT /v1/seats`, `GET /v1/seats/{p}/{s}` | `register_seat(...)` |
 | Cost/billing metadata (declared) | `seats[].plan.billing` = `amount`/`currency`/`period`/`renews_at`/`seat_count` | `plan.billing` via `PUT /v1/seats`; rollup at `GET /v1/status` → `fleet.cost` (monthlyized + next billing events) | `register_seat(..., plan={...})` |
 | Disable/decommission a seat | — | `DELETE /v1/seats/{p}/{s}` (write) | `disable_seat(...)` |
+| Metered dollar-cap capacity (`cost_budget`) | `metewright attest-budget --spent --cap --currency --reset-at` | `POST /v1/observations`; drives derive/`POST /v1/pick` `estimated_cost` in `usd`/`GET /v1/forecast` | `report_quota_observation(...)` |
 | Manual attestation | `metewright attest` | `POST /v1/observations` | `report_quota_observation(...)` |
 | Annotate an observation | — | `POST /v1/observations/annotate` | `annotate_observation(...)` |
 | Advisory pre-flight seat pick | — | `POST /v1/pick` | `pick_capacity(...)` |

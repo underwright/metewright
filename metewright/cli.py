@@ -276,6 +276,20 @@ def build_parser():
     attest_parser.add_argument("--stale-seconds", type=int, default=3600)
     attest_parser.add_argument("--reason", default="operator attestation")
 
+    budget_parser = subparsers.add_parser(
+        "attest-budget",
+        help="record a manual cost_budget attestation (metered key spend vs its cap; capacity, not billing)",
+    )
+    add_common_arguments(budget_parser)
+    budget_parser.add_argument("--provider", required=True)
+    budget_parser.add_argument("--account")
+    budget_parser.add_argument("--seat", required=True)
+    budget_parser.add_argument("--spent", type=float, help="spend to date this period; omit when unknown")
+    budget_parser.add_argument("--cap", type=float, help="budget cap for the period; omit when unknown")
+    budget_parser.add_argument("--currency", default="usd", help="ISO-4217 currency (default usd)")
+    budget_parser.add_argument("--reset-at", help="budget period end (RFC 3339)")
+    budget_parser.add_argument("--stale-seconds", type=int, default=3600)
+
     prune_parser = subparsers.add_parser(
         "prune", help="apply retention policy: roll up old quota series, delete expired rows"
     )
@@ -788,6 +802,34 @@ def run(argv=None) -> int:
                     "unit": None,
                     "window": None,
                     "facts": {"state": args.state, "reset_at": args.reset_at, "reason": args.reason},
+                },
+                "manual",
+                "operator-cli",
+            )
+            outcome = ingest_validated(store, observation)
+            print_json(outcome)
+            return 0 if outcome["accepted"] else 2
+        if args.command == "attest-budget":
+            options = {
+                "provider": args.provider,
+                "account": args.account,
+                "seat": args.seat,
+                "node": None,
+                "harness": None,
+                "stale_seconds": args.stale_seconds,
+            }
+            observation = base_observation(
+                options,
+                {
+                    "type": "cost_budget",
+                    "unit": args.currency.lower(),
+                    "window": {"kind": "billing_period", "duration": None},
+                    "facts": {
+                        "spent": args.spent,
+                        "cap": args.cap,
+                        "reset_at": args.reset_at,
+                        "currency": args.currency.upper(),
+                    },
                 },
                 "manual",
                 "operator-cli",

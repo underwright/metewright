@@ -138,6 +138,11 @@ Seat config may declare non-secret capability metadata directly or inherit it fr
 The example matrix covers Claude `sonnet`/`opus` and Codex `gpt` families. `model_tier` is ordered `light < medium < heavy`. A pick requirement excludes seats below the
 required context size or tier and seats missing required features. Cost fit is evaluated only
 when fresh quota evidence uses the same unit as `estimated_cost`; otherwise it is explicit unknown.
+A `cost_budget` seat (metered key, gh-155) participates in the same `cost_fit`: with
+`estimated_cost: {"amount": 5, "unit": "usd"}` its remaining budget (`cap - spent`, minus quantified
+lease reservations) is compared to `amount` (currency match is case-insensitive). When a seat carries
+both a percent quota and a dollar budget, the reading in the requested unit is used.
+`facts.capacity_signal` names which signal type supplied `remaining_capacity`.
 
 ## Topology constraints for pick
 
@@ -174,6 +179,10 @@ confidence from observation density plus burn-rate variance. Sparse, stale, rese
 insufficient history produces no exhaustion prediction rather than a fabricated one. Reset cadence is learned
 only when repeated reset timestamps converge consistently. Validate these rules with
 `python scripts/validate_prediction.py`.
+
+`cost_budget` series use the same math with `spent`/`cap` in place of `used`/`limit`: the forecast's
+`facts.usage.signal_type` is `cost_budget` and its timeline carries `projected_budget_exhaustion`
+(time-to-cap) and `budget_period_reset`. Validate with `python scripts/validate_cost_budget.py`.
 
 ## Security and caching
 

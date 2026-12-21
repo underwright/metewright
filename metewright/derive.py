@@ -90,6 +90,7 @@ def capacity_reading(observation):
             "limit": _number(facts.get("limit")),
             "reset_at": facts.get("reset_at"),
             "unit": signal.get("unit"),
+            "signal_type": "quota_usage",
         }
     if signal["type"] == "cost_budget":
         currency = facts.get("currency") or signal.get("unit")
@@ -98,6 +99,7 @@ def capacity_reading(observation):
             "limit": _number(facts.get("cap")),
             "reset_at": facts.get("reset_at"),
             "unit": currency.lower() if isinstance(currency, str) else currency,
+            "signal_type": "cost_budget",
         }
     return None
 

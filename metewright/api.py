@@ -178,6 +178,18 @@ def quota_observations(observations):
     return [observation for observation in observations if observation["signal"]["type"] in METERED_SIGNAL_TYPES]
 
 
+def _unit_matches(reading, unit):
+    """Compare a metered reading's unit to a requested unit.
+
+    cost_budget units are currencies, which are case-insensitive (`USD` == `usd`).
+    """
+    if reading is None or reading["unit"] is None or unit is None:
+        return False
+    if reading.get("signal_type") == "cost_budget":
+        return reading["unit"] == str(unit).lower()
+    return reading["unit"] == unit
+
+
 def latest_fresh_quota(observations, now, unit=None):
     """Latest fresh metered reading; with `unit`, prefer readings in that unit.
 
@@ -193,7 +205,7 @@ def latest_fresh_quota(observations, now, unit=None):
     if not candidates:
         return None
     if unit is not None:
-        matching = [item for item in candidates if capacity_reading(item)["unit"] == unit]
+        matching = [item for item in candidates if _unit_matches(capacity_reading(item), unit)]
         if matching:
             candidates = matching
     return sorted(candidates, key=lambda observation: parse_time(observation["observed_at"], "observed_at"))[-1]
@@ -467,7 +479,7 @@ def pick_document(store, config, request, now):
         available_capacity = None
         if latest_reading is not None and cost is not None:
             used, limit = latest_reading["used"], latest_reading["limit"]
-            if used is not None and limit is not None and latest_reading["unit"] == cost["unit"]:
+            if used is not None and limit is not None and _unit_matches(latest_reading, cost["unit"]):
                 remaining = limit - used
                 available_capacity = max(0.0, remaining - reservation["quantified"])
                 if reservation["unquantified"]:

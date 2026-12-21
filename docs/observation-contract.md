@@ -27,6 +27,24 @@ Every v1 observation must include:
 - `signal.type/unit/window/facts`: one normalized signal with structured
   unknowns represented as null. The initial types are `quota_usage`,
   `failure_observation`, `seat_state`, and `collector_health`.
+  `cost_budget` (gh-155) is the metered-dollar-cap capacity class.
+
+### `cost_budget` — money as capacity
+
+A metered API key with a dollar cap is capacity: the question Metewright
+answers is "how much budget is left before the cap", not "what did we spend".
+`facts` carries `spent` (spend to date this period), `cap` (ceiling), and
+`reset_at` (period end), all nullable for explicit unknowns, plus an optional
+ISO-4217 `currency` (default: `signal.unit`, e.g. `usd`). Currency is compared
+case-insensitively. It is **not** a billing surface: no invoices, no per-task
+cost attribution (allocation consumption reports already cover task-level
+usage). Declared static pricing stays in `seats[].plan.billing`.
+
+Collectors: any probe that reads a provider billing/usage API or a fleet
+gateway's metering may emit it; the manual fallback is
+`metewright attest-budget --provider P --seat S --spent 14.2 --cap 50 --currency usd --reset-at <period end>`
+(or `POST /v1/observations` / MCP `report_quota_observation`). Validate with
+`python scripts/validate_cost_budget.py`.
 
 The canonical schema is [`../schemas/observation.schema.json`](../schemas/observation.schema.json).
 
@@ -63,6 +81,9 @@ The v1 derivation rules are intentionally simple and auditable:
    - `quota_usage`: `exhausted` when `used >= limit`; `constrained` when at
      most 20% remains; otherwise `available`; `unknown` when values are null
      or the limit is non-positive.
+   - `cost_budget`: same rule with `used = spent`, `limit = cap` — `spent >= cap`
+     is `exhausted`, at most 20% of the cap left is `constrained`, unknown
+     spend or cap stays `unknown`.
    - `failure_observation`: use the taxonomy table above.
    - `seat_state`: use the attested state directly; `disabled` is an operator-supplied operational removal state.
    - Unknown future signal types derive `unknown` rather than failing closed.
