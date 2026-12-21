@@ -71,7 +71,7 @@ class AllocationClient:
 
     # -- neutral allocation lifecycle calls -------------------------------------
     def pick(self, requirements=None, estimated_cost=None, constraints=None, lease_ttl_seconds=None, harness=None):
-        body = {"requirements": requirements or {}}
+        body = {"requirements": requirements if requirements is not None else {}}
         if estimated_cost is not None:
             body["estimated_cost"] = estimated_cost
         if constraints is not None:
