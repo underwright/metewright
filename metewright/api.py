@@ -348,14 +348,51 @@ def validate_pick_request(document):
     return errors
 
 
+REPORTER_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@:/-]{0,127}")
+ALLOCATION_OUTCOME_STATUSES = ("succeeded", "failed", "partial", "abandoned")
+
+
+def validate_allocation_outcome(outcome):
+    """Coarse execution outcome only (gh-160).
+
+    Metewright journals *whether* an allocation's work finished so consumption can be
+    calibrated against it; quality scores and judgments stay with the consumer, so any
+    field beyond ``status``/``detail`` is rejected rather than stored.
+    """
+    if not isinstance(outcome, dict):
+        return ["outcome must be an object"]
+    errors = []
+    unknown = sorted(set(outcome) - {"status", "detail"})
+    if unknown:
+        errors.append(
+            "unknown outcome field(s): "
+            + ",".join(unknown)
+            + " (quality signals stay with the consumer; only status/detail are journaled)"
+        )
+    if outcome.get("status") not in ALLOCATION_OUTCOME_STATUSES:
+        errors.append("outcome.status must be one of " + ",".join(ALLOCATION_OUTCOME_STATUSES))
+    if "detail" in outcome and (not isinstance(outcome["detail"], str) or len(outcome["detail"]) > 512):
+        errors.append("outcome.detail must be a string of at most 512 characters")
+    return errors
+
+
 def validate_consumption_report(document):
     errors = []
     if not isinstance(document, dict):
         return ["report root must be an object"]
-    allowed = {"unit", "amount", "reported_at"}
+    allowed = {"unit", "amount", "reported_at", "reporter", "outcome"}
     unknown = sorted(set(document) - allowed)
     if unknown:
         errors.append("unknown report field(s): " + ",".join(unknown))
+    reporter = document.get("reporter")
+    if "reporter" in document and (
+        not isinstance(reporter, str) or not REPORTER_PATTERN.fullmatch(reporter)
+    ):
+        errors.append("reporter must match ^[A-Za-z0-9][A-Za-z0-9._@:/-]{0,127}$ (non-secret consumer identity)")
+    if "outcome" in document:
+        errors.extend(validate_allocation_outcome(document["outcome"]))
+        if "reporter" not in document:
+            errors.append("outcome requires reporter so the outcome is attributed to its (foreign) source")
     if not isinstance(document.get("unit"), str) or not document.get("unit"):
         errors.append("unit must be a non-empty string")
     amount = document.get("amount")

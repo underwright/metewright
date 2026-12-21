@@ -985,6 +985,20 @@ class SqliteStore(Store):
         for report in reports:
             key = report["unit"]
             totals[key] = totals.get(key, 0) + report["amount"]
+        # gh-160: outcome records come from the consuming orchestrator, never from
+        # Metewright's own probes; label them as foreign so readers can tell the
+        # journaled fact (consumption) from the reported claim (outcome).
+        outcomes = [
+            {
+                "report_id": report["report_id"],
+                "reported_at": report["reported_at"],
+                "status": report["outcome"]["status"],
+                **({"detail": report["outcome"]["detail"]} if "detail" in report["outcome"] else {}),
+                "provenance": {"kind": "foreign", "source": report["reporter"]},
+            }
+            for report in reports
+            if isinstance(report.get("outcome"), dict)
+        ]
         return {
             "schema_version": "metewright.allocation.v1",
             "lease": lease,
@@ -992,6 +1006,7 @@ class SqliteStore(Store):
                 "reports": reports,
                 "totals": [{"unit": unit, "amount": amount} for unit, amount in sorted(totals.items())],
             },
+            "outcomes": outcomes,
         }
 
     def release_lease(self, allocation_id: str, now) -> dict | None:
@@ -1389,6 +1404,20 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         for report in reports:
             key = report["unit"]
             totals[key] = totals.get(key, 0) + report["amount"]
+        # gh-160: outcome records come from the consuming orchestrator, never from
+        # Metewright's own probes; label them as foreign so readers can tell the
+        # journaled fact (consumption) from the reported claim (outcome).
+        outcomes = [
+            {
+                "report_id": report["report_id"],
+                "reported_at": report["reported_at"],
+                "status": report["outcome"]["status"],
+                **({"detail": report["outcome"]["detail"]} if "detail" in report["outcome"] else {}),
+                "provenance": {"kind": "foreign", "source": report["reporter"]},
+            }
+            for report in reports
+            if isinstance(report.get("outcome"), dict)
+        ]
         return {
             "schema_version": "metewright.allocation.v1",
             "lease": lease,
@@ -1396,6 +1425,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                 "reports": reports,
                 "totals": [{"unit": unit, "amount": amount} for unit, amount in sorted(totals.items())],
             },
+            "outcomes": outcomes,
         }
 
     def release_lease(self, allocation_id: str, now) -> dict | None:

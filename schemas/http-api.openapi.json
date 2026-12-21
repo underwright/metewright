@@ -548,6 +548,14 @@
           "reported_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "reporter": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._@:/-]{0,127}$",
+            "description": "Non-secret identity of the consumer reporting against this allocation (e.g. omnigent). Required when outcome is present; journaled as foreign provenance."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AllocationOutcome"
           }
         }
       },
@@ -592,6 +600,54 @@
                     },
                     "amount": {
                       "type": "number"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "outcomes": {
+            "type": "array",
+            "description": "Outcome records reported against this allocation_id, labeled provenance.kind=foreign with the reporting consumer as source.",
+            "items": {
+              "type": "object",
+              "required": [
+                "report_id",
+                "reported_at",
+                "status",
+                "provenance"
+              ],
+              "properties": {
+                "report_id": {
+                  "type": "string"
+                },
+                "reported_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "status": {
+                  "enum": [
+                    "succeeded",
+                    "failed",
+                    "partial",
+                    "abandoned"
+                  ]
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "provenance": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "source"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "foreign"
+                    },
+                    "source": {
+                      "type": "string"
                     }
                   }
                 }
@@ -832,6 +888,28 @@
                 }
               }
             }
+          }
+        }
+      },
+      "AllocationOutcome": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "description": "Coarse execution outcome reported by the consumer (gh-160). Quality scores/judgments stay on the consumer side and are rejected.",
+        "properties": {
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "partial",
+              "abandoned"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 512
           }
         }
       }

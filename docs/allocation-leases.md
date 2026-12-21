@@ -49,7 +49,7 @@ Omnigent records:    allocation_id → task outcome, quality signals
 Join:                value = outcome / consumption
 ```
 
-Metewright owns consumption/capacity attribution only. It does not store task quality, outcome scores, prompts, or orchestrator-owned performance judgments.
+Metewright owns consumption/capacity attribution. A report may also carry a `reporter` and a coarse `outcome.status` (`succeeded`/`failed`/`partial`/`abandoned`); these are surfaced on `GET /v1/allocations/{allocation_id}` under `outcomes[]` with `provenance.kind: foreign`. Metewright does not store task quality, outcome scores, prompts, or orchestrator-owned performance judgments — such fields are rejected. The full consumer-side contract is [`consumer-integration.md`](consumer-integration.md), validated by `python scripts/validate_second_consumer.py`.
 
 Validate lease issue, overcommit prevention, expiry, release, zero/positive reporting, negative input handling, and the OpenAPI contract with:
 

@@ -39,7 +39,7 @@ availability.
 | Manual attestation | `metewright attest` | `POST /v1/observations` | `report_quota_observation(...)` |
 | Annotate an observation | — | `POST /v1/observations/annotate` | `annotate_observation(...)` |
 | Advisory pre-flight seat pick | — | `POST /v1/pick` | `pick_capacity(...)` |
-| Allocation leases | — | `GET /v1/allocations/{id}`, `POST .../release`, `POST .../consumption` | — |
+| Allocation leases | — | `GET /v1/allocations/{id}`, `POST .../release`, `POST .../consumption` (optional `reporter` + coarse `outcome`; see `docs/consumer-integration.md`) | — |
 | Launch readiness (`harness@node` list) | `metewright agents-status` | `POST /v1/agents/status` | `agents_status(required)` |
 | Read/replace operator config | edit file | `GET /v1/config`, `PUT /v1/config` (write) | — |
 | Ship journal to central endpoint | `metewright ship` | — | — |
@@ -102,6 +102,7 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | `codex-provider.md`, `copilot-provider.md`, `muse-code-provider.md` | provider-specific probe notes |
 | `alerts.md` | seat-state transition alerts: classes, config, sinks, payload, retry |
 | `allocation-leases.md` | pick/lease lifecycle + consumption attribution |
+| `consumer-integration.md` | orchestrator-neutral consumer contract (pick → lease → consumption/outcome → release); reference client `examples/consumers/` |
 | `validation-metrics.md` | derivation/prediction validation methodology |
 | `reset-time-extraction.md` | quota-window reset parsing |
 | `security-privacy-baseline.md` | loopback default, auth split, sanitization |
