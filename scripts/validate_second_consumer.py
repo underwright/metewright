@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Validate the second-consumer (orchestrator-neutral) allocation lifecycle (gh-160).
 
-A scripted consumer acting as Omnigent drives pick -> lease -> consumption/outcome
-report -> release through the stdlib reference client in
+A scripted consumer acting as Omnigent drives pick -> lease -> consumption +
+fit/outcome report -> release through the stdlib reference client in
 `examples/consumers/neutral_consumer.py`, which touches only documented neutral
 `/v1` endpoints.
 
@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -63,13 +64,42 @@ def expect_error(call):
         return exc.status, exc.body
 
 
+def raw_request(base, path, method="GET", payload=None, token=None):
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "replace")
+        try:
+            body = json.loads(raw)
+        except json.JSONDecodeError:
+            body = raw
+        return exc.code, body
+
+
+def dig(value, *keys):
+    for key in keys:
+        if isinstance(value, dict):
+            value = value.get(key)
+        elif isinstance(value, list) and isinstance(key, int) and -len(value) <= key < len(value):
+            value = value[key]
+        else:
+            return None
+    return value
+
+
 def cli_command():
     executable = Path(sys.executable).with_name("metewright")
     if executable.is_file():
         return [str(executable)]
     if shutil.which("metewright"):
         return ["metewright"]
-    raise RuntimeError("metewright console script is not installed (pip install -e .)")
+    return [sys.executable, "-m", "metewright"]
 
 
 def free_port():
@@ -105,27 +135,17 @@ def fixture_observation(now):
     }
 
 
-def post_observation(base, document, token):
-    request = urllib.request.Request(
-        base + "/v1/observations",
-        data=json.dumps(document).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=3) as response:
-        return response.status
-
-
 def wait_for_server(base, server, token):
     for _ in range(80):
         if server.poll() is not None:
             return False
         try:
-            request = urllib.request.Request(base + "/v1/status", headers={"Authorization": "Bearer " + token})
-            with urllib.request.urlopen(request, timeout=1) as response:
-                return response.status == 200
+            code, _ = raw_request(base, "/v1/status", token=token)
+            if code == 200:
+                return True
         except (OSError, urllib.error.URLError):
-            time.sleep(0.1)
+            pass
+        time.sleep(0.1)
     return False
 
 
@@ -134,7 +154,8 @@ def static_checks():
     used_paths = set(re.findall(r'"(/v1/[a-z/]*[a-z])"', client_source))
     used_paths |= {"/v1/allocations/{allocation_id}"} if "_allocation_path" in client_source else set()
     used_paths |= {
-        "/v1/allocations/{allocation_id}/" + action for action in re.findall(r'_allocation_path\([^)]*"(\w+)"\)', client_source)
+        "/v1/allocations/{allocation_id}/" + action
+        for action in re.findall(r'_allocation_path\([^)]*"(\w+)"\)', client_source)
     }
     contract = json.loads((ROOT / "schemas" / "http-api.openapi.json").read_text(encoding="utf-8"))
     documented = set(contract.get("paths", {}))
@@ -153,21 +174,47 @@ def static_checks():
     required_terms = [
         "POST /v1/pick",
         "POST /v1/allocations/{allocation_id}/consumption",
+        "POST /v1/allocations/{allocation_id}/fit",
         "POST /v1/allocations/{allocation_id}/release",
         "GET /v1/allocations/{allocation_id}",
         "outcome",
-        "reporter",
+        "orchestrator",
         "foreign",
         "validate_second_consumer.py",
     ]
     missing = [term for term in required_terms if term not in doc]
-    report("positive: consumer contract doc covers the full lifecycle and names this validator", not missing, str(missing))
-    outcome_schema = contract.get("components", {}).get("schemas", {}).get("AllocationOutcome", {})
     report(
-        "positive: OpenAPI documents the outcome record and its foreign provenance on Allocation",
-        outcome_schema.get("additionalProperties") is False
-        and "outcomes" in contract["components"]["schemas"]["Allocation"].get("properties", {}),
+        "positive: consumer contract doc covers the full lifecycle and names this validator", not missing, str(missing)
     )
+
+    schemas = contract.get("components", {}).get("schemas", {})
+    consumption = schemas.get("ConsumptionReportRequest", {})
+    fit = schemas.get("FitReportRequest", {})
+    consumption_props = set(consumption.get("properties", {}))
+    report(
+        "positive: OpenAPI separates measured consumption from foreign fit/outcome inference",
+        consumption.get("additionalProperties") is False
+        and "outcome" not in consumption_props
+        and "reporter" not in consumption_props
+        and fit.get("additionalProperties") is False
+        and sorted(fit.get("required", [])) == ["orchestrator", "outcome"]
+        and "/v1/allocations/{allocation_id}/fit" in documented,
+    )
+
+
+def fit_history(base, token, identity, allocation_id):
+    query = {"signal": "capability_signal", "seat": identity["seat"]}
+    if identity.get("provider"):
+        query["provider"] = identity["provider"]
+    if identity.get("account") is not None:
+        query["account"] = identity["account"]
+    code, history = raw_request(base, "/v1/history?" + urllib.parse.urlencode(query), token=token)
+    rows = [
+        row
+        for row in history.get("readings", [])
+        if isinstance(row, dict) and dig(row, "facts", "allocation_id") == allocation_id
+    ]
+    return code, history, rows
 
 
 def lifecycle(base, token):
@@ -183,31 +230,71 @@ def lifecycle(base, token):
         )
         if not ok:
             return
-        zero = lease.report("requests", 0)
-        used = lease.report("requests", 11, outcome="succeeded", detail="task completed")
+        zero = lease.report_consumption("requests", 0)
+        used = lease.report_consumption("requests", 11)
+        fit_response = lease.report_fit(
+            "success",
+            task_class="second-consumer-validation",
+            model="claude-sonnet",
+            note="task completed",
+        )
         report(
-            "positive: consumption + outcome reports accepted against the allocation_id",
+            "positive: measured consumption reports are accepted against the allocation_id",
             zero.get("accepted") is True and used.get("accepted") is True,
             json.dumps([zero, used]),
+        )
+        report(
+            "positive: outcome/fit report is journaled against the allocation_id with orchestrator provenance",
+            fit_response.get("status") == "ingested"
+            and fit_response.get("allocation_id") == allocation_id
+            and dig(fit_response, "provenance", "kind") == "inferred"
+            and dig(fit_response, "provenance", "source") == "orchestrator:" + REPORTER
+            and dig(fit_response, "signal", "facts", "allocation_id") == allocation_id
+            and dig(fit_response, "signal", "facts", "outcome") == "success",
+            json.dumps(fit_response),
         )
         active = consumer.allocation(allocation_id)
     after = consumer.allocation(allocation_id)
 
     reports = after.get("consumption", {}).get("reports", [])
     report(
-        "positive: GET /v1/allocations/{id} shows both consumption reports attributed to the allocation and reporter",
+        "positive: GET /v1/allocations/{id} shows both consumption reports attributed to the allocation",
         len(reports) == 2
-        and all(r.get("allocation_id") == allocation_id and r.get("reporter") == REPORTER for r in reports)
+        and all(r.get("allocation_id") == allocation_id for r in reports)
         and after["consumption"]["totals"] == [{"unit": "requests", "amount": 11}],
         json.dumps(after),
     )
-    outcomes = after.get("outcomes", [])
+    identity = after.get("lease", {}).get("identity", {})
+    code, history, rows = fit_history(base, token, identity, allocation_id)
     report(
-        "positive: outcome is journaled against the allocation_id with foreign provenance",
-        len(outcomes) == 1
-        and outcomes[0]["status"] == "succeeded"
-        and outcomes[0]["provenance"] == {"kind": "foreign", "source": REPORTER},
-        json.dumps(outcomes),
+        "positive: fit/outcome observation is readable in the journal with foreign-source provenance "
+        "and allocation join key",
+        code == 200
+        and len(rows) == 1
+        and dig(rows, 0, "provenance", "kind") == "inferred"
+        and dig(rows, 0, "provenance", "source") == "orchestrator:" + REPORTER
+        and dig(rows, 0, "facts", "outcome") == "success",
+        json.dumps(history),
+    )
+    seat_path = (
+        "/v1/seats/"
+        + urllib.parse.quote(identity.get("provider", ""), safe="")
+        + "/"
+        + urllib.parse.quote(identity.get("seat", ""), safe="")
+    )
+    if identity.get("account") is not None:
+        seat_path += "?" + urllib.parse.urlencode({"account": identity["account"]})
+    detail_code, detail = raw_request(base, seat_path, token=token)
+    latest = dig(detail, "reported_fit", "latest") or []
+    report(
+        "positive: seat aggregate labels the consumer outcome as foreign inference without replacing "
+        "declared capability facts",
+        detail_code == 200
+        and dig(detail, "declared_capabilities", "type") == "fact"
+        and dig(detail, "reported_fit", "type") == "inference"
+        and dig(detail, "reported_fit", "provenance", "kind") == "foreign"
+        and any(item.get("allocation_id") == allocation_id for item in latest),
+        json.dumps(detail),
     )
     report(
         "positive: lease was active during work and released on context exit",
@@ -215,41 +302,76 @@ def lifecycle(base, token):
         json.dumps({"during": active["lease"], "after": after["lease"]}),
     )
     duplicate = consumer.release(allocation_id)
-    report("positive: release is idempotent for the consumer", duplicate.get("duplicate") is True, json.dumps(duplicate))
+    report(
+        "positive: release is idempotent for the consumer", duplicate.get("duplicate") is True, json.dumps(duplicate)
+    )
 
     # ---- negative / contract rejections ----
-    status, body = expect_error(lambda: consumer.report("alloc-foreign-never-leased", "requests", 3, outcome="failed"))
+    status, body = expect_error(lambda: consumer.report_consumption("alloc-foreign-never-leased", "requests", 3))
     report(
-        "negative: consumption/outcome for an unleased (foreign) allocation_id is rejected 404",
+        "negative: consumption for an unleased (foreign) allocation_id is rejected 404",
         status == 404 and body.get("error") == "allocation_not_found",
         json.dumps([status, body]),
     )
-    anonymous = AllocationClient(base, reporter=REPORTER, token=token)
-    anonymous.reporter = None
-    status, body = expect_error(
-        lambda: anonymous._request(
-            "POST",
-            anonymous._allocation_path(allocation_id, "consumption"),
-            {"unit": "requests", "amount": 1, "outcome": {"status": "succeeded"}},
-        )
-    )
-    report("negative: an unattributed outcome (no reporter) is rejected 422", status == 422, json.dumps([status, body]))
-    status, body = expect_error(
-        lambda: consumer._request(
-            "POST",
-            consumer._allocation_path(allocation_id, "consumption"),
-            {"unit": "requests", "amount": 1, "reporter": REPORTER, "outcome": {"status": "succeeded", "quality": 0.9}},
-        )
-    )
+    status, body = expect_error(lambda: consumer.report_fit("alloc-foreign-never-leased", "failure"))
     report(
-        "negative: quality scores are rejected (they stay on the consumer side of the boundary)",
-        status == 422,
+        "negative: fit/outcome for an unleased (foreign) allocation_id is rejected 404",
+        status == 404 and body.get("error") == "allocation_not_found",
         json.dumps([status, body]),
     )
-    status, body = expect_error(lambda: consumer.report(allocation_id, "requests", 1, outcome="great"))
-    report("negative: unknown outcome status is rejected 422", status == 422, json.dumps([status, body]))
-    status, body = expect_error(lambda: consumer.report(allocation_id, "requests", -1))
-    report("negative: negative consumption is rejected 422", status == 422, json.dumps([status, body]))
+    status, body = raw_request(
+        base,
+        consumer._allocation_path(allocation_id, "consumption"),
+        "POST",
+        {"unit": "requests", "amount": 1, "reporter": REPORTER, "outcome": {"status": "success"}},
+        token,
+    )
+    report(
+        "negative: outcome/reporter fields smuggled into measured consumption are rejected 422",
+        status == 422 and body.get("error") == "invalid_consumption_report",
+        json.dumps([status, body]),
+    )
+    missing_orchestrator = raw_request(
+        base,
+        consumer._allocation_path(allocation_id, "fit"),
+        "POST",
+        {"outcome": "success"},
+        token,
+    )
+    quality_field = raw_request(
+        base,
+        consumer._allocation_path(allocation_id, "fit"),
+        "POST",
+        {"orchestrator": REPORTER, "outcome": "success", "quality": 0.9},
+        token,
+    )
+    bad_fit = raw_request(
+        base,
+        consumer._allocation_path(allocation_id, "fit"),
+        "POST",
+        {"orchestrator": REPORTER, "outcome": "success", "fit": 1.5},
+        token,
+    )
+    report(
+        "negative: unattributed, quality-scored, or out-of-range fit reports are rejected 422",
+        all(
+            code == 422 and body.get("error") == "invalid_fit_report"
+            for code, body in (missing_orchestrator, quality_field, bad_fit)
+        ),
+        json.dumps([missing_orchestrator, quality_field, bad_fit]),
+    )
+    status, body = expect_error(lambda: consumer.report_fit(allocation_id, "great"))
+    report(
+        "negative: unknown outcome status is rejected 422",
+        status == 422 and body.get("error") == "invalid_fit_report",
+        json.dumps([status, body]),
+    )
+    status, body = expect_error(lambda: consumer.report_consumption(allocation_id, "requests", -1))
+    report(
+        "negative: negative consumption is rejected 422",
+        status == 422 and body.get("error") == "invalid_consumption_report",
+        json.dumps([status, body]),
+    )
     if token is None:
         print("SKIP negative: write-credential check (target serve has no write token configured)")
     else:
@@ -263,10 +385,11 @@ def lifecycle(base, token):
             json.dumps([status, body]),
         )
     final = consumer.allocation(allocation_id)
+    _, _, final_fit_rows = fit_history(base, token, identity, allocation_id)
     report(
-        "negative: rejected reports left the allocation's journaled reports unchanged",
-        len(final["consumption"]["reports"]) == 2 and len(final["outcomes"]) == 1,
-        json.dumps(final),
+        "negative: rejected reports left the allocation consumption and fit journal unchanged",
+        len(final["consumption"]["reports"]) == 2 and len(final_fit_rows) == 1,
+        json.dumps({"allocation": final, "fit_rows": final_fit_rows}),
     )
 
 
@@ -302,21 +425,34 @@ def local_serve():
         base = f"http://127.0.0.1:{port}"
         env = {**os.environ, WRITE_ENV: WRITE_VALUE}
         server = subprocess.Popen(
-            [*cli_command(), "serve", "--db", str(tmp_path / "consumer.db"), "--config", str(config_path),
-             "--host", "127.0.0.1", "--port", str(port)],
+            [
+                *cli_command(),
+                "serve",
+                "--db",
+                str(tmp_path / "consumer.db"),
+                "--config",
+                str(config_path),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             env=env,
         )
         try:
-            started = report("positive: local serve starts with write auth configured", wait_for_server(base, server, WRITE_VALUE))
+            started = report(
+                "positive: local serve starts with write auth configured", wait_for_server(base, server, WRITE_VALUE)
+            )
             if not started:
                 server.terminate()
                 print(server.communicate(timeout=5)[1])
                 return
             now = datetime.now(timezone.utc).replace(microsecond=0)
-            report("positive: quota fixture ingested", post_observation(base, fixture_observation(now), WRITE_VALUE) == 201)
+            code, body = raw_request(base, "/v1/observations", "POST", fixture_observation(now), WRITE_VALUE)
+            report("positive: quota fixture ingested", code == 201, json.dumps(body))
             run_lifecycle(base, WRITE_VALUE)
         finally:
             server.terminate()

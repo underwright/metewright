@@ -2,16 +2,21 @@ import logging
 import time
 
 from metewright.derive import (
-    CAPACITY_SIGNAL_TYPES,
     freshness_document,
     latest_capacity_signals,
     parse_time,
     snapshot_document,
 )
 from metewright.derive import utc_now as utc_now_dt
+from metewright.evidence import ScanCache
 from metewright.store import utc_now
 
 log = logging.getLogger(__name__)
+
+# Incremental per-seat scan cache shared across requests (gh-172): rows are
+# annotated once per journal row ever instead of once per request. Validity
+# is self-verifying per request — see ScanCache.
+_SCAN_CACHE = ScanCache()
 
 
 def window_label(signal):
@@ -42,6 +47,7 @@ def seat_config_map(store, config: dict) -> dict:
             "seat": seat["seat"],
             "capabilities": seat.get("capabilities"),
             "plan": seat.get("plan") or seat.get("metadata"),
+            "partyline": seat.get("partyline"),
             "disabled": False,
             "source": "config",
         }
@@ -104,10 +110,24 @@ def fleet_cost_document(seats: list) -> dict:
     return {
         "seats_priced": priced,
         "monthlyized": [
-            {"currency": currency, "amount_per_month": round(total, 2)}
-            for currency, total in sorted(monthly.items())
+            {"currency": currency, "amount_per_month": round(total, 2)} for currency, total in sorted(monthly.items())
         ],
         "next_billing_events": events[:10],
+    }
+
+
+def _compute_entry(snapshot: dict, now) -> dict | None:
+    """Latest local_compute signal (gh-157) with an explicit freshness flag."""
+    compute = [signal for signal in snapshot["signals"] if signal["type"] == "local_compute"]
+    if not compute:
+        return None
+    latest = max(compute, key=lambda signal: parse_time(signal["observed_at"], "observed_at"))
+    return {
+        "facts": latest["facts"],
+        "provenance": latest["provenance"],
+        "observed_at": latest["observed_at"],
+        "stale_after": latest["stale_after"],
+        "fresh": now <= parse_time(latest["stale_after"], "stale_after"),
     }
 
 
@@ -127,13 +147,13 @@ def status_document(store, config: dict) -> dict:
         key = (provider, account, seat)
         observed_info = observed.get(key, {"observation_count": 0, "latest_observed_at": None})
         observations = store.observations_for_identity(provider, account, seat)
-        snapshot = snapshot_document(key, observations, now)
-        capacity_observations = [item for item in observations if item["signal"]["type"] in CAPACITY_SIGNAL_TYPES]
+        scan = _SCAN_CACHE.scan_for(key, observations)
+        snapshot = snapshot_document(key, observations, now, _scan=scan)
         latest_observation = None
-        if capacity_observations:
-            latest_observation = max(
-                capacity_observations, key=lambda item: parse_time(item["observed_at"], "observed_at")
-            )
+        if scan.capacity_rows:
+            # max ties go to the first row in journal order, as before; the
+            # scan's pre-parsed timestamps are the same values.
+            latest_observation = max(scan.capacity_rows, key=lambda row: row.observed_at).observation
         seat_config = seat_configs.get(key, {})
         seats.append(
             {
@@ -141,6 +161,7 @@ def status_document(store, config: dict) -> dict:
                 "state": snapshot["state"]["value"],
                 "reset_at": snapshot["reset_at"]["value"],
                 "windows": snapshot["windows"],
+                "credits": snapshot["credits"],
                 "availability": snapshot["availability"],
                 "capabilities": seat_config.get("capabilities"),
                 "plan": seat_config.get("plan"),
@@ -150,6 +171,7 @@ def status_document(store, config: dict) -> dict:
                 "freshness": freshness_document(snapshot, now),
                 "observation_count": observed_info["observation_count"],
                 "latest_observed_at": observed_info["latest_observed_at"],
+                "compute": _compute_entry(snapshot, now),
             }
         )
     document = {
@@ -187,12 +209,30 @@ def quotas_document(store, config: dict) -> dict:
         ident = seat["identity"]
         label = "/".join([x for x in [ident.get("provider"), ident.get("account"), ident.get("seat")] if x])
         obs = store.observations_for_identity(ident["provider"], ident.get("account"), ident["seat"])
-        signals = latest_capacity_signals(obs)
+        scan = _SCAN_CACHE.scan_for((ident["provider"], ident.get("account"), ident["seat"]), obs)
+        signals = latest_capacity_signals(obs, _scan=scan)
         quotas = [s for s in signals if s["signal"]["type"] == "quota_usage"]
         freshness = seat.get("freshness", {})
         fresh = "fresh" if freshness.get("fresh") else ("stale" if freshness.get("stale") else "unknown")
         availability = seat.get("availability") or {}
         avail = availability.get("at") or availability.get("basis") or "-"
+
+        def window_key(unit, window, facts):
+            window = window or {}
+            facts = facts or {}
+            return (
+                unit,
+                window.get("kind"),
+                window.get("duration"),
+                facts.get("group"),
+                facts.get("limit_kind"),
+                facts.get("model"),
+            )
+
+        window_states = {
+            window_key(window.get("unit"), window.get("window"), window.get("facts")): window.get("state")
+            for window in seat.get("windows") or []
+        }
 
         if quotas:
             for quota in quotas:
@@ -213,23 +253,54 @@ def quotas_document(store, config: dict) -> dict:
                 lines.append(
                     {
                         "seat": label,
+                        "type": "quota",
                         "state": seat.get("state"),
+                        "signal_state": window_states.get(
+                            window_key(quota["signal"].get("unit"), quota["signal"].get("window"), facts),
+                            seat.get("state"),
+                        ),
                         "window": window_label(quota["signal"]),
                         "quota": quota_str,
                         "reset_at": reset,
+                        "expires_at": "-",
                         "avail": avail,
                         "freshness": fresh,
                         "observations": seat.get("observation_count", 0),
                     }
                 )
-        else:
+        for credit in seat.get("credits") or []:
+            remaining = credit.get("remaining")
+            unit = credit.get("unit") or "credits"
+            if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
+                balance = f"{remaining:g} {unit} remaining"
+            else:
+                balance = f"{unit} balance unknown"
             lines.append(
                 {
                     "seat": label,
+                    "type": "credit",
                     "state": seat.get("state"),
+                    "signal_state": credit.get("state") or "unknown",
+                    "window": f"credit/{credit.get('pool') or 'credits'}",
+                    "quota": balance,
+                    "reset_at": "-",
+                    "expires_at": credit.get("expires_at") or "unknown",
+                    "avail": avail,
+                    "freshness": fresh,
+                    "observations": seat.get("observation_count", 0),
+                }
+            )
+        if not quotas and not (seat.get("credits") or []):
+            lines.append(
+                {
+                    "seat": label,
+                    "type": "seat",
+                    "state": seat.get("state"),
+                    "signal_state": seat.get("state"),
                     "window": "-",
                     "quota": "-",
                     "reset_at": seat.get("reset_at") or "-",
+                    "expires_at": "-",
                     "avail": avail,
                     "freshness": fresh,
                     "observations": seat.get("observation_count", 0),

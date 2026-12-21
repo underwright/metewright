@@ -1,6 +1,8 @@
+import functools
 import hashlib
 import json
 import sqlite3
+import threading
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
@@ -19,6 +21,40 @@ class IdempotencyConflictError(ValueError):
 
 class LeaseUnavailableError(ValueError):
     pass
+
+
+def _synchronized_method(method):
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._store_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+def _serialize_store_methods(cls=None, *, skip=()):
+    """Serialize a Store implementation's public methods behind its instance RLock.
+
+    Several store methods are transaction-granular — check-then-act lease
+    issuance, upserts, multi-row writes — so concurrent use of one instance
+    must serialize whole methods, not individual SQL statements: otherwise a
+    commit in one thread could commit another thread's half-finished write
+    sequence. Internal cross-calls stay safe because the lock is re-entrant.
+    Methods in `skip` manage their own finer-grained locking: big reads fetch
+    under the lock but decode JSON outside it, so concurrent readers never
+    queue behind another thread's payload parsing.
+    """
+
+    def apply(cls):
+        for name, member in list(vars(cls).items()):
+            if name.startswith("_") or name in skip or not callable(member):
+                continue
+            setattr(cls, name, _synchronized_method(member))
+        return cls
+
+    if cls is not None:
+        return apply(cls)
+    return apply
 
 
 class Store(ABC):
@@ -87,6 +123,22 @@ class Store(ABC):
 
     @abstractmethod
     def record_consumption(self, allocation_id: str, report: dict) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def record_decision_event(self, event: dict) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def decision_events(self) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def list_allocations(self) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def list_consumption_reports(self) -> list[dict]:
         raise NotImplementedError
 
     @abstractmethod
@@ -259,16 +311,30 @@ def _lease_status(lease: dict, now) -> str:
     return "active" if lease["expires_at"] > _format_time(now) else "expired"
 
 
+@_serialize_store_methods(skip=("journal", "observations_for_identity"))
 class SqliteStore(Store):
     """SQLite implementation of the Store ABC (local/default)."""
 
     def __init__(self, path: str | Path, *, table_prefix: str = "metewright_"):
+        # The RLock must exist before initialize() runs: public methods (which
+        # initialize is) serialize behind it. check_same_thread=False because
+        # the HTTP service is multi-threaded; the lock is what serializes use.
+        self._store_lock = threading.RLock()
+        # Parsed-payload cache keyed by journal sequence. Observation payloads
+        # are immutable — the schema-enforced no-update trigger on the
+        # observations table makes updates impossible — so a parsed row can
+        # never go stale. Large journals otherwise pay full JSON-decoding cost
+        # on every status/metrics/history read, which was the dominant CPU
+        # cost of the service at scale. Entries are dropped by prune(); memory
+        # therefore scales with the live journal exactly as retention policy
+        # bounds it.
+        self._payload_cache = {}
         raw_path = str(path)
         self.path = raw_path if raw_path == ":memory:" else Path(path).expanduser()
         requested = _normalize_table_prefix(table_prefix)
         if self.path != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.connection = sqlite3.connect(self.path)
+        self.connection = sqlite3.connect(self.path, check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
         # Backward compat: existing unprefixed DBs keep working when default prefix is requested.
         self.table_prefix = self._resolve_prefix(requested)
@@ -347,6 +413,15 @@ class SqliteStore(Store):
             );
             CREATE INDEX IF NOT EXISTS {p}allocation_consumption_allocation_idx
             ON {p}allocation_consumption_reports(allocation_id, reported_at);
+            CREATE TABLE IF NOT EXISTS {p}decision_events (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                at TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                freshness TEXT NOT NULL CHECK (freshness IN ('fresh','stale','unknown')),
+                payload TEXT NOT NULL CHECK (json_valid(payload))
+            );
+            CREATE INDEX IF NOT EXISTS {p}decision_events_at_idx
+            ON {p}decision_events(at);
             CREATE TABLE IF NOT EXISTS {p}alert_markers (
                 provider TEXT NOT NULL,
                 account_key TEXT NOT NULL DEFAULT '',
@@ -454,24 +529,40 @@ class SqliteStore(Store):
         return {(row["provider"], row["account"], row["seat"]) for row in rows}
 
     def observations_for_identity(self, provider: str, account: str | None, seat: str) -> list[dict]:
-        rows = self.connection.execute(
-            f"""
-            SELECT payload FROM {self._t("observations")}
-            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
-            ORDER BY observed_at, sequence
-            """,
-            (provider, seat, account, account),
-        ).fetchall()
-        return [json.loads(row["payload"]) for row in rows]
+        # Two-phase read (gh-178): journal order comes from a slim sequence
+        # listing satisfied by the identity index, then payload text is fetched
+        # only for sequences missing from the decode cache — steady-state
+        # requests transfer ~no payload bytes instead of the whole journal.
+        with self._store_lock:
+            rows = self.connection.execute(
+                f"""
+                SELECT sequence FROM {self._t("observations")}
+                WHERE provider = ? AND seat = ? AND account IS ?
+                ORDER BY observed_at, sequence
+                """,
+                (provider, seat, account),
+            ).fetchall()
+            cache = self._payload_cache
+            missing = [row["sequence"] for row in rows if row["sequence"] not in cache]
+            for start in range(0, len(missing), 500):
+                chunk = missing[start : start + 500]
+                placeholders = ", ".join("?" * len(chunk))
+                fetched = self.connection.execute(
+                    f"SELECT sequence, payload FROM {self._t('observations')} WHERE sequence IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for row in fetched:
+                    cache[row["sequence"]] = json.loads(row["payload"])
+        return [cache[row["sequence"]] for row in rows]
 
     def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
         rows = self.connection.execute(
             f"""
             SELECT payload FROM {self._t("observations")}
-            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
+            WHERE provider = ? AND seat = ? AND account IS ?
             ORDER BY observed_at DESC, sequence DESC
             """,
-            (provider, seat, account, account),
+            (provider, seat, account),
         ).fetchall()
         for row in rows:
             payload = json.loads(row["payload"])
@@ -548,9 +639,9 @@ class SqliteStore(Store):
                    min_used, max_used, last_used, last_observed_at, limit_value,
                    observation_count, rolled_at
             FROM {self._t("observation_rollups")}
-            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
+            WHERE provider = ? AND seat = ? AND account IS ?
         """
-        params = [provider, seat, account, account]
+        params = [provider, seat, account]
         if from_day is not None:
             query += " AND day >= ?"
             params.append(from_day)
@@ -782,6 +873,11 @@ class SqliteStore(Store):
                 f"DELETE FROM {self._t('observations')} WHERE observed_at < ?", (obs_cutoff,)
             )
             summary["observations_deleted"] = max(cursor.rowcount, 0)
+            if summary["observations_deleted"] or summary["health_deleted"]:
+                # Deleted rows can never be re-read, so their cache entries are
+                # harmless — but dropping them reclaims the memory retention
+                # policy intends to free.
+                self._payload_cache.clear()
             self.connection.commit()
         finally:
             self.connection.execute(
@@ -832,21 +928,32 @@ class SqliteStore(Store):
         row = self.connection.execute(
             f"""
             SELECT COUNT(*) AS n FROM {self._t("observations")}
-            WHERE provider = ? AND seat = ? AND ((account IS NULL AND ? IS NULL) OR account = ?)
+            WHERE provider = ? AND seat = ? AND account IS ?
               AND observed_at >= ? AND payload LIKE '%"kind":"functional"%'
             """,
-            (provider, seat, account, account, since),
+            (provider, seat, account, since),
         ).fetchone()
         return row["n"]
 
     def journal(self) -> list[dict]:
-        rows = self.connection.execute(
-            f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} ORDER BY sequence"
-        ).fetchall()
-        return [
-            {"sequence": row["sequence"], "ingested_at": row["ingested_at"], "observation": json.loads(row["payload"])}
-            for row in rows
-        ]
+        with self._store_lock:
+            rows = self.connection.execute(
+                f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} ORDER BY sequence"
+            ).fetchall()
+        # Payload decoding dominates wall time on large journals and touches no
+        # connection state, so it runs outside the lock: concurrent readers
+        # (status, pick) never queue behind another thread's JSON parsing.
+        # Immutable payloads are decoded once per process and cached by sequence.
+        cache = self._payload_cache
+        entries = []
+        for row in rows:
+            sequence = row["sequence"]
+            observation = cache.get(sequence)
+            if observation is None:
+                observation = json.loads(row["payload"])
+                cache[sequence] = observation
+            entries.append({"sequence": sequence, "ingested_at": row["ingested_at"], "observation": observation})
+        return entries
 
     def observation_count(self) -> int:
         return self.connection.execute(f"SELECT COUNT(*) FROM {self._t('observations')}").fetchone()[0]
@@ -910,10 +1017,10 @@ class SqliteStore(Store):
                 f"""
                 SELECT * FROM {self._t("allocations")}
                 WHERE provider = ? AND seat = ?
-                  AND ((account IS NULL AND ? IS NULL) OR account = ?)
+                  AND account IS ?
                   AND released_at IS NULL AND expires_at > ?
                 """,
-                (provider, seat, account, account, issued_at),
+                (provider, seat, account, issued_at),
             ).fetchall()
             active = [_lease_row(row) for row in rows]
             unquantified = [
@@ -985,20 +1092,6 @@ class SqliteStore(Store):
         for report in reports:
             key = report["unit"]
             totals[key] = totals.get(key, 0) + report["amount"]
-        # gh-160: outcome records come from the consuming orchestrator, never from
-        # Metewright's own probes; label them as foreign so readers can tell the
-        # journaled fact (consumption) from the reported claim (outcome).
-        outcomes = [
-            {
-                "report_id": report["report_id"],
-                "reported_at": report["reported_at"],
-                "status": report["outcome"]["status"],
-                **({"detail": report["outcome"]["detail"]} if "detail" in report["outcome"] else {}),
-                "provenance": {"kind": "foreign", "source": report["reporter"]},
-            }
-            for report in reports
-            if isinstance(report.get("outcome"), dict)
-        ]
         return {
             "schema_version": "metewright.allocation.v1",
             "lease": lease,
@@ -1006,7 +1099,6 @@ class SqliteStore(Store):
                 "reports": reports,
                 "totals": [{"unit": unit, "amount": amount} for unit, amount in sorted(totals.items())],
             },
-            "outcomes": outcomes,
         }
 
     def release_lease(self, allocation_id: str, now) -> dict | None:
@@ -1051,10 +1143,42 @@ class SqliteStore(Store):
         self.connection.commit()
         return {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
 
+    def record_decision_event(self, event: dict) -> dict:
+        payload = json.dumps(event, sort_keys=True, separators=(",", ":"))
+        cursor = self.connection.execute(
+            f"""
+            INSERT INTO {self._t("decision_events")} (at, endpoint, freshness, payload)
+            VALUES (?, ?, ?, ?)
+            """,
+            (event["at"], event["endpoint"], event["freshness"], payload),
+        )
+        self.connection.commit()
+        return {"sequence": cursor.lastrowid, "recorded": True}
+
+    def decision_events(self) -> list[dict]:
+        rows = self.connection.execute(f"SELECT payload FROM {self._t('decision_events')} ORDER BY sequence").fetchall()
+        return [json.loads(row["payload"]) for row in rows]
+
+    def list_allocations(self) -> list[dict]:
+        rows = self.connection.execute(
+            f"SELECT * FROM {self._t('allocations')} ORDER BY issued_at, allocation_id"
+        ).fetchall()
+        return [_lease_row(row) for row in rows]
+
+    def list_consumption_reports(self) -> list[dict]:
+        rows = self.connection.execute(
+            f"""
+            SELECT payload FROM {self._t("allocation_consumption_reports")}
+            ORDER BY reported_at, report_id
+            """
+        ).fetchall()
+        return [json.loads(row["payload"]) for row in rows]
+
     def close(self):
         self.connection.close()
 
 
+@_serialize_store_methods(skip=("journal", "observations_for_identity"))
 class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
     """PostgreSQL implementation of the Store ABC. Requires psycopg (v3).
 
@@ -1074,6 +1198,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         self.table_prefix = _normalize_table_prefix(table_prefix)
         self._p = self.table_prefix
         self.dsn = dsn
+        self._store_lock = threading.RLock()
         self.connection = psycopg.connect(dsn, autocommit=False, row_factory=dict_row)
         self.initialize()
 
@@ -1144,6 +1269,14 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                 f"CREATE INDEX IF NOT EXISTS {p}allocation_consumption_allocation_idx "
                 f"ON {p}allocation_consumption_reports(allocation_id, reported_at)"
             ),
+            f"""CREATE TABLE IF NOT EXISTS {p}decision_events (
+                sequence BIGSERIAL PRIMARY KEY,
+                at TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                freshness TEXT NOT NULL CHECK (freshness IN ('fresh','stale','unknown')),
+                payload TEXT NOT NULL
+            )""",
+            f"CREATE INDEX IF NOT EXISTS {p}decision_events_at_idx ON {p}decision_events(at)",
             f"""CREATE TABLE IF NOT EXISTS {p}alert_markers (
                 provider TEXT NOT NULL,
                 account_key TEXT NOT NULL DEFAULT '',
@@ -1257,20 +1390,22 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         return {(row["provider"], row["account"], row["seat"]) for row in rows}
 
     def observations_for_identity(self, provider: str, account: str | None, seat: str) -> list[dict]:
-        rows = self._exec(
-            f"""
-            SELECT payload FROM {self._t("observations")}
-            WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
-            ORDER BY observed_at, sequence
-            """,
-            (provider, seat, account, account),
-        ).fetchall()
+        with self._store_lock:
+            rows = self._exec(
+                f"""
+                SELECT payload FROM {self._t("observations")}
+                WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
+                ORDER BY observed_at, sequence
+                """,
+                (provider, seat, account),
+            ).fetchall()
         return [json.loads(row["payload"]) for row in rows]
 
     def journal(self) -> list[dict]:
-        rows = self._exec(
-            f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} ORDER BY sequence"
-        ).fetchall()
+        with self._store_lock:
+            rows = self._exec(
+                f"SELECT sequence, ingested_at, payload FROM {self._t('observations')} ORDER BY sequence"
+            ).fetchall()
         return [
             {"sequence": row["sequence"], "ingested_at": row["ingested_at"], "observation": json.loads(row["payload"])}
             for row in rows
@@ -1404,20 +1539,6 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         for report in reports:
             key = report["unit"]
             totals[key] = totals.get(key, 0) + report["amount"]
-        # gh-160: outcome records come from the consuming orchestrator, never from
-        # Metewright's own probes; label them as foreign so readers can tell the
-        # journaled fact (consumption) from the reported claim (outcome).
-        outcomes = [
-            {
-                "report_id": report["report_id"],
-                "reported_at": report["reported_at"],
-                "status": report["outcome"]["status"],
-                **({"detail": report["outcome"]["detail"]} if "detail" in report["outcome"] else {}),
-                "provenance": {"kind": "foreign", "source": report["reporter"]},
-            }
-            for report in reports
-            if isinstance(report.get("outcome"), dict)
-        ]
         return {
             "schema_version": "metewright.allocation.v1",
             "lease": lease,
@@ -1425,7 +1546,6 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                 "reports": reports,
                 "totals": [{"unit": unit, "amount": amount} for unit, amount in sorted(totals.items())],
             },
-            "outcomes": outcomes,
         }
 
     def release_lease(self, allocation_id: str, now) -> dict | None:
@@ -1464,6 +1584,32 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         self.connection.commit()
         return {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
 
+    def record_decision_event(self, event: dict) -> dict:
+        payload = json.dumps(event, sort_keys=True, separators=(",", ":"))
+        row = self._exec(
+            (
+                f"INSERT INTO {self._t('decision_events')} (at, endpoint, freshness, payload)"
+                " VALUES (%s, %s, %s, %s) RETURNING sequence"
+            ),
+            (event["at"], event["endpoint"], event["freshness"], payload),
+        ).fetchone()
+        self.connection.commit()
+        return {"sequence": row["sequence"], "recorded": True}
+
+    def decision_events(self) -> list[dict]:
+        rows = self._exec(f"SELECT payload FROM {self._t('decision_events')} ORDER BY sequence").fetchall()
+        return [json.loads(row["payload"]) for row in rows]
+
+    def list_allocations(self) -> list[dict]:
+        rows = self._exec(f"SELECT * FROM {self._t('allocations')} ORDER BY issued_at, allocation_id").fetchall()
+        return [_lease_row(row) for row in rows]
+
+    def list_consumption_reports(self) -> list[dict]:
+        rows = self._exec(
+            f"SELECT payload FROM {self._t('allocation_consumption_reports')} ORDER BY reported_at, report_id"
+        ).fetchall()
+        return [json.loads(row["payload"]) for row in rows]
+
     def latest_seat_state(self, provider: str, account: str | None, seat: str) -> dict | None:
         rows = self._exec(
             f"""
@@ -1471,7 +1617,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
             WHERE provider = %s AND seat = %s AND ((account IS NULL AND %s IS NULL) OR account = %s)
             ORDER BY observed_at DESC, sequence DESC
             """,
-            (provider, seat, account, account),
+            (provider, seat, account),
         ).fetchall()
         for row in rows:
             payload = json.loads(row["payload"])

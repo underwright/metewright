@@ -16,21 +16,26 @@ view of the whole lifecycle.
 
 ```text
 Metewright records:  allocation_id → seat, harness, estimated cost, actual consumption,
-                     coarse outcome status (foreign provenance)
-Consumer records:    allocation_id → task, quality signals, scores, judgments
+                     orchestrator-reported fit/outcome signals (foreign provenance)
+Consumer records:    allocation_id → task, quality evidence, scores, judgments
 Join:                value = consumer quality / Metewright consumption
 ```
 
-Metewright journals *whether* allocated work finished (so consumption can be
-calibrated against it). It does not store quality scores, prompts, or
-judgments — such fields are rejected (422), not silently dropped.
+Metewright owns capacity and consumption attribution. It never evaluates task
+quality itself. A consumer may report a coarse outcome/fit signal back against
+the `allocation_id`; Metewright journals that claim as foreign-provenance
+inference so later picks can rank seats with fresh positive fit slightly
+higher. Rich quality evidence, prompts, scores beyond the optional scalar
+`fit`, and judgments stay on the consumer side. Unknown report fields are
+rejected (422), not silently dropped.
 
 ## Auth
 
-All four calls take `Authorization: Bearer <token>`. `POST /v1/pick` **with a
-`lease`**, consumption reports and release are writes and need the write token
-(`service.auth.write_env`); a read token gets 403, no token 401. `GET
-/v1/allocations/{allocation_id}` needs read (or write). With no tokens
+All lifecycle calls take `Authorization: Bearer <token>`. `POST /v1/pick`
+**with a `lease`**, consumption reports, fit reports, and release are writes
+and need the write token (`service.auth.write_env`); a read token gets 403, no
+token 401. `POST /v1/pick` without `lease` and `GET
+/v1/allocations/{allocation_id}` need read (or write). With no tokens
 configured (loopback default), all are allowed.
 
 ## Lifecycle
@@ -51,7 +56,7 @@ configured (loopback default), all are allowed.
 - With `lease`, the best eligible seat is reserved atomically. Response:
   `lease.status: "active"`, `lease.allocation_id`, `lease.identity`
   (`provider`/`account`/`seat`), `lease.expires_at`. The same id is repeated
-  on `candidates[0].allocation_id`.
+  on the candidate that received the lease.
 - No capacity → `lease.status: "unavailable"`, `allocation_id: null`, and
   `excluded[].reasons` say why. The consumer routes elsewhere or backs off; it
   must not run on an unleased seat and then report against a made-up id.
@@ -66,37 +71,61 @@ startup; once the work has started, the reservation's job is done. Expired
 leases free their capacity automatically, so a crashed consumer cannot
 deadlock a seat.
 
-### 3. Report consumption and outcome — `POST /v1/allocations/{allocation_id}/consumption`
+### 3. Report measured consumption — `POST /v1/allocations/{allocation_id}/consumption`
 
 ```json
-{
-  "unit": "requests",
-  "amount": 11,
-  "reporter": "omnigent",
-  "outcome": {"status": "succeeded", "detail": "task completed"}
-}
+{"unit": "requests", "amount": 11}
 ```
 
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `unit`, `amount` | yes | Incremental consumption; `amount ≥ 0`, finite. Zero is valid calibration evidence (a failed run that burned nothing). |
 | `reported_at` | no | RFC 3339; defaults to server time. |
-| `reporter` | with `outcome` | Non-secret consumer identity, `^[A-Za-z0-9][A-Za-z0-9._@:/-]{0,127}$`. |
-| `outcome.status` | with `outcome` | `succeeded` \| `failed` \| `partial` \| `abandoned`. |
-| `outcome.detail` | no | ≤ 512 chars, sanitized, no secrets. Any other `outcome` field (e.g. `quality`) → 422. |
 
-Report as many times as you like (incremental), before or after release or
-expiry — late attribution is accepted. Responses: `201 {report_id,
-allocation_id, accepted: true}`; `404 allocation_not_found` for an id
-Metewright never leased (foreign/unleased ids are rejected, not created);
-`422 invalid_consumption_report` with `details[]` for bad input.
+Consumption is the factual metered side of the boundary. Do not put outcome,
+fit, quality, or reporter fields on this call; they are rejected as unknown
+fields. Report as many times as you like (incremental), before or after
+release or expiry — late attribution is accepted. Responses: `201` with
+`{report_id, allocation_id, accepted: true}`; `404 allocation_not_found` for
+an id Metewright never leased (foreign/unleased ids are rejected, not
+created); `422 invalid_consumption_report` with `details[]` for bad input.
 
-### 4. Release — `POST /v1/allocations/{allocation_id}/release`
+### 4. Report outcome/fit — `POST /v1/allocations/{allocation_id}/fit`
+
+```json
+{
+  "orchestrator": "omnigent",
+  "outcome": "success",
+  "task_class": "implementation",
+  "model": "claude-sonnet",
+  "note": "task completed"
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `orchestrator` | yes | Non-secret consumer identity, 1–128 chars; journaled as `orchestrator:<id>`. |
+| `outcome` | yes | `success` \| `partial` \| `failure`. |
+| `fit` | no | Optional scalar 0–1; defaults to 1 / 0.5 / 0 from `outcome`. |
+| `task_class`, `model`, `note` | no | Coarse classification/context only; no prompts or secrets. |
+| `observed_at` | no | RFC 3339; defaults to server time. |
+| `ttl_seconds` | no | Freshness horizon, default 7 days, max 90 days. |
+
+The response is `201` with the journaled `capability_signal` observation
+metadata. Identical re-posts are idempotent (`200`, `status: "duplicate"`).
+Unknown allocations are `404`; malformed reports and unknown fields (for
+example `quality`) are `422`. The signal is provenance-tagged: the journal
+observation has `provenance.kind: "inferred"` and `provenance.source:
+"orchestrator:<id>"`, while aggregated seat/pick inference labels the set of
+such signals `provenance.kind: "foreign"`. It nudges ranking only; declared
+capabilities remain the hard gate.
+
+### 5. Release — `POST /v1/allocations/{allocation_id}/release`
 
 Releases the reservation as soon as the work has started or finished.
 Idempotent: a repeat returns `duplicate: true`. Unknown id → 404.
 
-### 5. Read back — `GET /v1/allocations/{allocation_id}`
+### 6. Read back — `GET /v1/allocations/{allocation_id}`
 
 ```json
 {
@@ -105,16 +134,17 @@ Idempotent: a repeat returns `duplicate: true`. Unknown id → 404.
             "estimated_cost": {…}, "status": "released", "issued_at": "…", "expires_at": "…"},
   "consumption": {
     "reports": [{"report_id": "report-…", "allocation_id": "alloc-…", "unit": "requests",
-                 "amount": 11, "reporter": "omnigent", "outcome": {"status": "succeeded"}, "reported_at": "…"}],
+                 "amount": 11, "reported_at": "…"}],
     "totals": [{"unit": "requests", "amount": 11}]
-  },
-  "outcomes": [{"report_id": "report-…", "reported_at": "…", "status": "succeeded",
-                "provenance": {"kind": "foreign", "source": "omnigent"}}]
+  }
 }
 ```
 
-`outcomes[]` is the consumer's claim, labeled `provenance.kind: "foreign"`
-with the reporter as `source`; `consumption` holds the measured facts.
+Consumption reports are visible here. Fit/outcome signals are journal
+observations rather than consumption rows; read them back with
+`GET /v1/history?signal=capability_signal&seat=<seat>&account=<account>` and
+filter `facts.allocation_id`, or inspect the seat's aggregate
+`reported_fit` block with `GET /v1/seats/{provider}/{seat}?account=<account>`.
 
 ## Reference client
 
@@ -130,12 +160,14 @@ python scripts/validate_second_consumer.py               # spawns a local serve 
 MW_CONSUMER_TOKEN=… python scripts/validate_second_consumer.py --base-url http://127.0.0.1:8780   # live serve
 ```
 
-Positive: a scripted consumer (reporter `omnigent`) completes pick → lease →
-consumption + outcome → release; `GET /v1/allocations/{id}` shows the
-attributed reports, totals, and the foreign-provenance outcome; the client
-uses only OpenAPI-documented endpoints. Negative: an unleased/foreign
-`allocation_id` is rejected 404; unattributed outcomes, quality-score fields,
-unknown statuses, and negative amounts are rejected 422; a consumer without
-the write token cannot take a lease (401); the rejected reports don't change
-the allocation. Live mode leaves one released allocation in the target
-journal.
+Positive: a scripted consumer (orchestrator `omnigent`) completes pick →
+lease → consumption + fit/outcome → release; `GET /v1/allocations/{id}`
+shows the attributed consumption reports and totals; the fit signal is
+journaled against the allocation with orchestrator/foreign provenance; the
+client uses only OpenAPI-documented endpoints. Negative: an unleased/foreign
+`allocation_id` is rejected 404 for both consumption and fit; outcome or
+quality fields smuggled into consumption are rejected 422; missing
+orchestrator, unknown outcome status, invalid fit, and negative amounts are
+rejected 422; a consumer without the write token cannot take a lease (401);
+rejected reports don't change the allocation or fit journal. Live mode
+leaves one released allocation in the target journal.

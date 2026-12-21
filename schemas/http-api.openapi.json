@@ -108,6 +108,16 @@
                   "minLength": 1
                 },
                 "uniqueItems": true
+              },
+              "min_vram_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Local-compute requirement (gh-157). A seat is eligible only when its latest fresh local_compute signal (from a constraints.nodes node, when given) reports free_vram_bytes at or above this value. Missing, stale, or null evidence excludes the seat."
+              },
+              "min_mem_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Local-compute requirement (gh-157) against free_mem_bytes; same freshness and node rules as min_vram_bytes."
               }
             }
           },
@@ -431,6 +441,13 @@
                       ],
                       "minimum": 1,
                       "description": "Lookback window (seconds) the burn-rate trend was computed over; null when inference was skipped."
+                    },
+                    "credit_evaporation": {
+                      "type": "array",
+                      "description": "Advisory per-credit-pool evaporation inference. Entries carry remaining/expires_at facts plus burn_rate_per_day, projected_evaporation, assumptions, warning, and status; missing expiry remains unknown rather than assumed rollover.",
+                      "items": {
+                        "type": "object"
+                      }
                     }
                   }
                 },
@@ -449,13 +466,18 @@
                         "format": "date-time"
                       },
                       "event": {
-                        "type": "string"
+                        "type": "string",
+                        "description": "quota_window_reset and credit_expiry are facts; projected_quota_exhaustion is inference. Credit expiry means capacity evaporates, not that quota resets."
                       },
                       "type": {
                         "enum": [
                           "fact",
                           "inference"
                         ]
+                      },
+                      "pool": {
+                        "type": "string",
+                        "description": "Credit pool for credit_expiry events."
                       }
                     }
                   }
@@ -548,14 +570,6 @@
           "reported_at": {
             "type": "string",
             "format": "date-time"
-          },
-          "reporter": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._@:/-]{0,127}$",
-            "description": "Non-secret identity of the consumer reporting against this allocation (e.g. omnigent). Required when outcome is present; journaled as foreign provenance."
-          },
-          "outcome": {
-            "$ref": "#/components/schemas/AllocationOutcome"
           }
         }
       },
@@ -600,54 +614,6 @@
                     },
                     "amount": {
                       "type": "number"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "outcomes": {
-            "type": "array",
-            "description": "Outcome records reported against this allocation_id, labeled provenance.kind=foreign with the reporting consumer as source.",
-            "items": {
-              "type": "object",
-              "required": [
-                "report_id",
-                "reported_at",
-                "status",
-                "provenance"
-              ],
-              "properties": {
-                "report_id": {
-                  "type": "string"
-                },
-                "reported_at": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "status": {
-                  "enum": [
-                    "succeeded",
-                    "failed",
-                    "partial",
-                    "abandoned"
-                  ]
-                },
-                "detail": {
-                  "type": "string"
-                },
-                "provenance": {
-                  "type": "object",
-                  "required": [
-                    "kind",
-                    "source"
-                  ],
-                  "properties": {
-                    "kind": {
-                      "const": "foreign"
-                    },
-                    "source": {
-                      "type": "string"
                     }
                   }
                 }
@@ -891,25 +857,146 @@
           }
         }
       },
-      "AllocationOutcome": {
+      "CreditPool": {
+        "type": "object",
+        "required": [
+          "pool",
+          "unit",
+          "remaining",
+          "expires_at",
+          "seconds_to_expiry",
+          "state",
+          "expiry",
+          "observed_at",
+          "stale_after",
+          "fresh",
+          "provenance"
+        ],
+        "properties": {
+          "pool": {
+            "type": "string",
+            "description": "Credit grant/wallet label; separate pools are not collapsed into one balance."
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "credits",
+              "usd",
+              null
+            ],
+            "description": "Credit balance unit."
+          },
+          "remaining": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Unspent balance. Null means unknown."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When unspent credits evaporate; null means unknown and is never interpreted as rollover."
+          },
+          "seconds_to_expiry": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "available",
+              "constrained",
+              "exhausted",
+              "expired",
+              "disabled",
+              "unknown"
+            ]
+          },
+          "expiry": {
+            "enum": [
+              "pending",
+              "expired",
+              "unknown"
+            ]
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stale_after": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "fresh": {
+            "type": "boolean"
+          },
+          "provenance": {
+            "type": "object"
+          }
+        },
+        "description": "Latest factual reading for one use-it-or-lose-it credit pool. Credit expiry is distinct from quota reset."
+      },
+      "FitReportRequest": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "status"
+          "orchestrator",
+          "outcome"
         ],
-        "description": "Coarse execution outcome reported by the consumer (gh-160). Quality scores/judgments stay on the consumer side and are rejected.",
+        "description": "Foreign-provenance fit/outcome signal an orchestrator reports against an allocation_id (gh-158). Metewright journals it as a capability_signal observation with provenance kind=inferred, source=orchestrator:<id>; it never evaluates quality itself.",
         "properties": {
-          "status": {
+          "orchestrator": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Non-secret id of the reporting orchestrator; recorded as provenance.source."
+          },
+          "outcome": {
             "enum": [
-              "succeeded",
-              "failed",
+              "success",
               "partial",
-              "abandoned"
+              "failure"
             ]
           },
-          "detail": {
+          "fit": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Optional fit score; defaults from outcome (success 1, partial 0.5, failure 0)."
+          },
+          "task_class": {
             "type": "string",
-            "maxLength": 512
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ttl_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 7776000,
+            "description": "Freshness horizon; stale_after = observed_at + ttl (default 7 days). Stale signals stop influencing pick ranking."
           }
         }
       }
@@ -1713,6 +1800,9 @@
                           "identity",
                           "state",
                           "reset_at",
+                          "windows",
+                          "credits",
+                          "availability",
                           "provenance",
                           "latest_provenance",
                           "freshness",
@@ -1872,6 +1962,48 @@
                               "null"
                             ],
                             "format": "date-time"
+                          },
+                          "credits": {
+                            "type": "array",
+                            "description": "Latest factual reading per credit pool. expires_at is when unspent credits disappear and is never represented as reset_at.",
+                            "items": {
+                              "$ref": "#/components/schemas/CreditPool"
+                            }
+                          },
+                          "availability": {
+                            "type": "object",
+                            "required": [
+                              "at",
+                              "basis"
+                            ],
+                            "properties": {
+                              "at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "date-time"
+                              },
+                              "basis": {
+                                "enum": [
+                                  "currently_available",
+                                  "window_reset",
+                                  "credits_reset",
+                                  "credits_expired",
+                                  "credits_depleted",
+                                  "manual_reauth",
+                                  "insufficient_evidence"
+                                ]
+                              }
+                            },
+                            "description": "Earliest evidenced return to available. credits_expired/credits_depleted carry at=null because use-it-or-lose-it credits do not return at a quota-window reset."
+                          },
+                          "compute": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Latest local_compute signal for node-bound local seats (gh-157): facts (free_vram_bytes, free_mem_bytes, gpu_util, cpu_load, ...), provenance, observed_at, stale_after, fresh. Null when the seat has no local_compute evidence."
                           }
                         }
                       }
@@ -2801,6 +2933,12 @@
                           },
                           "availability": {
                             "type": "object"
+                          },
+                          "credits": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/CreditPool"
+                            }
                           }
                         }
                       }
@@ -2867,6 +3005,12 @@
                                 },
                                 "availability": {
                                   "type": "object"
+                                },
+                                "credits": {
+                                  "type": "array",
+                                  "items": {
+                                    "$ref": "#/components/schemas/CreditPool"
+                                  }
                                 }
                               }
                             }
@@ -3079,7 +3223,7 @@
     "/v1/seats/{provider}/{seat}": {
       "get": {
         "operationId": "getSeat",
-        "summary": "Seat registry/config detail (gh-111)",
+        "summary": "Seat registry/config detail (gh-111); declared_capabilities (fact, declared provenance) and reported_fit (inference, foreign provenance) blocks (gh-158)",
         "parameters": [
           {
             "name": "provider",
@@ -3412,9 +3556,12 @@
                         "required": [
                           "seat",
                           "state",
+                          "type",
+                          "signal_state",
                           "window",
                           "quota",
                           "reset_at",
+                          "expires_at",
                           "avail",
                           "freshness",
                           "observations"
@@ -3451,6 +3598,25 @@
                           "observations": {
                             "type": "integer",
                             "minimum": 0
+                          },
+                          "type": {
+                            "enum": [
+                              "quota",
+                              "credit",
+                              "seat"
+                            ],
+                            "description": "Row kind. Quota rows use reset_at; credit rows use expires_at and keep reset_at as '-'."
+                          },
+                          "signal_state": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Derived state of this signal/window, as distinct from the seat-level state."
+                          },
+                          "expires_at": {
+                            "type": "string",
+                            "description": "Credit expiry timestamp, 'unknown' when the credit grant has no expiry evidence, or '-' for non-credit rows."
                           }
                         }
                       }
@@ -3623,6 +3789,139 @@
           },
           "403": {
             "description": "Presented credential lacks write scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/metrics": {
+      "get": {
+        "operationId": "getMetrics",
+        "summary": "Derived validation metrics computed from the live store",
+        "description": "Computes the PRD success metrics (forecast accuracy by confidence, decision freshness, reset-window utilization, allocation calibration) from the live journal, decision_events table, and allocation/consumption records. Metrics without sufficient evidence report status unmeasurable with a reason \u2014 never fabricated zeros.",
+        "responses": {
+          "200": {
+            "description": "Metrics document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "generated_at",
+                    "facts",
+                    "metrics"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.metrics.v1"
+                    },
+                    "generated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "facts": {
+                      "type": "object"
+                    },
+                    "metrics": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/v1/allocations/{allocation_id}/fit": {
+      "post": {
+        "operationId": "reportAllocationFit",
+        "summary": "Report an orchestrator-issued fit/outcome signal against an allocation_id; journaled as foreign-provenance inference that adjusts pick ranking only (gh-158)",
+        "parameters": [
+          {
+            "name": "allocation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Stable allocation join key returned by a lease."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FitReportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Fit signal journaled (capability_signal observation)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Duplicate of an already journaled fit signal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Allocation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid consumption report",
             "content": {
               "application/json": {
                 "schema": {

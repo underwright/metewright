@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
+
 from metewright.metrics import compute_metrics, replay_from_journal
+from metewright.store import SqliteStore
 
 
 def test_compute_metrics_empty_replay():
-    replay = replay_from_journal([], "2026-12-05T00:00:00Z")
+    with tempfile.TemporaryDirectory() as tmp:
+        store = SqliteStore(Path(tmp) / "empty.db")
+        replay = replay_from_journal(store, "2026-12-05T00:00:00Z")
+        store.close()
     doc = compute_metrics(replay)
     assert doc["schema_version"] == "metewright.metrics.v1"
     assert doc["facts"]["observation_count"] == 0
@@ -97,7 +104,15 @@ def test_compute_metrics_validation_and_branches():
         raise AssertionError("expected ValueError")
 
     # bad observation in replay
-    bad = replay_from_journal([{"bad": True}], "2026-12-05T00:00:00Z")
+    bad = {
+        "schema_version": "metewright.metrics-replay.v1",
+        "generated_at": "2026-12-05T00:00:00Z",
+        "observations": [{"bad": True}],
+        "decision_events": [],
+        "forecast_evaluations": [],
+        "allocation_events": [],
+        "consumption_reports": [],
+    }
     try:
         compute_metrics(bad)
     except ValueError:

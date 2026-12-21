@@ -2,7 +2,7 @@ import functools
 import json
 import logging
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -12,21 +12,32 @@ from metewright.agents import agents_status_document, validate_required
 from metewright.api import (
     availability_response,
     disable_seat,
+    fit_observation,
     forecast_document,
     parse_horizon,
     pick_document,
     probes_document,
     register_seat,
     resolve_identity_key,
+    seat_detail_document,
     validate_annotate_request,
     validate_consumption_report,
+    validate_fit_report,
     validate_pick_request,
 )
 from metewright.collection import collect_now
 from metewright.config import config_document, save_config
 from metewright.dashboard import render_dashboard
+from metewright.decisions import record_decision
 from metewright.derive import format_time, parse_time, utc_now
-from metewright.security import configured_token, read_authorized, request_credential, sanitize_observation, write_authorization
+from metewright.metrics import compute_metrics, replay_from_journal
+from metewright.security import (
+    configured_token,
+    read_authorized,
+    request_credential,
+    sanitize_observation,
+    write_authorization,
+)
 from metewright.series import (
     history_document,
     parse_bucket_seconds,
@@ -136,9 +147,7 @@ def make_handler(store, config, config_path=None):
             ?access_token= query parameter, or the metewright_token cookie."""
             query = parse_qs(urlsplit(self.path).query)
             token = (query.get("token") or query.get("access_token") or [None])[0]
-            return request_credential(
-                self.headers.get("Authorization"), token, self.headers.get("Cookie")
-            )
+            return request_credential(self.headers.get("Authorization"), token, self.headers.get("Cookie"))
 
         def _read_allowed(self):
             return read_authorized(config, self._credential())
@@ -178,6 +187,7 @@ def make_handler(store, config, config_path=None):
                     "/v1/quotas",
                     "/v1/config",
                     "/v1/probes",
+                    "/v1/metrics",
                 }
                 and not allocation_lookup
                 and not series_lookup
@@ -189,8 +199,14 @@ def make_handler(store, config, config_path=None):
                 self._send_json(401, {"error": "unauthorized"})
                 return
             now = utc_now()
+            if parsed.path == "/v1/metrics":
+                metrics_document = compute_metrics(replay_from_journal(store, now), deep_validate_observations=False)
+                self._send_json(200, metrics_document, "private, no-cache")
+                return
             if parsed.path == "/v1/status":
-                self._send_json(200, status_document(store, config))
+                document = status_document(store, config)
+                record_decision(store, parsed.path, document, now)
+                self._send_json(200, document)
                 return
             if parsed.path == "/v1/quotas":
                 self._send_json(200, quotas_document(store, config), "private, no-cache")
@@ -216,16 +232,7 @@ def make_handler(store, config, config_path=None):
                 if seat_config is None:
                     self._send_json(404, {"error": "seat_not_found"})
                     return
-                provider, account, seat = key
-                self._send_json(
-                    200,
-                    {
-                        "schema_version": "metewright.seat.v1",
-                        "identity": {"provider": provider, "account": account, "seat": seat},
-                        **seat_config,
-                    },
-                    "private, no-cache",
-                )
+                self._send_json(200, seat_detail_document(store, seat_config, key, now), "private, no-cache")
                 return
             if series_lookup:
                 provider = unquote(path_parts[2])
@@ -333,6 +340,7 @@ def make_handler(store, config, config_path=None):
                     stale_after = parse_time(response["freshness"]["stale_after"], "freshness.stale_after")
                     max_age = max(0, min(60, int((stale_after - now).total_seconds())))
                 cache_control = f"private, max-age={max_age}" if max_age else "private, no-cache"
+                record_decision(store, parsed.path, response, now)
                 self._send_json(200, response, cache_control)
                 return
             horizon = query.get("horizon", ["24h"])[0]
@@ -349,11 +357,9 @@ def make_handler(store, config, config_path=None):
                 except ValueError as exc:
                     self._send_json(400, {"error": "invalid_window", "detail": str(exc)})
                     return
-            self._send_json(
-                200,
-                forecast_document(store, config, horizon_seconds, now, window_seconds),
-                "private, max-age=15",
-            )
+            document = forecast_document(store, config, horizon_seconds, now, window_seconds)
+            record_decision(store, parsed.path, document, now)
+            self._send_json(200, document, "private, max-age=15")
 
         @_traced_request
         def do_POST(self):
@@ -364,7 +370,7 @@ def make_handler(store, config, config_path=None):
                 if len(allocation_parts) == 4 and allocation_parts[:2] == ["v1", "allocations"]
                 else None
             )
-            allocation_post = allocation_action in {"release", "consumption"}
+            allocation_post = allocation_action in {"release", "consumption", "fit"}
             if (
                 parsed.path
                 not in {
@@ -458,10 +464,13 @@ def make_handler(store, config, config_path=None):
                 if errors:
                     self._send_json(422, {"error": "invalid_pick_request", "details": errors})
                     return
-                self._send_json(200, pick_document(store, config, document, utc_now()), "no-store")
+                pick_now = utc_now()
+                pick = pick_document(store, config, document, pick_now)
+                record_decision(store, parsed.path, pick, pick_now)
+                self._send_json(200, pick, "no-store")
                 return
 
-            if allocation_action in {"release", "consumption"}:
+            if allocation_action in {"release", "consumption", "fit"}:
                 write_auth = write_authorization(config, self._credential())
                 if write_auth == "unauthenticated":
                     self._send_json(401, {"error": "unauthorized"})
@@ -480,6 +489,42 @@ def make_handler(store, config, config_path=None):
                     return
                 document = self._read_json_body()
                 if document is None:
+                    return
+                if allocation_action == "fit":
+                    errors = validate_fit_report(document)
+                    if errors:
+                        self._send_json(422, {"error": "invalid_fit_report", "details": errors})
+                        return
+                    allocation = store.get_allocation(allocation_id, now)
+                    if allocation is None:
+                        self._send_json(404, {"error": "allocation_not_found"})
+                        return
+                    observation = fit_observation(allocation, document, now)
+                    errors = validate_observation(observation)
+                    if errors:
+                        self._send_json(422, {"error": "invalid_fit_report", "details": errors})
+                        return
+                    try:
+                        result = store.ingest(observation)
+                    except IdempotencyConflictError:
+                        self._send_json(409, {"error": "idempotency_conflict"})
+                        return
+                    self._send_json(
+                        200 if result["duplicate"] else 201,
+                        {
+                            "schema_version": "metewright.fit-report.v1",
+                            "status": "duplicate" if result["duplicate"] else "ingested",
+                            "observation_id": observation["observation_id"],
+                            "allocation_id": allocation_id,
+                            "identity": allocation["lease"]["identity"],
+                            "provenance": observation["provenance"],
+                            "signal": observation["signal"],
+                            "observed_at": observation["observed_at"],
+                            "stale_after": observation["stale_after"],
+                            **result,
+                        },
+                        "no-store",
+                    )
                     return
                 errors = validate_consumption_report(document)
                 if errors:
@@ -610,7 +655,12 @@ def make_handler(store, config, config_path=None):
 
 
 def serve(store, config, host: str, port: int, config_path=None):
-    server = HTTPServer((host, port), make_handler(store, config, config_path=config_path))
+    # ThreadingHTTPServer: one slow endpoint (a metrics computation over a
+    # large journal, a history export) must never block the rest of the
+    # surface — picks, status, collector writes. ThreadingHTTPServer spawns a
+    # daemon thread per connection; store access is serialized inside the
+    # store implementations, so concurrent requests stay correct.
+    server = ThreadingHTTPServer((host, port), make_handler(store, config, config_path=config_path))
     actual_host, actual_port = server.server_address[:2]
     print(f"metewright serving http://{actual_host}:{actual_port}", flush=True)
     log.info("metewright serving http://%s:%s", actual_host, actual_port)

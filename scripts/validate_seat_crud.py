@@ -245,7 +245,9 @@ def main():
                 and detail2[1]["plan"]["billing"]["period"] == "annual"
                 and fleet_cost.get("seats_priced") == 1
                 and monthly.get("USD") == 5.0  # 60/12 annual monthlyized
-                and any(e["identity"]["provider"] == "newco" and e["renews_at"] == "2027-03-01T00:00:00Z" for e in events)
+                and any(
+                    e["identity"]["provider"] == "newco" and e["renews_at"] == "2027-03-01T00:00:00Z" for e in events
+                )
             )
             failures += not report(
                 "positive: plan.billing stored on seat + fleet.cost rollup (monthlyized + events)",
