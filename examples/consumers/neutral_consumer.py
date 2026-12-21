@@ -76,8 +76,10 @@ class AllocationClient:
             body["estimated_cost"] = estimated_cost
         if constraints is not None:
             body["constraints"] = constraints
-        if lease_ttl_seconds is not None:
-            lease = {"ttl_seconds": lease_ttl_seconds}
+        if lease_ttl_seconds is not None or harness is not None:
+            lease = {}
+            if lease_ttl_seconds is not None:
+                lease["ttl_seconds"] = lease_ttl_seconds
             if harness is not None:
                 lease["harness"] = harness
             body["lease"] = lease

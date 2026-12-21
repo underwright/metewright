@@ -208,6 +208,24 @@ def static_checks():
         and "/v1/allocations/{allocation_id}/fit" in documented,
     )
 
+    captured = []
+
+    def capture_request(method, path, payload):
+        captured.append([method, path, payload])
+        return {}
+
+    probe = AllocationClient("http://consumer.test", reporter=REPORTER)
+    probe._request = capture_request
+    probe.pick({}, harness="omnigent-runner")
+    probe.pick({})
+    report(
+        "positive: direct pick with a harness emits a lease request instead of dropping it",
+        dig(captured, 0, 2, "lease", "harness") == "omnigent-runner"
+        and "ttl_seconds" not in captured[0][2]["lease"]
+        and "lease" not in captured[1][2],
+        json.dumps(captured),
+    )
+
 
 def fit_history(base, token, identity, allocation_id):
     query = {"signal": "capability_signal", "seat": identity["seat"]}
