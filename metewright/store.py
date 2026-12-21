@@ -87,7 +87,7 @@ class Store(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def list_allocations(
+    def allocation_documents(
         self,
         now,
         provider: str | None = None,
@@ -1073,7 +1073,7 @@ class SqliteStore(Store):
         reports = [json.loads(row["payload"]) for row in report_rows]
         return _allocation_document(lease, reports)
 
-    def list_allocations(self, now, provider=None, account=ANY_ACCOUNT, seat=None, consumer=None) -> list[dict]:
+    def allocation_documents(self, now, provider=None, account=ANY_ACCOUNT, seat=None, consumer=None) -> list[dict]:
         where, params = _allocation_filters(provider, account, seat, consumer, "?")
         rows = self.connection.execute(
             f"SELECT * FROM {self._t('allocations')}{where} ORDER BY issued_at, allocation_id", params
@@ -1545,7 +1545,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         reports = [json.loads(r["payload"]) for r in report_rows]
         return _allocation_document(lease, reports)
 
-    def list_allocations(self, now, provider=None, account=ANY_ACCOUNT, seat=None, consumer=None) -> list[dict]:
+    def allocation_documents(self, now, provider=None, account=ANY_ACCOUNT, seat=None, consumer=None) -> list[dict]:
         where, params = _allocation_filters(provider, account, seat, consumer, "%s")
         rows = self._exec(
             f"SELECT * FROM {self._t('allocations')}{where} ORDER BY issued_at, allocation_id", params

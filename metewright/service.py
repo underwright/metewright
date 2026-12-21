@@ -127,6 +127,8 @@ def _compute_entry(snapshot: dict, now) -> dict | None:
         "stale_after": latest["stale_after"],
         "fresh": now <= parse_time(latest["stale_after"], "stale_after"),
     }
+
+
 def _seat_consumers(store, seat_config, key, now):
     from metewright.api import seat_consumers_document  # api imports this module
 

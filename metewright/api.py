@@ -13,8 +13,8 @@ from metewright.derive import (
     parse_time,
     snapshot_document,
 )
-from metewright.forecast import credit_forecast
 from metewright.fairness import assess_consumer, consumer_breakdown, pacing_document, validate_consumer
+from metewright.forecast import credit_forecast
 from metewright.predict import WINDOW as BURN_WINDOW
 from metewright.predict import analyze_burn_rate
 from metewright.registry import AGENTS
@@ -336,7 +336,7 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
             burn_rate_per_hour=burn_rate_per_hour,
             block=fair_share_block,
             allocations=(
-                store.list_allocations(now, provider=provider, account=account, seat=seat)
+                store.allocation_documents(now, provider=provider, account=account, seat=seat)
                 if fair_share_block is not None
                 else None
             ),
@@ -760,7 +760,7 @@ def pick_document(store, config, request, now):
             fair_share = assess_consumer(
                 seat_config["fair_share"],
                 consumer,
-                store.list_allocations(now, provider=provider, account=account, seat=seat),
+                store.allocation_documents(now, provider=provider, account=account, seat=seat),
                 latest_quota,
                 now,
                 cost["unit"] if cost else None,
@@ -905,7 +905,7 @@ def allocations_document(store, now, provider=None, account=None, seat=None, con
     """GET /v1/allocations: leases + consumption, filterable by seat, consumer, and lease status.
 
     An omitted ``account`` query parameter does not filter on account."""
-    allocations = store.list_allocations(
+    allocations = store.allocation_documents(
         now,
         provider=provider,
         account=ANY_ACCOUNT if account is None else account,
@@ -931,7 +931,7 @@ def allocations_document(store, now, provider=None, account=None, seat=None, con
 def seat_consumers_document(store, seat_config, key, now):
     """Per-consumer consumption breakdown for a shared seat, or None when no config/attribution exists."""
     provider, account, seat = key
-    allocations = store.list_allocations(now, provider=provider, account=account, seat=seat)
+    allocations = store.allocation_documents(now, provider=provider, account=account, seat=seat)
     if seat_config.get("fair_share") is None and not allocations:
         return None
     latest_quota = latest_fresh_quota(store.observations_for_identity(provider, account, seat), now)
