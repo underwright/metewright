@@ -17,7 +17,6 @@ Connect-RPC stub; fixtures simulate the provider response.
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -82,12 +81,13 @@ def report(name, ok, detail=""):
 
 
 def cli():
-    exe = Path(sys.executable).with_name("metewright")
-    return [str(exe)] if exe.is_file() else [shutil.which("metewright") or "metewright"]
+    return [sys.executable, "-m", "metewright"]
 
 
 def run(*args, timeout=20, env=None):
-    return subprocess.run([*cli(), *args], text=True, capture_output=True, timeout=timeout, env=env, check=False)
+    return subprocess.run(
+        [*cli(), *args], text=True, capture_output=True, timeout=timeout, env=env, check=False, cwd=ROOT
+    )
 
 
 def journal(db):
