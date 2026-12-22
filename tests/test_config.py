@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from metewright.cli import reload_config_or_keep
 from metewright.config import load_config, normalize_probe_config
 
 
@@ -220,3 +221,23 @@ def test_normalize_probe_config_config_ref():
     probe = {"name": "fixture", "config_ref": "examples/observations/valid-quota-usage.json", "options": {}}
     opts = normalize_probe_config(probe)
     assert opts["config_ref"] == "examples/observations/valid-quota-usage.json"
+
+
+def test_reload_config_or_keep_preserves_last_valid_and_recovers(tmp_path):
+    path = tmp_path / "config.json"
+    valid = {"schema_version": "metewright.config.v1", "seats": [{"provider": "fixture", "seat": "alpha"}]}
+    path.write_text(json.dumps(valid), encoding="utf-8")
+    current, error = reload_config_or_keep(str(path), {"seats": []}, None, "test")
+    assert error is None
+    assert current["seats"] == valid["seats"]
+
+    path.write_text("{not json", encoding="utf-8")
+    kept, error = reload_config_or_keep(str(path), current, None, "test")
+    assert kept is current
+    assert "cannot load config" in error
+
+    valid["seats"].append({"provider": "fixture", "seat": "beta"})
+    path.write_text(json.dumps(valid), encoding="utf-8")
+    recovered, error = reload_config_or_keep(str(path), kept, error, "test")
+    assert error is None
+    assert [seat["seat"] for seat in recovered["seats"]] == ["alpha", "beta"]

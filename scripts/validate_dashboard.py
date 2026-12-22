@@ -133,7 +133,7 @@ def start_server(config_path, db_path, env=None):
         env=env,
     )
     base = f"http://127.0.0.1:{port}"
-    for _ in range(50):
+    for _ in range(120):
         if server.poll() is not None:
             return server, base, False
         try:

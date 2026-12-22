@@ -216,7 +216,10 @@ def emit_forecast_observations(store, now: datetime | None = None) -> int:
 
     now = now or datetime.now(timezone.utc)
     emitted = 0
-    for provider, account, seat in sorted(store.seat_observations()):
+    for provider, account, seat in sorted(
+        store.seat_observations(),
+        key=lambda key: (key[0], "" if key[1] is None else key[1], key[2]),
+    ):
         observations = store.observations_for_identity(provider, account, seat)
         options = {"provider": provider, "account": account, "seat": seat}
         for series in forecast_series(observations):

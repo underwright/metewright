@@ -5,14 +5,16 @@ Positive: monitor --iterations 2 --interval-seconds 1 over a config mixing one
 good and one failing probe completes both cycles, the failing probe does not
 block the good one, and the health file records it; SIGTERM mid-cycle drains
 the in-flight probe and exits promptly.
-Negative: a config with zero valid probes exits 2 with a clear FAIL instead of
-looping.
+Negative/bootstrap: a config with zero valid probes does not fabricate work;
+monitor idles with an explicit health signal (`configured_tasks: 0`) so a
+dashboard-written config can be picked up without a manual service restart.
 """
 
 import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -102,6 +104,7 @@ def main() -> int:
         )
 
         # Case 2 (positive): SIGTERM mid-interval drains and exits promptly.
+        drain_health = tmp / "svc2-health.json"
         proc = subprocess.Popen(
             [
                 *cli(),
@@ -114,13 +117,17 @@ def main() -> int:
                 "0",
                 "--interval-seconds",
                 "300",
+                "--health-file",
+                str(drain_health),
                 "--collect-only",
             ],
             text=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
-        time.sleep(4)  # let the first cycle finish, probe mid-interval
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not drain_health.is_file() and proc.poll() is None:
+            time.sleep(0.05)
         started = time.monotonic()
         proc.send_signal(signal.SIGTERM)
         try:
@@ -136,26 +143,76 @@ def main() -> int:
             f"exit={proc.returncode} in {elapsed:.1f}s",
         )
 
-        # Case 3 (negative): zero valid probes -> immediate exit 2, no looping.
-        (tmp / "empty.json").write_text(json.dumps({"schema_version": "metewright.config.v1", "seats": []}))
-        bad = subprocess.run(
+        # Case 3 (bootstrap negative): zero valid probes fabricate no work.
+        # Monitor remains a supervised idle process and exposes the empty task
+        # set in health; when probe bindings appear later the same process
+        # starts collecting without a manual restart.
+        empty_cfg = tmp / "empty.json"
+        empty_cfg.write_text(json.dumps({"schema_version": "metewright.config.v1", "seats": []}))
+        empty_db = tmp / "svc3.db"
+        empty_health = tmp / "empty-health.json"
+        bad = subprocess.Popen(
             [
                 *cli(),
                 "monitor",
                 "--db",
-                str(tmp / "svc3.db"),
+                str(empty_db),
                 "--config",
-                str(tmp / "empty.json"),
+                str(empty_cfg),
+                "--iterations",
+                "0",
+                "--interval-seconds",
+                "1",
+                "--health-file",
+                str(empty_health),
+                "--collect-only",
             ],
             text=True,
-            capture_output=True,
-            timeout=20,
-            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
+
+        def health_after(cycles, configured_tasks=None):
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                if empty_health.is_file():
+                    try:
+                        doc = json.loads(empty_health.read_text())
+                    except json.JSONDecodeError:
+                        doc = {}
+                    if doc.get("cycles", 0) >= cycles and (
+                        configured_tasks is None or doc.get("configured_tasks") == configured_tasks
+                    ):
+                        return doc
+                if bad.poll() is not None:
+                    return {}
+                time.sleep(0.05)
+            return {}
+
+        first = health_after(1)
+        make_config(empty_cfg, good_probe=True, bad_probe=False)
+        second = health_after(2, configured_tasks=1)
+        try:
+            with sqlite3.connect(empty_db) as connection:
+                observations = connection.execute("SELECT count(*) FROM metewright_observations").fetchone()[0]
+        except sqlite3.Error:
+            observations = 0
+        if bad.poll() is None:
+            bad.terminate()
+        try:
+            _stdout, stderr = bad.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            bad.kill()
+            _stdout, stderr = bad.communicate(timeout=5)
         failures += not report(
-            "zero configured probes exits 2 with FAIL, not a loop",
-            bad.returncode == 2 and "FAIL monitor" in bad.stderr,
-            f"rc={bad.returncode}",
+            "zero configured probes idle explicitly, then live config bootstrap collects",
+            first.get("configured_tasks") == 0
+            and first.get("probes_ok") == 0
+            and second.get("configured_tasks") == 1
+            and observations >= 1
+            and bad.returncode == 0
+            and "collector is idle" in stderr,
+            f"first={first} second={second} observations={observations} rc={bad.returncode}",
         )
 
         # Case 4: unit template renders without leftover placeholders.

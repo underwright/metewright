@@ -20,10 +20,13 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `credits_depleted`, both with `at: null`, versus `window_reset`). The
   seat-level `reset_at` is the earliest upcoming reset among the freshest, strongest evidence
   tier for the derived state — deterministic, not iteration-order-dependent.
-  `fleet.cost` rolls up declared `plan.billing` metadata: `seats_priced`,
-  `monthlyized` (per-currency monthly-equivalent spend; `weekly` × 52/12,
-  `annual` / 12, `monthly` as-is; `one_time`/`free` excluded), and
-  `next_billing_events` (upcoming `renews_at` sorted soonest-first, max 10).
+  Registry-disabled seats remain in this inventory with `state: disabled`,
+  `disabled: true`, declared `seat-registry` provenance, and
+  `availability.basis: operator_disabled`; they do not disappear silently.
+  `fleet.cost` rolls up declared `plan.billing` metadata for non-disabled seats:
+  `seats_priced`, `monthlyized` (per-currency monthly-equivalent spend;
+  `weekly` × 52/12, `annual` / 12, `monthly` as-is; `one_time`/`free` excluded),
+  and `next_billing_events` (upcoming `renews_at` sorted soonest-first, max 10).
   It is arithmetic over declared plan data, not observed evidence.
 - `POST /v1/agents/status` — Underwright-facing readiness for an explicit required list of
   `harness@node` agents mapped to `(provider, account, seat)`. Returns `metewright.agents-status.v1`
@@ -57,7 +60,9 @@ The v1 surface is intentionally small and orchestrator-neutral:
 - `POST /v1/allocations/{allocation_id}/fit` — journal an orchestrator-reported fit/outcome signal
   (`capability_signal`, foreign provenance) for the allocation's seat; it nudges pick ranking only (gh-158).
 - `GET /v1/seats` — enumerate configured + observed seat identities with current state,
-  per-window `windows`, freshness, and `latest_observed_at` (schema `metewright.seats.v1`).
+  per-window `windows`, freshness, `disabled`, and `latest_observed_at` (schema
+  `metewright.seats.v1`). Like `/v1/status`, this inventory keeps registry-disabled
+  seats visible as `disabled`; forecast and pick remain active-capacity surfaces and exclude them.
 - `GET /v1/seats/{provider}/{seat}/series` — one usage series per quota window
   (`metewright.series.v1`). Query params: `account`, `window` (filter to one series),
   `from`/`to` (ISO-8601 bounds on `observed_at`), `bucket` (downsample interval like
@@ -84,14 +89,28 @@ The v1 surface is intentionally small and orchestrator-neutral:
   (positive int, seats covered). Registry seats union with `config.json` seats across
   status/seats/pick/forecast; registry fields win per key. 201 created / 200
   updated; the seat accepts observations immediately and survives restarts.
+  The source-of-truth split is deliberate: probe bindings live in `config.json`,
+  while mutable capabilities/plan/lifecycle overrides live in the registry and
+  win per key. `source` on read models (`config`, `registry`, or
+  `config+registry`) makes that overlay visible rather than silently diverging.
+  Collection itself still comes from probe bindings in `config.json`: the
+  response includes `collecting` plus a human-readable `collection_note` so an
+  unbound registration cannot look like an active collector. An explicit
+  `disabled: true` filters the seat out of subsequent collection cycles while
+  keeping it visible as `disabled` in `/v1/status` and `/v1/seats`;
+  `disabled: false` re-enables it. Omitting `disabled` leaves the current
+  registry state unchanged.
 - `GET /v1/seats/{provider}/{seat}?account=` — seat detail: merged
   config+registry fields (`capabilities`, `plan`, `disabled`, `source`,
   `registered_at`, `updated_at`).
 - `DELETE /v1/seats/{provider}/{seat}?account=` — decommission (write-gated).
   A registry-only seat with zero observations is hard-deleted; anything else
-  (journal history or config-defined) is soft-disabled — it leaves the
-  status/seats/forecast/pick enumerations while `/v1/history` and series stay
-  queryable. `config.json` remains the boot source and is never rewritten.
+  (journal history or config-defined) is soft-disabled — `/v1/status` and
+  `/v1/seats` keep it visible with `state: disabled` and `disabled: true`,
+  while forecast/pick exclude it as active capacity and `/v1/history` plus
+  series stay queryable. The collector observes the registry flag and stops
+  probing that seat on a subsequent cycle. `config.json` remains the boot
+  source and is never rewritten by this route.
 - `POST /v1/observations/annotate` — attach an operator note to an existing
   `observation_id` (write-gated); unknown ids return 404. Notes appear on
   `/v1/history` readings.

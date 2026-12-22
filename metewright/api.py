@@ -44,7 +44,10 @@ def all_identity_keys(store, config):
     seat_configs = seat_config_map(store, config)
     registry_keys = set(seat_configs)
     disabled = {key for key, row in seat_configs.items() if row["disabled"]}
-    return sorted((configured_keys(config) | observed | registry_keys) - disabled)
+    return sorted(
+        (configured_keys(config) | observed | registry_keys) - disabled,
+        key=lambda key: (key[0], "" if key[1] is None else key[1], key[2]),
+    )
 
 
 def validate_seat_request(document) -> list:
@@ -137,13 +140,16 @@ def register_seat(store, config, document):
     collecting = bound and not row["disabled"]
     if collecting:
         note = None
-    elif row["disabled"]:
-        note = "seat is disabled in the registry; collection is paused until re-enabled"
     else:
-        note = (
-            "no probe bindings in config.json for this seat; registry fields do not "
-            "make it collect. Add probes via PUT /v1/config (probe editor) to start collection"
-        )
+        reasons = []
+        if row["disabled"]:
+            reasons.append("seat is disabled in the registry; collection is paused until re-enabled")
+        if not bound:
+            reasons.append(
+                "no probe bindings in config.json for this seat; registry fields do not "
+                "make it collect. Add probes via PUT /v1/config (probe editor) to start collection"
+            )
+        note = "; ".join(reasons)
     response = {
         "schema_version": "metewright.seat.v1",
         "status": "updated" if existed else "created",

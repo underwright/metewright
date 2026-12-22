@@ -30,6 +30,24 @@ def states(result):
     return [o["signal"]["facts"]["state"] for o in result.observations]
 
 
+def test_base_observation_account_identity_matches_config_semantics():
+    signal = {"type": "seat_state", "facts": {"state": "available"}}
+    accountless = probes.base_observation(
+        {"provider": "p", "seat": "s", "observed_at": "2026-01-01T00:00:00Z", "capture_nonce": "n"},
+        signal,
+        "probe",
+        "test",
+    )
+    explicit = probes.base_observation(
+        {"provider": "p", "account": "a", "seat": "s", "observed_at": "2026-01-01T00:00:00Z", "capture_nonce": "n"},
+        signal,
+        "probe",
+        "test",
+    )
+    assert accountless["identity"]["account"] is None
+    assert explicit["identity"]["account"] == "a"
+
+
 # ---- Kilo (CliStatusProbe, `kilo auth list` -> N credentials) ---------------
 
 

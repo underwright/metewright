@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+from metewright.api import register_seat
+from metewright.collection import configured_collections
 from metewright.service import disabled_seat_keys, seat_config_map, status_document
 from metewright.store import SqliteStore
 
@@ -172,20 +174,35 @@ def test_seat_config_map_merges_registry_and_marks_disabled():
     store.close()
 
 
-def test_status_document_includes_registry_and_hides_disabled():
+def test_status_document_includes_registry_and_marks_disabled():
     store = SqliteStore(":memory:")
     config = {"seats": [{"provider": "claude", "account": "work", "seat": "primary"}]}
-    store.upsert_seat("newco", "default", "beta", capabilities={"model_tier": "medium"})
+    store.upsert_seat(
+        "newco",
+        "default",
+        "beta",
+        capabilities={"model_tier": "medium"},
+        plan={"billing": {"amount": 12, "currency": "USD", "period": "monthly"}},
+    )
     document = status_document(store, config)
     providers = {s["identity"]["provider"] for s in document["seats"]}
     assert providers == {"claude", "newco"}
     assert document["fleet"]["registry_seat_count"] == 1
     beta = next(s for s in document["seats"] if s["identity"]["provider"] == "newco")
     assert beta["source"] == "registry" and beta["capabilities"]["model_tier"] == "medium"
+    assert beta["disabled"] is False
+    assert document["fleet"]["cost"]["seats_priced"] == 1
 
     store.set_seat_disabled("newco", "default", "beta", True)
     document = status_document(store, config)
-    assert {s["identity"]["provider"] for s in document["seats"]} == {"claude"}
+    assert {s["identity"]["provider"] for s in document["seats"]} == {"claude", "newco"}
+    beta = next(s for s in document["seats"] if s["identity"]["provider"] == "newco")
+    assert beta["state"] == "disabled"
+    assert beta["disabled"] is True
+    assert beta["availability"] == {"at": None, "basis": "operator_disabled"}
+    assert beta["provenance"]["kind"] == "declared"
+    assert beta["provenance"]["source"] == "seat-registry"
+    assert document["fleet"]["cost"]["seats_priced"] == 0
     store.close()
 
 
@@ -207,3 +224,67 @@ def test_seat_registry_row_handles_json_and_null():
     assert parsed["capabilities"] == {"a": 1}
     assert parsed["plan"] is None
     assert parsed["disabled"] is True
+
+
+def test_configured_collections_skips_registry_disabled_and_reenabled_seat():
+    store = SqliteStore(":memory:")
+    config = {
+        "seats": [
+            {"provider": "fixture", "account": "default", "seat": "alpha", "probes": [{"name": "fixture"}]},
+            {"provider": "fixture", "account": "default", "seat": "beta", "probes": [{"name": "fixture"}]},
+        ]
+    }
+    store.upsert_seat("fixture", "default", "alpha")
+    assert {task["options"]["seat"] for task in configured_collections(config, store)} == {"alpha", "beta"}
+
+    store.set_seat_disabled("fixture", "default", "alpha", True)
+    assert {task["options"]["seat"] for task in configured_collections(config, store)} == {"beta"}
+
+    store.set_seat_disabled("fixture", "default", "alpha", False)
+    assert {task["options"]["seat"] for task in configured_collections(config, store)} == {"alpha", "beta"}
+    store.close()
+
+
+def test_register_seat_reports_collection_readiness():
+    store = SqliteStore(":memory:")
+    config = {"seats": []}
+    response, status, error = register_seat(
+        store, config, {"provider": "fixture", "account": "default", "seat": "alpha"}
+    )
+    assert error is None
+    assert status == 201
+    assert response["collecting"] is False
+    assert "no probe bindings" in response["collection_note"]
+
+    config["seats"].append(
+        {"provider": "fixture", "account": "default", "seat": "alpha", "probes": [{"name": "fixture"}]}
+    )
+    response, status, error = register_seat(
+        store, config, {"provider": "fixture", "account": "default", "seat": "alpha"}
+    )
+    assert error is None
+    assert status == 200
+    assert response["collecting"] is True
+    assert response["collection_note"] is None
+
+    response, status, error = register_seat(
+        store,
+        config,
+        {"provider": "fixture", "account": "default", "seat": "alpha", "disabled": True},
+    )
+    assert error is None
+    assert status == 200
+    assert response["disabled"] is True
+    assert response["collecting"] is False
+    assert "disabled" in response["collection_note"]
+
+    response, status, error = register_seat(
+        store,
+        config,
+        {"provider": "fixture", "account": "default", "seat": "unbound", "disabled": True},
+    )
+    assert error is None
+    assert status == 201
+    assert "disabled" in response["collection_note"]
+    assert "no probe bindings" in response["collection_note"]
+    store.close()

@@ -461,6 +461,26 @@ def _write_health_file(path: str, document: dict) -> None:
     tmp.replace(target)
 
 
+def reload_config_or_keep(path, current: dict, last_error: str | None, label: str) -> tuple[dict, str | None]:
+    """Reload operator config for a long-running collector.
+
+    A torn or invalid manual edit must not kill the collector: keep the last
+    valid document and log the transition rather than fabricating a seat set.
+    API writes are validated before they replace the file, so the normal path
+    is a clean reload.
+    """
+    try:
+        reloaded = load_config(path)
+    except ValueError as exc:
+        message = str(exc)
+        if message != last_error:
+            log.warning("%s config reload failed; keeping last valid config: %s", label, message)
+        return current, message
+    if last_error is not None:
+        log.info("%s config reload recovered", label)
+    return reloaded, None
+
+
 def run_collection(store, args, config: dict | None = None) -> dict:
     if config is None:
         config = load_config(args.config)
@@ -575,7 +595,10 @@ def run(argv=None) -> int:
                     print("FAIL collect: no configured probes found in config", file=sys.stderr)
                     return 2
                 summaries = []
+                last_reload_error = None
                 for index in range(iterations):
+                    config, last_reload_error = reload_config_or_keep(args.config, config, last_reload_error, "collect")
+                    tasks = configured_collections(config, store)
                     cycle = [
                         run_collection_task(store, task["probe"], task["options"], task.get("alerts")) for task in tasks
                     ]
@@ -600,10 +623,6 @@ def run(argv=None) -> int:
             probes_ok = all(item["status"] == "ok" for item in summaries)
             return 0 if ingest_ok and probes_ok else 2
         if args.command == "monitor":
-            tasks = configured_collections(config, store)
-            if not tasks:
-                print("FAIL monitor: no configured probes found in config", file=sys.stderr)
-                return 2
             iterations = args.iterations if args.iterations > 0 else 10**9
             stop = threading.Event()
 
@@ -618,14 +637,26 @@ def run(argv=None) -> int:
             last_cycle = []
             index = 0
             last_prune_at = None
+            last_reload_error = None
+            idle_notice = False
             while index < iterations and not stop.is_set():
+                config, last_reload_error = reload_config_or_keep(args.config, config, last_reload_error, "monitor")
+                tasks = configured_collections(config, store)
+                if tasks:
+                    idle_notice = False
+                elif not idle_notice:
+                    log.warning("monitor has no configured/enabled probe tasks; collector is idle")
+                    idle_notice = True
                 last_cycle = []
                 for task in tasks:
                     if stop.is_set():
                         break
                     last_cycle.append(run_collection_task(store, task["probe"], task["options"], task.get("alerts")))
                 ok_count = sum(1 for item in last_cycle if item["status"] == "ok")
-                consecutive_failures = 0 if ok_count else consecutive_failures + 1
+                if tasks:
+                    consecutive_failures = 0 if ok_count else consecutive_failures + 1
+                else:
+                    consecutive_failures = 0
                 if ok_count:
                     last_success_at = format_time(utc_now())
                 index += 1
@@ -647,6 +678,7 @@ def run(argv=None) -> int:
                             "consecutive_failure_cycles": consecutive_failures,
                             "probes_ok": ok_count,
                             "probes_error": len(last_cycle) - ok_count,
+                            "configured_tasks": len(tasks),
                             "stopping": stop.is_set(),
                             # gh-101: ship backpressure — journal depth vs the
                             # furthest sequence any sink has consumed.
@@ -911,7 +943,10 @@ def run(argv=None) -> int:
                 series_window_key,
             )
 
-            identities = sorted(store.seat_observations())
+            identities = sorted(
+                store.seat_observations(),
+                key=lambda key: (key[0], "" if key[1] is None else key[1], key[2]),
+            )
             forecasts = []
             for provider, account, seat in identities:
                 observations = store.observations_for_identity(provider, account, seat)

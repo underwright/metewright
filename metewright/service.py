@@ -137,9 +137,8 @@ def status_document(store, config: dict) -> dict:
     seat_configs = seat_config_map(store, config)
     configured_keys = {(seat["provider"], seat.get("account"), seat["seat"]) for seat in config.get("seats", [])}
     keys = sorted(
-        key
-        for key in configured_keys | set(observed) | set(seat_configs)
-        if not seat_configs.get(key, {}).get("disabled")
+        configured_keys | set(observed) | set(seat_configs),
+        key=lambda key: (key[0], "" if key[1] is None else key[1], key[2]),
     )
     seats = []
     now = utc_now_dt()
@@ -155,18 +154,31 @@ def status_document(store, config: dict) -> dict:
             # scan's pre-parsed timestamps are the same values.
             latest_observation = max(scan.capacity_rows, key=lambda row: row.observed_at).observation
         seat_config = seat_configs.get(key, {})
+        registry_disabled = bool(seat_config.get("disabled"))
+        state_value = snapshot["state"]["value"]
+        state_provenance = snapshot["state"]["provenance"]
+        availability = snapshot["availability"]
+        if registry_disabled:
+            state_value = "disabled"
+            state_provenance = {
+                "kind": "declared",
+                "source": "seat-registry",
+                "detail": "operator disabled this seat; collection and allocation are paused",
+            }
+            availability = {"at": None, "basis": "operator_disabled"}
         seats.append(
             {
                 "identity": {"provider": provider, "account": account, "seat": seat},
-                "state": snapshot["state"]["value"],
+                "state": state_value,
                 "reset_at": snapshot["reset_at"]["value"],
                 "windows": snapshot["windows"],
                 "credits": snapshot["credits"],
-                "availability": snapshot["availability"],
+                "availability": availability,
                 "capabilities": seat_config.get("capabilities"),
                 "plan": seat_config.get("plan"),
+                "disabled": registry_disabled,
                 "source": seat_config.get("source", "observed"),
-                "provenance": snapshot["state"]["provenance"],
+                "provenance": state_provenance,
                 "latest_provenance": latest_observation["provenance"] if latest_observation else None,
                 "freshness": freshness_document(snapshot, now),
                 "observation_count": observed_info["observation_count"],
@@ -183,7 +195,7 @@ def status_document(store, config: dict) -> dict:
             "observed_seat_count": len(observed),
             "observation_count": store.observation_count(),
             "store": {"db_bytes": store.db_bytes(), "rollup_count": store.rollup_count()},
-            "cost": fleet_cost_document(seats),
+            "cost": fleet_cost_document([seat for seat in seats if not seat.get("disabled")]),
         },
         "seats": seats,
     }

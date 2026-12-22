@@ -82,6 +82,9 @@ jobs:
       - name: Run seat CRUD validation harness
         run: python scripts/validate_seat_crud.py
 
+      - name: Run seat-editing validation harness
+        run: python scripts/validate_seat_editing.py
+
       - name: Run prediction validation harness
         run: python scripts/validate_prediction.py
 

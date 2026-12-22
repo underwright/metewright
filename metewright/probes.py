@@ -127,14 +127,20 @@ def _float_option(options: dict, key: str, default: float) -> float:
         return default
 
 
+def _identity_account(options: dict) -> str | None:
+    account = options.get("account")
+    return account if isinstance(account, str) and account else None
+
+
 def base_observation(options: dict, signal: dict, provenance_kind: str, source: str) -> dict:
     observed_at = options.get("observed_at") or utc_now()
     capture_nonce = options.get("capture_nonce") or uuid.uuid4().hex
+    account = _identity_account(options)
     key_material = json.dumps(
         {
             "source": source,
             "provider": options.get("provider") or "unknown",
-            "account": options.get("account") or "unknown",
+            "account": account,
             "seat": options.get("seat") or "unknown",
             "observed_at": observed_at,
             "capture_nonce": capture_nonce,
@@ -149,7 +155,7 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
         "idempotency_key": f"{source}/{key_hash}",
         "identity": {
             "provider": options.get("provider") or "unknown",
-            "account": options.get("account") or "unknown",
+            "account": account,
             "seat": options.get("seat") or "unknown",
             "observer": {"node": options.get("node"), "harness": options.get("harness")},
         },
