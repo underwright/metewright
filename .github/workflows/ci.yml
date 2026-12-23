@@ -122,6 +122,9 @@ jobs:
 
       - name: Run concurrency capacity class validation harness
         run: python scripts/validate_concurrency_class.py
+
+      - name: Run fairness validation harness
+        run: python scripts/validate_fairness.py
       - name: Run capability-fit validation harness
         run: python scripts/validate_capability_fit.py
 
