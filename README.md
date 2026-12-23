@@ -68,11 +68,13 @@ orchestrator can consult.
 - **Declared cost/billing**: `plan.billing` on a seat records subscription cost (`amount`/`currency`/`period`), the next billing event (`renews_at`), and seats covered; `GET /v1/status` rolls it up as `fleet.cost` (monthly-equivalent spend per currency + upcoming renewals) — first step of the cost capacity class.
 - **Required-agent status**: `metewright agents-status` maps an explicit `harness@node` list to seat identities and returns `metewright.agents-status.v1` (`status`, `launchable`, reasons, freshness, reset, every quota window); missing/stale/conflicting evidence is never launchable.
 - **Seat-state transition alerts**: an opt-in `alerts` config block emits one signal per transition into `expired`/`exhausted`/`disabled`, and `recovered` when a seat leaves an alert state for `available` *or* `constrained` (near limit, but usable again). Sinks: `log`, `stdout`, `webhook` (JSON POST); per-seat cooldown dedupes repeats, `recovered` always fires, and every emission is journaled as an `alert_emit` observation — so shipped fleets see alerts at the aggregation plane — while failed webhook deliveries persist for bounded retry. See [`docs/alerts.md`](docs/alerts.md).
-- **Collection/probes**: config-driven probes (`collect`, `monitor`, `quotas`) — Claude Code, Codex app-server, GitHub Copilot, Antigravity (agy), Muse, Kimi, opencode, Grok, Cursor, Qoder, Cline, command-code, Devin, Perplexity, and Kilo ship today; harness-local and non-generative wherever the provider exposes a usage surface.
+- **Collection/probes**: config-driven probes (`collect`, `monitor`, `quotas`) — Claude Code, Codex app-server, GitHub Copilot, Antigravity (agy), Muse, Kimi, opencode, Grok, Cursor, Qoder, Cline, command-code, Devin, Perplexity, and Kilo ship today; harness-local and non-generative wherever the provider exposes a usage surface. `metewright canary` additionally makes a rate-limited functional call that proves a seat actually works, not just that quota evidence looks healthy.
+- **Operational seat management**: dashboard/API seat edits change collection behavior, not just the read view. `PUT /v1/seats` applies an explicit `disabled` (true *or* false) and answers `collecting`/`collection_note` — a registration without probe bindings says so instead of silently never collecting. A disabled seat stops journaling and stays visible in status as `disabled` (excluded from pick and fleet cost); re-enabling resumes collection. A running `monitor`/`collect` reloads config each cycle (keeping the last valid document on a bad manual edit) and re-filters registry-disabled seats, so edits take effect without a collector restart. Account-less seats keep one null-account identity from registry/config through observations to status. Validate with `python scripts/validate_seat_editing.py`.
+- **Local-compute capacity**: node-bound local-model seats (Ollama, llama.cpp, vLLM) report a `local_compute` signal (VRAM/memory headroom, CPU load); unmeasured resources are explicit nulls, never read as free capacity, and pick can require a `min_vram_bytes` footprint. See [`docs/local-compute.md`](docs/local-compute.md).
 - **Observation export (`ship`)**: `metewright ship` forwards journaled observations outbox-style to a central aggregation plane (e.g. an Underwright control plane), with batch sizing, timeout, and HA endpoint failover.
 - **Retention**: a prune policy (`--prune-interval-seconds` / config `retention`) deletes aged health/observation rows and writes rollups so long-run fleets stay queryable.
-- **HTTP API + dashboard + MCP**: local `/v1` JSON API (status, quotas, forecast, seat registry, snapshots/timeline, per-seat series, history, annotations, agents-status, on-demand collect, pick/lease, and read/write operator config), a standalone dashboard, and MCP stdio tools (`quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`, `pick_capacity`, `current_quotas`, `collect_now`).
-- **Allocation/prediction primitives**: advisory pick/lease/consumption endpoints and deterministic burn-rate/reset parsing utilities.
+- **HTTP API + dashboard + MCP**: local `/v1` JSON API (status, quotas, forecast, seat registry, snapshots/timeline, per-seat series, history, annotations, agents-status, on-demand collect, pick/lease, metrics, and read/write operator config), a standalone dashboard, and MCP tools (`quota_status`, `quota_forecast`, `agents_status`, `seat_series`, `fleet_snapshots`, `register_seat`, `disable_seat`, `annotate_observation`, `report_quota_observation`, `pick_capacity`, `current_quotas`, `collect_now`) over stdio or streamable-HTTP (`metewright mcp --http HOST:PORT`) with a read/write bearer-token split.
+- **Allocation/prediction primitives**: advisory pick/lease/consumption endpoints (plus orchestrator-reported fit/outcome at `POST /v1/allocations/{id}/fit`, used for ranking only), a `metewright pick` CLI (`--command` prints the top candidate's launch string), and deterministic burn-rate/reset parsing utilities including credit-evaporation forecasting.
 - **Storage backends**: SQLite (`store.backend=sqlite`, default) or Postgres (`store.backend=postgres`, DSN) with table-prefix coexistence for shared databases.
 
 ## What it is (and is not)
@@ -193,7 +195,7 @@ python scripts/validate_collector.py
 python scripts/validate_antigravity.py
 python scripts/validate_status_probes.py
 python scripts/validate_monitor.py
-python scripts/validate_monitor.py
+python scripts/validate_seat_editing.py
 ```
 
 Codex CLI / ChatGPT subscription quota is read through the local
@@ -352,8 +354,9 @@ dependency. To run the API + dashboard as a boot service, see
   (available/exhausted/disable), and an on-demand *Get current quotas* collection.
 - **Timeline** — fleet snapshots reconstructed at every observation instant over 24h/72h/7d, scrubbed
   with a time slider and filterable by state.
-- **Manage seats** — register seat identities (provider/account/seat + capabilities/plan JSON) and
-  soft-disable seats.
+- **Manage seats** — register seat identities (provider/account/seat + capabilities/plan JSON),
+  bind probes, and disable/re-enable seats. Disabling stops collection while the seat stays
+  visible as `disabled`; a registration that will not collect shows its `collection_note` reason.
 - **Seat detail** — per-window usage-series charts with reset markers, editable capabilities/plan, the
   full observation history (facts summary + expandable raw JSON), and operator annotations.
 
@@ -366,15 +369,20 @@ python scripts/validate_dashboard.py
 ## Adding seats and probes
 
 - **Register a seat** (identity, capabilities, plan metadata): use the dashboard's *Manage seats* view or
-  `PUT /v1/seats`. Registered seats appear in status/quotas/pick even before observations exist;
-  `DELETE /v1/seats/{provider}/{seat}` soft-disables one.
+  `PUT /v1/seats`. Registered seats appear in status/quotas/pick even before observations exist; the
+  response's `collecting`/`collection_note` says whether the seat will actually collect (it needs probe
+  bindings and must not be disabled). `DELETE /v1/seats/{provider}/{seat}` disables one — collection
+  stops, history stays, and the seat remains visible as `disabled` — and `PUT` with `disabled: false`
+  re-enables it.
 - **Bind a probe** to a seat: use the *Probe bindings* panel in *Manage seats* — every seat gets a JSON
   editor for its `probes[]` array, validated client-side against `GET /v1/probes` and server-side against
   `metewright.config.v1`. `PUT /v1/config` persists to the config file atomically (with a `.bak`), refuses
-  secret-like keys, and applies `seats`/`probes`/`capability_matrix`/`alerts`/`service.auth` immediately;
-  `store`/`ship`/`retention`/`service` bind changes still need a restart. The same file
-  (`~/.metewright/config.json`) stays hand-editable — a *raw config* editor in the same view covers the
-  restart-gated sections.
+  secret-like keys, and applies `seats`/`probes`/`capability_matrix`/`alerts`/`service.auth` immediately.
+  A running `monitor`/`collect` reloads the config every cycle, so new bindings and disable/re-enable
+  edits apply without restarting the collector; `store`/`ship`/`retention`/`service` bind changes still
+  need a restart of the process that owns them. The same file (`~/.metewright/config.json`) stays
+  hand-editable — a *raw config* editor in the same view covers the restart-gated sections, and a bad
+  manual edit makes the collector keep its last valid document rather than stop.
 - **Add a new provider type**: implement a `Probe` subclass in `metewright/probes.py` and register it in
   `metewright/agents.json`; see [`docs/collector-framework.md`](docs/collector-framework.md).
 
@@ -398,13 +406,18 @@ Agents can use the local MCP stdio surface directly:
 metewright mcp --db ~/.metewright/metewright.db --config ~/.metewright/config.json
 ```
 
-It exposes `quota_status`, `quota_forecast`, `agents_status`, `report_quota_observation`,
-`pick_capacity`, `current_quotas`, and `collect_now` as thin wrappers over the same store/service logic as the HTTP API. The transport is local stdio, not a network
-listener; only trusted local agents should be configured because observation reporting is a write path.
-See [`docs/mcp-tools.md`](docs/mcp-tools.md) and validate the real protocol surface with:
+It exposes `quota_status`, `quota_forecast`, `agents_status`, `seat_series`, `fleet_snapshots`,
+`register_seat`, `disable_seat`, `annotate_observation`, `report_quota_observation`,
+`pick_capacity`, `current_quotas`, and `collect_now` as thin wrappers over the same store/service
+logic as the HTTP API. The default transport is local stdio; `metewright mcp --http HOST:PORT`
+serves streamable-HTTP for consumers that cannot spawn the process, guarded by the same read/write
+bearer-token split as the HTTP API (write tools check the write scope at call time). Only trusted
+agents should be configured on either transport because observation reporting is a write path.
+See [`docs/mcp-tools.md`](docs/mcp-tools.md) and validate the real protocol surfaces with:
 
 ```bash
 python scripts/validate_mcp.py
+python scripts/validate_mcp_http.py
 ```
 
 ## Prediction
@@ -470,9 +483,11 @@ usable?" to:
 > Given this work, these seats, these constraints, and these predictions —
 > what capacity should be allocated, when, and with what confidence?
 
-The MVP deliberately scopes to subscription quota. The data model (facts +
+The MVP deliberately scoped to subscription quota. The data model (facts +
 inference + provenance + freshness) is designed so the other capacity classes
-slot in as additional signal types later.
+slot in as additional signal types — declared seat cost/billing and the
+`local_compute` class already ship on that footing; rate limits, metered cost
+budgets, and concurrency remain growth directions.
 
 ## Development
 

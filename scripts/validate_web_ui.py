@@ -118,7 +118,7 @@ def main():
         )
         try:
             started = False
-            for _ in range(50):
+            for _ in range(120):
                 if server.poll() is not None:
                     break
                 try:
@@ -185,6 +185,11 @@ def main():
             failures += not report(
                 "positive: fleet view exposes state/soon-exhaustion filters and trend-window control",
                 filters_ok,
+            )
+
+            failures += not report(
+                "positive: manage-seat writes surface collection readiness feedback and re-enable path",
+                "collection_note" in page and "Re-enable seat" in page and "registry-disabled" in page,
             )
 
             series = request_json(

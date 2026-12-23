@@ -55,10 +55,12 @@ CONCURRENT_STATUS_BUDGET_SECONDS = 5.0
 FIXED_NOW = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
 
 # sha256 of the canonicalized status document (sorted keys, compact
-# separators) computed with the PRE-CHANGE implementation at the fixed clock.
-# Scan consolidation must not change the derived document for a fixed
-# journal+clock fixture.
-GOLDEN_DIGEST = "6f577e6ed1b2d4d2a7d0bacf2668baed11aaaa7445841287f5ea21d2f654e667"
+# separators) at the fixed clock. Scan consolidation must not change the
+# derived document for a fixed journal+clock fixture. Regenerated for gh-182,
+# which deliberately adds a per-seat `disabled` field to the status document;
+# stripping that field from the current document reproduces the previous
+# golden (6f577e6e…) exactly, so no other derivation semantics moved.
+GOLDEN_DIGEST = "598895406a27aa9d63f3725523bae3c475a36b2542b9c5fc63d1cdc2317d2b53"
 
 FIXTURE_START = datetime(2026, 10, 17, 0, 0, 0, tzinfo=timezone.utc)
 OBSERVATION_INTERVAL_MINUTES = 5

@@ -66,6 +66,7 @@ def seats_document(store, config):
             "windows": seat.get("windows", []),
             "capabilities": seat.get("capabilities"),
             "plan": seat.get("plan"),
+            "disabled": seat.get("disabled", False),
             "source": seat.get("source"),
             "freshness": seat["freshness"],
             "latest_observed_at": seat["latest_observed_at"],

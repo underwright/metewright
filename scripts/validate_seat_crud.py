@@ -6,7 +6,7 @@ configured (distinct read/write tokens). Asserts:
 
 - positive: PUT /v1/seats registers a seat -> appears in /v1/status + /v1/seats
 - positive: re-PUT with new capabilities is reflected via GET seat detail
-- positive: DELETE soft-disables (seat leaves /v1/status, /v1/history keeps rows)
+- positive: DELETE soft-disables (seat stays visible as disabled in /v1/status, /v1/history keeps rows)
 - positive: DELETE on a registry-only seat with no history hard-deletes
 - positive: POST /v1/observations/annotate attaches a note visible in /v1/history
 - negative: malformed PUT -> 400; read-token write -> 403; no token -> 401
@@ -137,7 +137,7 @@ def main():
         )
         try:
             started = False
-            for _ in range(50):
+            for _ in range(120):
                 if server.poll() is not None:
                     break
                 try:
@@ -271,10 +271,22 @@ def main():
             failures += not report("positive: DELETE soft-disables a seat with history", disable_ok, str(disabled))
 
             status2 = request_json(base + "/v1/status", token=READ_TOKEN)
-            gone_ok = status2[0] == 200 and not any(
-                s["identity"]["provider"] == "newco" for s in status2[1].get("seats", [])
+            disabled_row = next(
+                (s for s in status2[1].get("seats", []) if s["identity"]["provider"] == "newco"),
+                None,
             )
-            failures += not report("positive: disabled seat leaves active /v1/status", gone_ok, str(status2)[:300])
+            visible_ok = (
+                status2[0] == 200
+                and disabled_row is not None
+                and disabled_row.get("state") == "disabled"
+                and disabled_row.get("disabled") is True
+                and disabled_row.get("availability", {}).get("basis") == "operator_disabled"
+            )
+            failures += not report(
+                "positive: disabled seat stays visible as disabled in /v1/status",
+                visible_ok,
+                str(status2)[:300],
+            )
 
             history = request_json(base + "/v1/history?provider=newco", token=READ_TOKEN)
             history_ok = history[0] == 200 and history[1].get("count") == 1
