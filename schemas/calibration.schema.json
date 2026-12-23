@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/underwright/metewright/main/schemas/calibration.schema.json",
+  "title": "Metewright Forecast Calibration Artifact",
+  "description": "Versioned accuracy record for burn-rate forecasts: MAPE and bias of predicted time-to-exhaustion by horizon and provider, pinned to the forecast model version. Accuracy facts only — no workload content, prompts, or quality judgments.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "model", "generated_at", "source", "horizons", "providers", "n"],
+  "properties": {
+    "schema_version": { "const": "metewright.calibration.v1" },
+    "model": { "type": "string", "minLength": 1 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "observations"],
+      "properties": {
+        "kind": { "const": "recorded-windows" },
+        "observations": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "floor_mape": { "type": "number", "minimum": 0 },
+    "horizons": { "$ref": "#/$defs/summaries" },
+    "providers": { "$ref": "#/$defs/summaries" },
+    "labels": { "$ref": "#/$defs/summaries" },
+    "n": { "type": "integer", "minimum": 0 },
+    "mape": { "type": ["number", "null"] },
+    "bias": { "type": ["number", "null"] },
+    "censored": { "type": "integer", "minimum": 0 }
+  },
+  "$defs": {
+    "summaries": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["n", "mape", "bias"],
+        "properties": {
+          "n": { "type": "integer", "minimum": 0 },
+          "mape": { "type": ["number", "null"] },
+          "bias": { "type": ["number", "null"] }
+        }
+      }
+    }
+  }
+}

@@ -12,6 +12,7 @@ from metewright.agents import agents_status_document, validate_required
 from metewright.api import (
     allocations_document,
     availability_response,
+    calibration_response,
     disable_seat,
     fit_observation,
     forecast_document,
@@ -183,6 +184,7 @@ def make_handler(store, config, config_path=None):
                     "/v1/status",
                     "/v1/availability",
                     "/v1/forecast",
+                    "/v1/calibration",
                     "/v1/seats",
                     "/v1/snapshots",
                     "/v1/history",
@@ -202,6 +204,10 @@ def make_handler(store, config, config_path=None):
                 self._send_json(401, {"error": "unauthorized"})
                 return
             now = utc_now()
+            if parsed.path == "/v1/calibration":
+                status_code, document = calibration_response(config)
+                self._send_json(status_code, document, "private, no-cache")
+                return
             if parsed.path == "/v1/metrics":
                 metrics_document = compute_metrics(replay_from_journal(store, now), deep_validate_observations=False)
                 self._send_json(200, metrics_document, "private, no-cache")

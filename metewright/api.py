@@ -3,6 +3,7 @@ import math
 import re
 from datetime import timedelta
 
+from metewright.calibration import DEFAULT_FLOOR_MAPE, calibration_status, load_calibration_artifact
 from metewright.config import COMMON_PROBE_OPTION_KEYS, validate_plan_billing
 from metewright.derive import (
     CLOCK_SKEW_TOLERANCE,
@@ -295,7 +296,42 @@ def compute_exclusions(observations, requirements, now, nodes=None):
     return reasons, compute
 
 
+def _calibration_forecast_config(config):
+    """(artifact, floor_mape) when the operator configured forecast calibration.
+
+    Unconfigured forecasts stay byte-identical to the pre-gh-190 shape; the
+    quality floor only annotates once an operator opts in with a
+    `forecast: {calibration_path, floor_mape}` config section.
+    """
+    section = config.get("forecast") if isinstance(config, dict) else None
+    if not isinstance(section, dict) or not section.get("calibration_path"):
+        return None, DEFAULT_FLOOR_MAPE
+    artifact, _errors = load_calibration_artifact(section["calibration_path"])
+    floor = section.get("floor_mape")
+    return artifact, floor if isinstance(floor, (int, float)) else DEFAULT_FLOOR_MAPE
+
+
+def calibration_response(config):
+    """GET /v1/calibration document: the configured artifact, or an honest absence."""
+    artifact, floor = _calibration_forecast_config(config)
+    section = config.get("forecast") if isinstance(config, dict) else None
+    if not isinstance(section, dict) or not section.get("calibration_path"):
+        return 404, {"error": "calibration_unavailable", "detail": "no forecast.calibration_path configured"}
+    _artifact, errors = load_calibration_artifact(section["calibration_path"])
+    if errors:
+        return 500, {"error": "calibration_invalid", "detail": errors}
+    if artifact is None:
+        return 404, {"error": "calibration_unavailable", "detail": "calibration artifact file not found"}
+    return 200, {**artifact, "floor_mape": floor}
+
+
 def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
+    calibration_artifact, calibration_floor = _calibration_forecast_config(config)
+    calibration_configured = (
+        isinstance(config, dict)
+        and isinstance(config.get("forecast"), dict)
+        and bool(config["forecast"].get("calibration_path"))
+    )
     observations = journal_observations(store)
     grouped = group_observations(observations)
     horizon_end = now + timedelta(seconds=horizon_seconds)
@@ -402,6 +438,11 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
                     {"at": expires_at, "event": "credit_expiry", "type": "fact", "pool": credit.get("pool")}
                 )
         timeline.sort(key=lambda item: parse_time(item["at"], "timeline.at"))
+        seat_calibration = (
+            calibration_status(calibration_artifact, provider, calibration_floor) if calibration_configured else None
+        )
+        if seat_calibration is not None and seat_calibration["advisory_only"]:
+            assumptions.append(f"forecast calibration {seat_calibration['status']} for this provider — advisory only")
         fair_share_block = seat_configs.get(key, {}).get("fair_share")
         pacing = pacing_document(
             latest_quota,
@@ -427,6 +468,11 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
                     "assumptions": assumptions,
                     "credit_evaporation": credit_rows,
                     "pacing": pacing,
+                    **(
+                        {"advisory_only": seat_calibration["advisory_only"], "calibration": seat_calibration}
+                        if seat_calibration is not None
+                        else {}
+                    ),
                 },
                 "timeline": timeline,
             }
