@@ -13,6 +13,7 @@ from metewright.derive import (
     freshness_document,
     group_observations,
     parse_time,
+    rate_limit_summary,
     snapshot_document,
 )
 from metewright.forecast import credit_forecast
@@ -376,6 +377,14 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
                     )
         else:
             assumptions.append("no fresh quota usage evidence")
+        rate = rate_limit_summary(seat_observations, now)
+        facts["rate_limit"] = rate
+        for window in rate["windows"]:
+            if window["status"] == "at_ceiling" and window["reset_at"] is not None:
+                if parse_time(window["reset_at"], "rate_limit.reset_at") <= horizon_end:
+                    timeline.append({"at": window["reset_at"], "event": "rate_limit_window_reset", "type": "fact"})
+        if rate["status"] == "at_ceiling":
+            assumptions.append("seat is at a rate-limit ceiling (rate_limit, not quota exhaustion)")
         for credit in credit_rows:
             expires_at = credit.get("expires_at")
             if not isinstance(expires_at, str):
@@ -825,8 +834,14 @@ def pick_document(store, config, request, now):
                 remaining_ratio = ratio_base / limit
                 remaining_score = 0.2 * max(0.0, min(1.0, remaining_ratio))
         freshness_score = 0.1 if freshness["fresh"] else 0.0
+        rate = rate_limit_summary(seat_observations, now)
+        # A seat at its RPM/TPM ceiling already derives `constrained`; the
+        # extra penalty keeps it below a rate-headroom seat even when both are
+        # quota-constrained (gh-153). Absent/stale rate evidence is neutral —
+        # never scored as headroom.
+        rate_penalty = 0.05 if rate["status"] == "at_ceiling" else 0.0
         fit = reported_fit_summary(seat_observations, now)
-        score = round(state_score + remaining_score + freshness_score + fit["rank_adjustment"], 4)
+        score = round(state_score + remaining_score + freshness_score + fit["rank_adjustment"] - rate_penalty, 4)
         confidence = (
             "high"
             if freshness["fresh"] and derived["state"] == "available" and cost_fit == "sufficient"
@@ -852,6 +867,12 @@ def pick_document(store, config, request, now):
                     "active_lease_count": len(reservations),
                     "unquantified_active_lease_count": reservation["unquantified"],
                     "capacity_unit": cost["unit"] if cost else None,
+                    "rate_limit": {
+                        "status": rate["status"],
+                        "remaining_ratio": rate["remaining_ratio"],
+                        "reset_at": rate["reset_at"],
+                        "windows": rate["windows"],
+                    },
                     "capacity_signal": latest_quota["signal"]["type"] if latest_quota is not None else None,
                     "compute": compute,
                 },
@@ -862,6 +883,7 @@ def pick_document(store, config, request, now):
                     "available_capacity": available_capacity,
                     "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit]
                     + (["topology_node_attested"] if topology_match else [])
+                    + ["rate_limit_" + rate["status"]]
                     + (
                         ["reported_fit_" + ("positive" if fit["rank_adjustment"] > 0 else "negative")]
                         if fit["rank_adjustment"]
