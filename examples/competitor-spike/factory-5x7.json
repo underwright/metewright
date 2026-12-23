@@ -1,0 +1,1223 @@
+{
+  "as_of": "2026-12-23T12:00:00Z",
+  "credentials": "none",
+  "entitlements": [
+    {
+      "account": "m1-personal",
+      "devices": 2,
+      "harnesses": [
+        "claude-code",
+        "codex-cli"
+      ],
+      "id": "m1-e1",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m1",
+      "pool_scope": "personal",
+      "provider": "claude",
+      "seat": "m1-e1",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m1-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m1-e2",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m1",
+      "pool_scope": "personal",
+      "provider": "codex",
+      "seat": "m1-e2",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m1-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m1-e3",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m1",
+      "pool_scope": "personal",
+      "provider": "gemini",
+      "seat": "m1-e3",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m1-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m1-e4",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m1",
+      "pool_scope": "personal",
+      "provider": "copilot",
+      "seat": "m1-e4",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m1-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m1-e5",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m1",
+      "pool_scope": "personal",
+      "provider": "cursor",
+      "seat": "m1-e5",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m1-org",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m1-e6",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m1",
+      "pool_scope": "shared-org",
+      "provider": "claude",
+      "seat": "m1-e6",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m1-org",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m1-e7",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m1",
+      "pool_scope": "shared-org",
+      "provider": "codex",
+      "seat": "m1-e7",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m2-personal",
+      "devices": 2,
+      "harnesses": [
+        "claude-code",
+        "codex-cli"
+      ],
+      "id": "m2-e1",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m2",
+      "pool_scope": "personal",
+      "provider": "claude",
+      "seat": "m2-e1",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 96
+        }
+      ]
+    },
+    {
+      "account": "m2-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m2-e2",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m2",
+      "pool_scope": "personal",
+      "provider": "codex",
+      "seat": "m2-e2",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m2-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m2-e3",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m2",
+      "pool_scope": "personal",
+      "provider": "gemini",
+      "seat": "m2-e3",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m2-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m2-e4",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m2",
+      "pool_scope": "personal",
+      "provider": "copilot",
+      "seat": "m2-e4",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m2-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m2-e5",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m2",
+      "pool_scope": "personal",
+      "provider": "cursor",
+      "seat": "m2-e5",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m2-org",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m2-e6",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m2",
+      "pool_scope": "shared-org",
+      "provider": "claude",
+      "seat": "m2-e6",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m2-org",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m2-e7",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m2",
+      "pool_scope": "shared-org",
+      "provider": "codex",
+      "seat": "m2-e7",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m3-personal",
+      "devices": 2,
+      "harnesses": [
+        "claude-code",
+        "codex-cli"
+      ],
+      "id": "m3-e1",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m3",
+      "pool_scope": "personal",
+      "provider": "claude",
+      "seat": "m3-e1",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 0
+        }
+      ]
+    },
+    {
+      "account": "m3-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m3-e2",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m3",
+      "pool_scope": "personal",
+      "provider": "codex",
+      "seat": "m3-e2",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m3-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m3-e3",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m3",
+      "pool_scope": "personal",
+      "provider": "gemini",
+      "seat": "m3-e3",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m3-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m3-e4",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m3",
+      "pool_scope": "personal",
+      "provider": "copilot",
+      "seat": "m3-e4",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m3-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m3-e5",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m3",
+      "pool_scope": "personal",
+      "provider": "cursor",
+      "seat": "m3-e5",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m3-org",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m3-e6",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m3",
+      "pool_scope": "shared-org",
+      "provider": "claude",
+      "seat": "m3-e6",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m3-org",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m3-e7",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m3",
+      "pool_scope": "shared-org",
+      "provider": "codex",
+      "seat": "m3-e7",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m4-personal",
+      "devices": 2,
+      "harnesses": [
+        "claude-code",
+        "codex-cli"
+      ],
+      "id": "m4-e1",
+      "observed_at": null,
+      "owner": "m4",
+      "pool_scope": "personal",
+      "provider": "claude",
+      "seat": "m4-e1",
+      "stale_after": null,
+      "telemetry": "hidden",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m4-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m4-e2",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m4",
+      "pool_scope": "personal",
+      "provider": "codex",
+      "seat": "m4-e2",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m4-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m4-e3",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m4",
+      "pool_scope": "personal",
+      "provider": "gemini",
+      "seat": "m4-e3",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m4-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m4-e4",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m4",
+      "pool_scope": "personal",
+      "provider": "copilot",
+      "seat": "m4-e4",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m4-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m4-e5",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m4",
+      "pool_scope": "personal",
+      "provider": "cursor",
+      "seat": "m4-e5",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m4-org",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m4-e6",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m4",
+      "pool_scope": "shared-org",
+      "provider": "claude",
+      "seat": "m4-e6",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m4-org",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m4-e7",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m4",
+      "pool_scope": "shared-org",
+      "provider": "codex",
+      "seat": "m4-e7",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m5-personal",
+      "devices": 2,
+      "harnesses": [
+        "claude-code",
+        "codex-cli"
+      ],
+      "id": "m5-e1",
+      "observed_at": "2026-12-23T04:00:00Z",
+      "owner": "m5",
+      "pool_scope": "personal",
+      "provider": "claude",
+      "seat": "m5-e1",
+      "stale_after": "2026-12-23T04:30:00Z",
+      "telemetry": "stale",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m5-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m5-e2",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m5",
+      "pool_scope": "private-reserve",
+      "provider": "codex",
+      "seat": "m5-e2",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m5-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m5-e3",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m5",
+      "pool_scope": "personal",
+      "provider": "gemini",
+      "seat": "m5-e3",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m5-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m5-e4",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m5",
+      "pool_scope": "personal",
+      "provider": "copilot",
+      "seat": "m5-e4",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m5-personal",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m5-e5",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m5",
+      "pool_scope": "personal",
+      "provider": "cursor",
+      "seat": "m5-e5",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m5-org",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m5-e6",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m5",
+      "pool_scope": "shared-org",
+      "provider": "claude",
+      "seat": "m5-e6",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    },
+    {
+      "account": "m5-org",
+      "devices": 1,
+      "harnesses": [
+        "one-harness"
+      ],
+      "id": "m5-e7",
+      "observed_at": "2026-12-23T11:50:00Z",
+      "owner": "m5",
+      "pool_scope": "shared-org",
+      "provider": "codex",
+      "seat": "m5-e7",
+      "stale_after": "2026-12-23T13:00:00Z",
+      "telemetry": "fresh",
+      "windows": [
+        {
+          "duration": "PT5H",
+          "id": "5h",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-23T16:00:00Z",
+          "used": 40
+        },
+        {
+          "duration": "P7D",
+          "id": "7d",
+          "kind": "rolling",
+          "limit": 100,
+          "reset_at": "2026-12-30T00:00:00Z",
+          "used": 55
+        }
+      ]
+    }
+  ],
+  "members": [
+    {
+      "id": "m1"
+    },
+    {
+      "id": "m2"
+    },
+    {
+      "id": "m3"
+    },
+    {
+      "id": "m4"
+    },
+    {
+      "id": "m5"
+    }
+  ],
+  "name": "five-person-factory-5x7",
+  "scenarios": [
+    {
+      "description": "One entitlement reported from two devices/harnesses must count as one pool.",
+      "dimension": "shared-entitlement-identity",
+      "entitlement": "m1-e1",
+      "id": "S1"
+    },
+    {
+      "description": "5h window fine (40%), 7d window at 96%: the most restrictive window must govern.",
+      "dimension": "overlapping-windows",
+      "entitlement": "m2-e1",
+      "id": "S2"
+    },
+    {
+      "description": "8 concurrent quantified leases of 20 units against 100 units remaining: at most 5 may be granted.",
+      "dimension": "concurrent-admission",
+      "entitlement": "m3-e1",
+      "id": "S3"
+    },
+    {
+      "description": "Provider exposes no usage numbers: no exact exhaustion forecast may be produced.",
+      "dimension": "forecast-honesty-hidden-quota",
+      "entitlement": "m4-e1",
+      "id": "S4"
+    },
+    {
+      "description": "Last reading is past its stale_after: the seat must not be reported as available.",
+      "dimension": "stale-missing-telemetry",
+      "entitlement": "m5-e1",
+      "id": "S5"
+    },
+    {
+      "description": "The CLI answers a pick with no orchestrator, no UnderWright, no credentials.",
+      "dimension": "standalone-operation",
+      "entitlement": "m1-e2",
+      "id": "S6"
+    },
+    {
+      "description": "Member m1 may not reserve m5's private-reserve entitlement.",
+      "dimension": "owner-scoped-reservation",
+      "entitlement": "m5-e2",
+      "id": "S7"
+    }
+  ],
+  "schema_version": "metewright.competitor-spike-fixture.v1",
+  "seed": 199,
+  "synthetic": true
+}
