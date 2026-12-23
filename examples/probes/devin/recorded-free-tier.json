@@ -1,0 +1,22 @@
+{
+    "userStatus": {
+        "pro": false,
+        "name": "Free User",
+        "email": "free@example.test",
+        "planStatus": {
+            "planInfo": {
+                "teamsTier": "TEAMS_TIER_DEVIN_FREE",
+                "planName": "Free",
+                "billingStrategy": "BILLING_STRATEGY_QUOTA",
+                "hideWeeklyQuota": true
+            },
+            "planStart": "2026-12-01T00:00:00Z",
+            "planEnd": "2026-12-31T00:00:00Z",
+            "availablePromptCredits": -1,
+            "dailyQuotaRemainingPercent": 35,
+            "dailyQuotaResetAtUnix": "1797865200",
+            "acuConsumed": 4.5,
+            "acuLimit": 8
+        }
+    }
+}
