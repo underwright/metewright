@@ -202,6 +202,144 @@ def failure_observation(
     )
 
 
+# --- rate-limit capacity class (gh-153) -------------------------------------
+# Providers expose RPM/TPM ceilings in response headers. Three header
+# families are recognised; every value is numeric/time metadata, never a
+# credential, so nothing here needs redaction beyond dropping unknown headers.
+#   GitHub-style:    x-ratelimit-{limit,remaining,used,reset}         (requests)
+#   OpenAI-style:    x-ratelimit-{limit,remaining,reset}-{requests,tokens}
+#   Anthropic-style: anthropic-ratelimit-{requests,tokens}-{limit,remaining,reset}
+# `retry-after` on a 429 with no explicit remaining count is recorded as an
+# at-ceiling `requests` reading (remaining=0) resetting after the delay.
+_RATE_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+
+
+def _rate_reset_at(value, observed: datetime) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        number = None
+    if number is not None:
+        if number >= 1_000_000_000_000:  # epoch milliseconds
+            moment = datetime.fromtimestamp(number / 1000, UTC)
+        elif number >= 1_000_000_000:  # epoch seconds
+            moment = datetime.fromtimestamp(number, UTC)
+        else:  # relative seconds
+            moment = observed + timedelta(seconds=number)
+        return moment.isoformat(timespec="seconds").replace("+00:00", "Z")
+    parts = _RATE_DURATION_PART.findall(text)
+    if parts and "".join(n + u for n, u in parts) == text:
+        scale = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
+        seconds = sum(float(n) * scale[u] for n, u in parts)
+        return (observed + timedelta(seconds=seconds)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _rate_number(value):
+    if value is None:
+        return None
+    try:
+        number = float(str(value).strip())
+    except ValueError:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def parse_rate_limit_headers(headers, *, observed_at: str | None = None, rate_limited: bool = False) -> list[dict]:
+    """Normalise provider rate-limit headers into `rate_limit` fact dicts.
+
+    Returns ``[{"unit", "limit", "remaining", "used", "reset_at", "retry_after_seconds"}]``,
+    one per unit (requests/tokens) found. Missing values stay None — never guessed.
+    """
+    if not headers:
+        return []
+    lowered = {str(k).lower(): v for k, v in dict(headers.items() if hasattr(headers, "items") else headers).items()}
+    observed = datetime.fromisoformat((observed_at or utc_now()).replace("Z", "+00:00")).astimezone(UTC)
+    readings = {}
+
+    def put(unit, field, raw):
+        if raw is None:
+            return
+        entry = readings.setdefault(unit, {})
+        entry[field] = _rate_reset_at(raw, observed) if field == "reset_at" else _rate_number(raw)
+
+    for unit in ("requests", "tokens"):
+        for field in ("limit", "remaining", "reset"):
+            target = "reset_at" if field == "reset" else field
+            put(unit, target, lowered.get(f"x-ratelimit-{field}-{unit}"))
+            put(unit, target, lowered.get(f"anthropic-ratelimit-{unit}-{field}"))
+    if not readings and any(f"x-ratelimit-{f}" in lowered for f in ("limit", "remaining")):
+        put("requests", "limit", lowered.get("x-ratelimit-limit"))
+        put("requests", "remaining", lowered.get("x-ratelimit-remaining"))
+        put("requests", "used", lowered.get("x-ratelimit-used"))
+        put("requests", "reset_at", lowered.get("x-ratelimit-reset"))
+    retry_after = _rate_number(lowered.get("retry-after"))
+    if rate_limited and retry_after is not None:
+        entry = readings.setdefault("requests", {})
+        entry.setdefault("remaining", 0)
+        if entry.get("reset_at") is None:
+            entry["reset_at"] = _rate_reset_at(retry_after, observed)
+        entry["retry_after_seconds"] = retry_after
+    result = []
+    for unit, entry in sorted(readings.items()):
+        if entry.get("remaining") is None and entry.get("used") is None:
+            continue
+        result.append(
+            {
+                "unit": unit,
+                "limit": entry.get("limit"),
+                "remaining": entry.get("remaining"),
+                "used": entry.get("used"),
+                "reset_at": entry.get("reset_at"),
+                "retry_after_seconds": entry.get("retry_after_seconds"),
+            }
+        )
+    return result
+
+
+def rate_limit_observations(
+    options: dict,
+    source: str,
+    headers,
+    *,
+    rate_limited: bool = False,
+    provenance: str = "probe",
+    window_duration: str | None = None,
+) -> list[dict]:
+    """`rate_limit` observations from provider response headers (empty when none exposed)."""
+    observed_at = options.get("observed_at") or utc_now()
+    observations = []
+    for reading in parse_rate_limit_headers(headers, observed_at=observed_at, rate_limited=rate_limited):
+        facts = {key: reading[key] for key in ("limit", "remaining", "used", "reset_at")}
+        if reading["retry_after_seconds"] is not None:
+            facts["retry_after_seconds"] = reading["retry_after_seconds"]
+        observations.append(
+            base_observation(
+                {**options, "observed_at": observed_at},
+                {
+                    "type": "rate_limit",
+                    "unit": reading["unit"],
+                    "window": {"kind": "rolling", "duration": window_duration},
+                    "facts": facts,
+                },
+                provenance,
+                source,
+            )
+        )
+    return observations
+
+
 class FixtureProbe(Probe):
     name = "fixture"
     canary_unsupported_reason = "fixture replays recorded observations; nothing to call"
@@ -1295,7 +1433,8 @@ class CopilotInternalUserProbe(Probe):
             )
         except CopilotRateLimitedError as exc:
             return ProbeResult(
-                [failure_observation(options, self.name, "rate_limited", str(exc))],
+                [failure_observation(options, self.name, "rate_limited", str(exc))]
+                + rate_limit_observations(options, self.name, getattr(exc, "headers", None), rate_limited=True),
                 "error",
                 "rate_limited",
                 str(exc),
@@ -1334,7 +1473,9 @@ class CopilotInternalUserProbe(Probe):
             if exc.code in {401, 403}:
                 raise CopilotAuthError(f"GitHub rejected the Copilot token (HTTP {exc.code}) from {source}") from exc
             if exc.code == 429:
-                raise CopilotRateLimitedError("GitHub rate-limited the Copilot user request") from exc
+                error = CopilotRateLimitedError("GitHub rate-limited the Copilot user request")
+                error.headers = exc.headers
+                raise error from exc
             raise ValueError(f"Copilot user request failed with HTTP {exc.code}") from exc
         try:
             return json.loads(body)
@@ -1573,7 +1714,8 @@ class DevinUsageProbe(Probe):
             )
         except DevinRateLimitedError as exc:
             return ProbeResult(
-                [failure_observation(options, self.name, "rate_limited", str(exc))],
+                [failure_observation(options, self.name, "rate_limited", str(exc))]
+                + rate_limit_observations(options, self.name, getattr(exc, "headers", None), rate_limited=True),
                 "error",
                 "rate_limited",
                 str(exc),
@@ -1624,7 +1766,9 @@ class DevinUsageProbe(Probe):
             if exc.code in {401, 403}:
                 raise DevinAuthError(f"Devin rejected the session key (HTTP {exc.code}) from {source}") from exc
             if exc.code == 429:
-                raise DevinRateLimitedError("Devin rate-limited the user-status request") from exc
+                error = DevinRateLimitedError("Devin rate-limited the user-status request")
+                error.headers = exc.headers
+                raise error from exc
             raise ValueError(f"Devin user-status request failed with HTTP {exc.code}") from exc
         try:
             return json.loads(body)

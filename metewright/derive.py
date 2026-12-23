@@ -55,6 +55,13 @@ LOCAL_COMPUTE_RESOURCES = (
 # only floors an otherwise-`available` seat at `constrained`; the quota-only
 # state stays visible as `quota_state` and the ceiling as `concurrency`.
 CONCURRENCY_SIGNAL_TYPE = "concurrency"
+# RPM/TPM ceilings (gh-153) are a capacity class distinct from quota windows:
+# a seat can hold subscription quota and still be unusable right now because
+# it sits at its rate ceiling. `rate_limit` signals do NOT compete with quota
+# evidence in `derive_state` — they only *floor* the derived state at
+# `constrained` while a fresh reading reports `remaining <= 0`, so a rate
+# ceiling is never mistaken for quota exhaustion (and vice versa).
+RATE_LIMIT_SIGNAL_TYPE = "rate_limit"
 # A seat is only as usable as its most restrictive quota window: when
 # same-freshness evidence disagrees (e.g. a probe reporting a 5h window at
 # 0% and a weekly window at 100%), the seat derives to the most restrictive
@@ -158,6 +165,13 @@ def observation_state(observation, now: datetime | None = None):
         return FAILURE_STATES[facts["class"]], reset_at
     if signal["type"] == "seat_state":
         return facts["state"], reset_at
+    if signal["type"] == RATE_LIMIT_SIGNAL_TYPE:
+        remaining = rate_limit_remaining(facts)
+        if remaining is None:
+            return "unknown", reset_at
+        # A rate ceiling recovers on its own rolling window; it is never
+        # `exhausted` (that word is reserved for subscription quota).
+        return ("constrained" if remaining <= 0 else "available"), reset_at
     if signal["type"] == "local_compute":
         return local_compute_state(facts), reset_at
     return "unknown", reset_at
@@ -190,7 +204,80 @@ def local_compute_state(facts) -> str:
     return min(states, key=lambda state: STATE_RESTRICTION[state])
 
 
+def rate_limit_remaining(facts):
+    """Remaining rate budget from `facts.remaining`, else `limit - used`; None if unknown."""
+    remaining = facts.get("remaining")
+    if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
+        return remaining
+    used = facts.get("used")
+    limit = facts.get("limit")
+    if isinstance(used, (int, float)) and isinstance(limit, (int, float)) and not isinstance(used, bool):
+        return limit - used
+    return None
+
+
+def _is_fresh(observation, now: datetime) -> bool:
+    observed_at = parse_time(observation["observed_at"], "observed_at")
+    stale_after = parse_time(observation["stale_after"], "stale_after")
+    return observed_at - now <= CLOCK_SKEW_TOLERANCE and now <= stale_after
+
+
+def rate_limit_ceilings(observations, now: datetime):
+    """Fresh, latest-per-window rate_limit readings at their ceiling (remaining <= 0).
+
+    A reading whose own `reset_at` has passed no longer constrains: the
+    rolling window has replenished (but that is not evidence of headroom
+    either — `rate_limit_windows_document` labels it accordingly).
+    """
+    ceilings = []
+    for observation in latest_rate_limit_signals(observations):
+        if not _is_fresh(observation, now):
+            continue
+        state, reset_at = observation_state(observation)
+        if state != "constrained":
+            continue
+        if reset_at is not None and parse_time(reset_at, "facts.reset_at") <= now:
+            continue
+        ceilings.append(observation)
+    return ceilings
+
+
+def _apply_rate_limit_floor(derived, observations, now: datetime):
+    """Floor the seat at `constrained` while a fresh rate signal is at its ceiling.
+
+    Only `available`/`unknown` are raised to `constrained`; more restrictive
+    quota-derived states (`exhausted`, `expired`, `disabled`) stand. Quota
+    window states are untouched — `quota_windows_document` still reports
+    each window's own state.
+    """
+    ceilings = rate_limit_ceilings(observations, now)
+    derived["rate_limited"] = bool(ceilings)
+    if not ceilings or derived["state"] not in {"available", "unknown"}:
+        return derived
+
+    # Seat returns from the rate floor when the LAST at-ceiling window resets.
+    def reset_key(observation):
+        reset_at = observation["signal"].get("facts", {}).get("reset_at")
+        return (reset_at is not None, parse_time(reset_at, "facts.reset_at") if reset_at else now)
+
+    selected = max(ceilings, key=reset_key)
+    return {
+        **derived,
+        "state": "constrained",
+        "reset_at": selected["signal"].get("facts", {}).get("reset_at"),
+        "basis": selected["provenance"]["kind"],
+        "selected": selected,
+        "conflict": False,
+        "rate_limited": True,
+    }
+
+
 def derive_state(observations, now: datetime, _scan=None):
+    derived = _derive_capacity_state(observations, now, _scan=_scan)
+    return _apply_rate_limit_floor(derived, observations, now)
+
+
+def _derive_capacity_state(observations, now: datetime, _scan=None):
     # `_scan` is internal: callers deriving several documents from the same
     # rows pass the one-pass annotation to avoid re-walking the journal.
     scan = _scan if _scan is not None else scan_observations(observations)
@@ -420,9 +507,14 @@ def availability_projection(observations, now: datetime, _scan=None):
         if signal_state in {"constrained", "exhausted"} and reset_at is not None:
             if parse_time(reset_at, "facts.reset_at") > now:
                 degraded_resets.append(reset_at)
+    if state == "constrained":
+        for observation in rate_limit_ceilings(observations, now):
+            reset_at = observation["signal"].get("facts", {}).get("reset_at")
+            if reset_at is not None:
+                degraded_resets.append(reset_at)
     if degraded_resets:
         basis = "window_reset" if state != "expired" else "credits_reset"
-        return {"at": max(degraded_resets), "basis": basis}
+        return {"at": max(degraded_resets, key=lambda value: parse_time(value, "facts.reset_at")), "basis": basis}
     if state == "expired":
         return {"at": None, "basis": "manual_reauth"}
     return {"at": None, "basis": "insufficient_evidence"}
@@ -703,6 +795,123 @@ def latest_rows(scan):
     )
 
 
+def rate_limit_signal_key(signal):
+    window = signal.get("window") or {}
+    facts = signal.get("facts", {})
+    return (signal["type"], signal.get("unit"), window.get("kind"), window.get("duration"), facts.get("model"))
+
+
+def latest_rate_limit_signals(observations):
+    latest = {}
+    for observation in observations:
+        signal = observation["signal"]
+        if signal["type"] != RATE_LIMIT_SIGNAL_TYPE:
+            continue
+        key = rate_limit_signal_key(signal)
+        if key not in latest or parse_time(observation["observed_at"], "observed_at") >= parse_time(
+            latest[key]["observed_at"], "observed_at"
+        ):
+            latest[key] = observation
+    return sorted(
+        latest.values(),
+        key=lambda observation: (
+            str(rate_limit_signal_key(observation["signal"])),
+            observation["observed_at"],
+            observation.get("observation_id") or "",
+        ),
+    )
+
+
+def rate_limit_label(signal) -> str:
+    window = signal.get("window") or {}
+    facts = signal.get("facts", {})
+    unit = signal.get("unit") or "unknown"
+    base = f"rate · {unit}"
+    if window.get("duration"):
+        base += f"/{window['duration']}"
+    if facts.get("model"):
+        base += f" · {facts['model']}"
+    return base
+
+
+def rate_limit_windows_document(observations, now: datetime):
+    """Latest reading per rate-limit window (gh-153), labeled with its evidence status.
+
+    `status` is one of:
+    - `at_ceiling` — fresh, `remaining <= 0`, reset still ahead (floors the seat);
+    - `headroom` — fresh, `remaining > 0`;
+    - `reset_passed` — fresh reading at ceiling whose `reset_at` has passed:
+      the window has replenished, but no reading proves current headroom;
+    - `stale` — the reading is past `stale_after`; never counted as headroom;
+    - `unknown` — fresh but no usable remaining/limit numbers.
+    Stale or unmeasurable windows report `remaining_ratio: null` — absent
+    evidence is never converted into fabricated headroom.
+    """
+    entries = []
+    for observation in latest_rate_limit_signals(observations):
+        signal = observation["signal"]
+        facts = signal.get("facts", {})
+        fresh = _is_fresh(observation, now)
+        state, reset_at = observation_state(observation)
+        remaining = rate_limit_remaining(facts)
+        limit = facts.get("limit")
+        if not fresh:
+            status, state = "stale", "unknown"
+        elif state == "unknown":
+            status = "unknown"
+        elif state == "constrained":
+            if reset_at is not None and parse_time(reset_at, "facts.reset_at") <= now:
+                status, state = "reset_passed", "unknown"
+            else:
+                status = "at_ceiling"
+        else:
+            status = "headroom"
+        ratio = None
+        if status in {"headroom", "at_ceiling"} and isinstance(limit, (int, float)) and limit > 0:
+            ratio = round(max(0.0, min(1.0, remaining / limit)), 6)
+        entries.append(
+            {
+                "window_label": rate_limit_label(signal),
+                "unit": signal.get("unit"),
+                "window": signal.get("window"),
+                "limit": limit,
+                "used": facts.get("used"),
+                "remaining": remaining,
+                "remaining_ratio": ratio,
+                "state": state,
+                "status": status,
+                "reset_at": reset_at,
+                "observed_at": observation["observed_at"],
+                "stale_after": observation["stale_after"],
+                "fresh": fresh,
+                "provenance": observation["provenance"],
+            }
+        )
+    return entries
+
+
+def rate_limit_summary(observations, now: datetime):
+    """Seat-level rate headroom: the tightest fresh window, or an explicit stale/unknown label."""
+    windows = rate_limit_windows_document(observations, now)
+    measured = [w for w in windows if w["status"] in {"headroom", "at_ceiling"}]
+    if any(w["status"] == "at_ceiling" for w in windows):
+        status = "at_ceiling"
+    elif measured:
+        status = "headroom"
+    elif any(w["status"] == "stale" for w in windows):
+        status = "stale"
+    else:
+        status = "unknown"
+    ratios = [w["remaining_ratio"] for w in measured if w["remaining_ratio"] is not None]
+    ceilings = [w["reset_at"] for w in windows if w["status"] == "at_ceiling" and w["reset_at"]]
+    return {
+        "status": status,
+        "remaining_ratio": min(ratios) if ratios else None,
+        "reset_at": max(ceilings, key=lambda value: parse_time(value, "facts.reset_at")) if ceilings else None,
+        "windows": windows,
+    }
+
+
 def latest_capacity_signals(observations, _scan=None):
     scan = _scan if _scan is not None else scan_observations(observations)
     return [row.observation for row in latest_rows(scan)]
@@ -788,6 +997,7 @@ def snapshot_document(identity, observations, now: datetime, concurrency_fallbac
         "concurrency": concurrency,
         "windows": quota_windows_document(observations, now, _scan=scan),
         "credits": credit_pools_document(observations, now, _scan=scan),
+        "rate_limits": rate_limit_windows_document(observations, now),
         "signals": signals,
         "availability": availability,
         "prediction": analyze_burn_rate(observations, now, _scan=scan)["prediction"],

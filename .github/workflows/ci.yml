@@ -82,6 +82,8 @@ jobs:
       - name: Run seat CRUD validation harness
         run: python scripts/validate_seat_crud.py
 
+      - name: Run rate-limit capacity class validation
+        run: python scripts/validate_rate_limit_class.py
       - name: Run seat-editing validation harness
         run: python scripts/validate_seat_editing.py
 

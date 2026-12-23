@@ -109,6 +109,25 @@ effects through Muse environment variables and never read or persist credentials
 [`docs/muse-code-provider.md`](muse-code-provider.md) and validate with
 `python scripts/validate_muse.py`.
 
+## Rate-limit signals
+
+Probes that see provider rate metadata emit `rate_limit` observations (see
+[observation contract](observation-contract.md#rate-limit-capacity-class-rate_limit))
+via `metewright.probes.rate_limit_observations(options, source, headers, rate_limited=...)`.
+`parse_rate_limit_headers` recognises three header families and keeps only
+numeric/time values:
+
+- GitHub-style `x-ratelimit-{limit,remaining,used,reset}` (requests);
+- OpenAI-style `x-ratelimit-{limit,remaining,reset}-{requests,tokens}`
+  (reset durations such as `6m0s`);
+- Anthropic-style `anthropic-ratelimit-{requests,tokens}-{limit,remaining,reset}`.
+
+On a 429 with only `retry-after`, an at-ceiling `requests` reading
+(`remaining: 0`) resetting after the delay is recorded alongside the
+`failure_observation`. Headers with no remaining/used count emit nothing —
+values are never guessed. The Copilot and Devin probes attach rate readings
+on 429 today; other probes adopt the helper as their transports expose
+headers. Readings are advisory only: Metewright never throttles traffic.
 ### `local-compute-probe`
 
 Node-local GPU/CPU headroom probe (gh-157). It reads `nvidia-smi`, `/proc/meminfo`,
