@@ -15,6 +15,10 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+# Sentinel for list_allocations: do not filter on account (None means "account IS NULL").
+ANY_ACCOUNT = object()
+
+
 class IdempotencyConflictError(ValueError):
     pass
 
@@ -141,12 +145,29 @@ class Store(ABC):
         ttl_seconds: int,
         now,
         remaining_capacity: float | None,
+        consumer: str | None = None,
         max_concurrency: int | None = None,
     ) -> dict:
         raise NotImplementedError
 
     @abstractmethod
     def get_allocation(self, allocation_id: str, now) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def allocation_documents(
+        self,
+        now,
+        provider: str | None = None,
+        account=ANY_ACCOUNT,
+        seat: str | None = None,
+        consumer: str | None = None,
+    ) -> list[dict]:
+        """Allocation documents (lease + consumption) filtered by seat/consumer, oldest first.
+
+        ``account`` defaults to ANY_ACCOUNT (no filter); ``None`` matches only
+        account-less seats, so an identity lookup never mixes accounts.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -318,7 +339,7 @@ def _seat_registry_row(row) -> dict:
 
 
 def _lease_row(row) -> dict:
-    return {
+    lease = {
         "allocation_id": row["allocation_id"],
         "identity": {"provider": row["provider"], "account": row["account"], "seat": row["seat"]},
         "harness": row["harness"],
@@ -331,6 +352,39 @@ def _lease_row(row) -> dict:
         "expires_at": row["expires_at"],
         "released_at": row["released_at"],
     }
+    consumer = row["consumer"] if "consumer" in row.keys() else None
+    if consumer is not None:
+        lease["consumer"] = consumer
+    return lease
+
+
+def _allocation_document(lease: dict, reports: list[dict]) -> dict:
+    totals = {}
+    for report in reports:
+        key = report["unit"]
+        totals[key] = totals.get(key, 0) + report["amount"]
+    return {
+        "schema_version": "metewright.allocation.v1",
+        "lease": lease,
+        "consumption": {
+            "reports": reports,
+            "totals": [{"unit": unit, "amount": amount} for unit, amount in sorted(totals.items())],
+        },
+    }
+
+
+def _allocation_filters(provider, account, seat, consumer, placeholder: str, alias: str = "") -> tuple[str, list]:
+    clauses, params = [], []
+    if account is None:
+        clauses.append(f"{alias}account IS NULL")
+    elif account is not ANY_ACCOUNT:
+        clauses.append(f"{alias}account = {placeholder}")
+        params.append(account)
+    for column, value in (("provider", provider), ("seat", seat), ("consumer", consumer)):
+        if value is not None:
+            clauses.append(f"{alias}{column} = {placeholder}")
+            params.append(value)
+    return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
 def _format_time(value) -> str:
@@ -511,6 +565,12 @@ class SqliteStore(Store):
             );
             """
         )
+        allocation_columns = {
+            row["name"] for row in self.connection.execute(f"PRAGMA table_info({p}allocations)").fetchall()
+        }
+        if "consumer" not in allocation_columns:
+            # gh-161: optional per-consumer attribution on leases (additive migration).
+            self.connection.execute(f"ALTER TABLE {p}allocations ADD COLUMN consumer TEXT")
         self.connection.commit()
 
     def ingest(self, observation: dict) -> dict:
@@ -1037,6 +1097,7 @@ class SqliteStore(Store):
         ttl_seconds: int,
         now,
         remaining_capacity: float | None,
+        consumer: str | None = None,
         max_concurrency: int | None = None,
     ) -> dict:
         allocation_id = "alloc-" + uuid.uuid4().hex[:24]
@@ -1062,8 +1123,8 @@ class SqliteStore(Store):
                 f"""
                 INSERT INTO {self._t("allocations")} (
                     allocation_id, provider, account, seat, harness,
-                    estimated_unit, estimated_amount, issued_at, expires_at, released_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                    estimated_unit, estimated_amount, issued_at, expires_at, released_at, consumer
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
                 """,
                 (
                     allocation_id,
@@ -1075,13 +1136,14 @@ class SqliteStore(Store):
                     estimated_amount,
                     issued_at,
                     expires_at,
+                    consumer,
                 ),
             )
             self.connection.commit()
         except Exception:
             self.connection.rollback()
             raise
-        return {
+        result = {
             "allocation_id": allocation_id,
             "identity": {"provider": provider, "account": account, "seat": seat},
             "harness": harness,
@@ -1091,6 +1153,9 @@ class SqliteStore(Store):
             "expires_at": expires_at,
             "advisory": True,
         }
+        if consumer is not None:
+            result["consumer"] = consumer
+        return result
 
     def get_allocation(self, allocation_id: str, now) -> dict | None:
         row = self.connection.execute(
@@ -1108,18 +1173,33 @@ class SqliteStore(Store):
             (allocation_id,),
         ).fetchall()
         reports = [json.loads(row["payload"]) for row in report_rows]
-        totals = {}
-        for report in reports:
-            key = report["unit"]
-            totals[key] = totals.get(key, 0) + report["amount"]
-        return {
-            "schema_version": "metewright.allocation.v1",
-            "lease": lease,
-            "consumption": {
-                "reports": reports,
-                "totals": [{"unit": unit, "amount": amount} for unit, amount in sorted(totals.items())],
-            },
-        }
+        return _allocation_document(lease, reports)
+
+    def allocation_documents(self, now, provider=None, account=ANY_ACCOUNT, seat=None, consumer=None) -> list[dict]:
+        where, params = _allocation_filters(provider, account, seat, consumer, "?")
+        rows = self.connection.execute(
+            f"SELECT * FROM {self._t('allocations')}{where} ORDER BY issued_at, allocation_id", params
+        ).fetchall()
+        if not rows:
+            return []
+        by_allocation = {}
+        joined_where, _ = _allocation_filters(provider, account, seat, consumer, "?", alias="a.")
+        report_rows = self.connection.execute(
+            f"""
+            SELECT r.allocation_id, r.payload FROM {self._t("allocation_consumption_reports")} r
+            JOIN {self._t("allocations")} a ON a.allocation_id = r.allocation_id{joined_where}
+            ORDER BY r.reported_at, r.report_id
+            """,
+            params,
+        ).fetchall()
+        for row in report_rows:
+            by_allocation.setdefault(row["allocation_id"], []).append(json.loads(row["payload"]))
+        documents = []
+        for row in rows:
+            lease = _lease_row(row)
+            lease["status"] = _lease_status(lease, now)
+            documents.append(_allocation_document(lease, by_allocation.get(lease["allocation_id"], [])))
+        return documents
 
     def release_lease(self, allocation_id: str, now) -> dict | None:
         current = self.get_allocation(allocation_id, now)
@@ -1147,10 +1227,15 @@ class SqliteStore(Store):
             is None
         ):
             return None
+        consumer = self.connection.execute(
+            f"SELECT consumer FROM {self._t('allocations')} WHERE allocation_id = ?", (allocation_id,)
+        ).fetchone()["consumer"]
         report_id = "report-" + uuid.uuid4().hex[:24]
         stored = dict(report)
         stored["report_id"] = report_id
         stored["allocation_id"] = allocation_id
+        if consumer is not None:
+            stored["consumer"] = consumer
         payload = json.dumps(stored, sort_keys=True, separators=(",", ":"))
         self.connection.execute(
             f"""
@@ -1161,7 +1246,10 @@ class SqliteStore(Store):
             (report_id, allocation_id, report["reported_at"], report["unit"], report["amount"], payload),
         )
         self.connection.commit()
-        return {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
+        result = {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
+        if consumer is not None:
+            result["consumer"] = consumer
+        return result
 
     def record_decision_event(self, event: dict) -> dict:
         payload = json.dumps(event, sort_keys=True, separators=(",", ":"))
@@ -1273,6 +1361,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                 expires_at TEXT NOT NULL,
                 released_at TEXT
             )""",
+            f"ALTER TABLE {p}allocations ADD COLUMN IF NOT EXISTS consumer TEXT",
             (
                 f"CREATE INDEX IF NOT EXISTS {p}allocations_seat_idx "
                 f"ON {p}allocations(provider, account, seat, expires_at)"
@@ -1481,6 +1570,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         ttl_seconds: int,
         now,
         remaining_capacity: float | None,
+        consumer: str | None = None,
         max_concurrency: int | None = None,
     ) -> dict:
         allocation_id = "alloc-" + uuid.uuid4().hex[:24]
@@ -1501,8 +1591,8 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
             self._exec(
                 f"""INSERT INTO {self._t("allocations")} (
                     allocation_id, provider, account, seat, harness,
-                    estimated_unit, estimated_amount, issued_at, expires_at, released_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NULL)""",
+                    estimated_unit, estimated_amount, issued_at, expires_at, released_at, consumer
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NULL, %s)""",
                 (
                     allocation_id,
                     provider,
@@ -1513,13 +1603,14 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                     estimated_amount,
                     issued_at,
                     expires_at,
+                    consumer,
                 ),
             )
             self.connection.commit()
         except Exception:
             self.connection.rollback()
             raise
-        return {
+        result = {
             "allocation_id": allocation_id,
             "identity": {"provider": provider, "account": account, "seat": seat},
             "harness": harness,
@@ -1529,6 +1620,9 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
             "expires_at": expires_at,
             "advisory": True,
         }
+        if consumer is not None:
+            result["consumer"] = consumer
+        return result
 
     def get_allocation(self, allocation_id: str, now) -> dict | None:
         row = self._exec(
@@ -1543,18 +1637,23 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
             (allocation_id,),
         ).fetchall()
         reports = [json.loads(r["payload"]) for r in report_rows]
-        totals = {}
-        for report in reports:
-            key = report["unit"]
-            totals[key] = totals.get(key, 0) + report["amount"]
-        return {
-            "schema_version": "metewright.allocation.v1",
-            "lease": lease,
-            "consumption": {
-                "reports": reports,
-                "totals": [{"unit": unit, "amount": amount} for unit, amount in sorted(totals.items())],
-            },
-        }
+        return _allocation_document(lease, reports)
+
+    def allocation_documents(self, now, provider=None, account=ANY_ACCOUNT, seat=None, consumer=None) -> list[dict]:
+        where, params = _allocation_filters(provider, account, seat, consumer, "%s")
+        rows = self._exec(
+            f"SELECT * FROM {self._t('allocations')}{where} ORDER BY issued_at, allocation_id", params
+        ).fetchall()
+        documents = []
+        for row in rows:
+            lease = _lease_row(row)
+            lease["status"] = _lease_status(lease, now)
+            report_rows = self._exec(
+                f"SELECT payload FROM {self._t('allocation_consumption_reports')} WHERE allocation_id = %s ORDER BY reported_at, report_id",  # noqa: E501
+                (lease["allocation_id"],),
+            ).fetchall()
+            documents.append(_allocation_document(lease, [json.loads(r["payload"]) for r in report_rows]))
+        return documents
 
     def release_lease(self, allocation_id: str, now) -> dict | None:
         current = self.get_allocation(allocation_id, now)
@@ -1580,17 +1679,25 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
             is None
         ):
             return None
+        consumer = self._exec(
+            f"SELECT consumer FROM {self._t('allocations')} WHERE allocation_id = %s", (allocation_id,)
+        ).fetchone()["consumer"]
         report_id = "report-" + uuid.uuid4().hex[:24]
         stored = dict(report)
         stored["report_id"] = report_id
         stored["allocation_id"] = allocation_id
+        if consumer is not None:
+            stored["consumer"] = consumer
         payload = json.dumps(stored, sort_keys=True, separators=(",", ":"))
         self._exec(
             f"INSERT INTO {self._t('allocation_consumption_reports')} (report_id, allocation_id, reported_at, unit, amount, payload) VALUES (%s, %s, %s, %s, %s, %s)",  # noqa: E501
             (report_id, allocation_id, report["reported_at"], report["unit"], report["amount"], payload),
         )
         self.connection.commit()
-        return {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
+        result = {"report_id": report_id, "allocation_id": allocation_id, "accepted": True}
+        if consumer is not None:
+            result["consumer"] = consumer
+        return result
 
     def record_decision_event(self, event: dict) -> dict:
         payload = json.dumps(event, sort_keys=True, separators=(",", ":"))
