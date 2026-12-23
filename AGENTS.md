@@ -108,6 +108,7 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | `local-compute.md` | `local_compute` signal, node-bound local-model seats, `min_vram_bytes` pick |
 | `allocation-leases.md` | pick/lease lifecycle + consumption attribution |
 | `consumer-integration.md` | orchestrator-neutral consumer contract (pick → lease → consumption/fit → release); reference client `examples/consumers/` |
+| `consumer-conformance.md` | conformance kit (`python -m metewright.conformance`): ten contract clauses, adapter seam, report format; validator `scripts/validate/consumer_conformance.py` |
 | `validation-metrics.md` | derivation/prediction validation methodology |
 | `reset-time-extraction.md` | quota-window reset parsing |
 | `security-privacy-baseline.md` | loopback default, auth split, sanitization |

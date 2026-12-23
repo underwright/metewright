@@ -247,3 +247,6 @@ jobs:
 
       - name: Run demand-contract validation harness
         run: python scripts/validate/demand_contract.py
+
+      - name: Run consumer conformance validation harness
+        run: python scripts/validate/consumer_conformance.py
