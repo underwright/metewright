@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/underwright/metewright/main/schemas/demand.schema.json",
+  "title": "Metewright Resource Demand",
+  "description": "Provider-neutral consumer demand: what an orchestrator needs (capability, tier, effort, latency, locality, policy) without naming a provider, account, seat, or model. Join keys are opaque consumer identifiers that outcome reports must echo unchanged so cost can be reconciled to outcomes without Metewright learning task semantics.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "demand_id",
+    "idempotency_key",
+    "consumer",
+    "issued_at",
+    "requirements"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "metewright.demand.v1"
+    },
+    "demand_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique demand identifier assigned by the consumer."
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable key so retries of the same demand are safe."
+    },
+    "consumer": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Non-secret orchestrator identity (mirrors the fit-report orchestrator field)."
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 issue time; fencing anchor for replayed demands."
+    },
+    "labels": {
+      "type": "object",
+      "description": "Opaque workload/stage labels. Metewright never interprets them; they exist only so consumers can slice their own reconciliation.",
+      "properties": {
+        "workload": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "stage": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "additionalProperties": { "type": "string", "maxLength": 256 }
+    },
+    "join_keys": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Consumer join keys. Outcome reports must echo every key present here, unchanged.",
+      "properties": {
+        "work_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "attempt_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "artifact_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "evaluation_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "requirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Capability demand in provider-neutral terms; aligns with POST /v1/pick requirements.",
+      "properties": {
+        "model_tier": { "enum": ["light", "medium", "heavy"] },
+        "min_context_tokens": { "type": "integer", "minimum": 1 },
+        "features": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "uniqueItems": true
+        },
+        "effort": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unit", "amount"],
+          "properties": {
+            "unit": { "enum": ["requests", "credits", "tokens", "usd"] },
+            "amount": { "type": "number", "minimum": 0 }
+          }
+        },
+        "latency": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_queue_seconds": { "type": "integer", "minimum": 0 },
+            "interactive": { "type": "boolean" }
+          }
+        },
+        "locality": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Data-locality constraints in neutral terms: cloud regions or consumer-visible node labels, never provider account internals.",
+          "properties": {
+            "allowed_regions": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "uniqueItems": true
+            },
+            "allowed_nodes": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "uniqueItems": true
+            }
+          }
+        },
+        "policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "exclude_unknown": { "type": "boolean" },
+            "max_cost": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["unit", "amount"],
+              "properties": {
+                "unit": { "enum": ["requests", "credits", "tokens", "usd"] },
+                "amount": { "type": "number", "minimum": 0 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "reservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional reservation intent, mirroring allocation-lease fencing. Advisory against the provider; never a quota guarantee.",
+      "required": ["requested"],
+      "properties": {
+        "requested": { "type": "boolean" },
+        "ttl_seconds": { "type": "integer", "minimum": 1, "maximum": 86400 }
+      }
+    }
+  }
+}
