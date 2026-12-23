@@ -108,7 +108,7 @@
         "type": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]*$",
-"description": "Signal type. quota_usage, failure_observation, seat_state, collector_health, credit_balance, local_compute, and capability_signal (foreign-provenance fit, gh-158) are v1 types; future capacity classes reuse this envelope."
+          "description": "Signal type. quota_usage, failure_observation, seat_state, collector_health, credit_balance, rate_limit (RPM/TPM ceilings, gh-153), cost_budget, local_compute, and capability_signal (foreign-provenance fit, gh-158) are v1 types; future capacity classes reuse this envelope."
         },
         "unit": {
           "type": ["string", "null"],
@@ -207,6 +207,51 @@
                     "type": ["string", "null"],
                     "minLength": 1,
                     "description": "Operator/provider label distinguishing independent credit grants or wallets."
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "cost_budget"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "facts": {
+                "type": "object",
+                "description": "Metered budget capacity: spend to date against a cap for one seat/key. Capacity only, not invoices or per-task billing.",
+                "required": ["spent", "cap", "reset_at"],
+                "properties": {
+                  "spent": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "description": "Spend to date in the current budget period; null when unknown."
+                  },
+                  "cap": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "description": "Budget ceiling for the period; null when unknown."
+                  },
+                  "reset_at": {
+                    "type": ["string", "null"],
+                    "format": "date-time",
+                    "description": "When the budget period ends and spend resets; null when unknown."
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z]{3}$",
+                    "description": "ISO-4217 currency code when signal.unit is not already the currency."
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Optional non-secret meter label distinguishing independent budget caps on one seat/key."
                   }
                 }
               }
@@ -357,6 +402,86 @@
                   "reset_at": {
                     "type": ["string", "null"],
                     "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "rate_limit"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "unit": {
+                "enum": [
+                  "requests",
+                  "tokens"
+                ]
+              },
+              "facts": {
+                "type": "object",
+                "required": [
+                  "limit",
+                  "reset_at"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "remaining"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "used"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "limit": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "remaining": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "used": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "reset_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  },
+                  "retry_after_seconds": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 }
               }

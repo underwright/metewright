@@ -130,6 +130,7 @@ __AUTH_NOTICE__
 
 <section id="view-manage" hidden>
   <h2>Register a seat</h2>
+  <p class="muted">Registration stores mutable identity/capabilities/plan metadata in the seat registry; it does not start collection by itself. Add probe bindings below to make the seat collect.</p>
   <div class="panel">
     <div class="kv" style="grid-template-columns:repeat(3,1fr)">
       <div><b>provider</b><input id="seat-provider" placeholder="claude"></div>
@@ -235,7 +236,7 @@ function collectRows(status,forecast){
  const forecasts=new Map((forecast.seats||[]).map(item=>[keyOf(item.identity),item]));
  return (status.seats||[]).map(seat=>{
   const item=forecasts.get(keyOf(seat.identity))||{};const inference=item.inference||{};
-  return {identity:seat.identity,state:seat.state,reset_at:seat.reset_at,windows:seat.windows||[],credits:seat.credits||[],provenance:seat.latest_provenance||seat.provenance||{},freshness:seat.freshness||{},latest_observed_at:seat.latest_observed_at,observation_count:seat.observation_count,burn_rate_per_hour:inference.burn_rate_per_hour??null,projected_exhausted_at:inference.projected_exhausted_at??null,confidence:inference.confidence||'low',window_seconds:inference.window_seconds??null,usage:(item.facts||{}).usage||{}};
+  return {identity:seat.identity,state:seat.state,disabled:!!seat.disabled,reset_at:seat.reset_at,windows:seat.windows||[],credits:seat.credits||[],provenance:(seat.disabled?seat.provenance:(seat.latest_provenance||seat.provenance||{})),freshness:seat.freshness||{},latest_observed_at:seat.latest_observed_at,observation_count:seat.observation_count,burn_rate_per_hour:inference.burn_rate_per_hour??null,projected_exhausted_at:inference.projected_exhausted_at??null,confidence:inference.confidence||'low',window_seconds:inference.window_seconds??null,usage:(item.facts||{}).usage||{}};
  });
 }
 function renderRow(row){
@@ -253,8 +254,11 @@ function renderRow(row){
  const burnCell=el('td');burnCell.append(el('span','',burn),el('div','muted inference','inference ('+(row.confidence||'low')+' confidence, trend over '+fmtDur(row.window_seconds)+'): '+when));
  const lastCell=el('td');lastCell.append(document.createTextNode(row.latest_observed_at?fmtLocal(row.latest_observed_at):'never'),el('div','muted',(row.freshness.evidence_count||0)+' signal(s), '+(row.usage.unit||'no quota unit')));
  const controls=el('td','controls');controls.dataset.provider=row.identity.provider;controls.dataset.account=row.identity.account||'';controls.dataset.seat=row.identity.seat;
- const input=document.createElement('input');input.type='datetime-local';input.className='reset-input';input.setAttribute('aria-label','reset time for '+labelOf(row.identity));controls.append(input);
- for(const [state,text,danger] of [['available','Available',false],['exhausted','Exhausted',false],['disabled','Disable',true]]){const button=el('button','attest'+(danger?' danger':''),text);button.type='button';button.dataset.state=state;controls.append(button);}
+ if(row.disabled){controls.append(el('span','muted','registry-disabled — open seat detail to re-enable'));}
+ else{
+  const input=document.createElement('input');input.type='datetime-local';input.className='reset-input';input.setAttribute('aria-label','reset time for '+labelOf(row.identity));controls.append(input);
+  for(const [state,text,danger] of [['available','Available',false],['exhausted','Exhausted',false],['disabled','Disable',true]]){const button=el('button','attest'+(danger?' danger':''),text);button.type='button';button.dataset.state=state;controls.append(button);}
+ }
  tr.append(id,stateCell,resetCell,provCell,burnCell,lastCell,controls);
  return tr;
 }
@@ -423,7 +427,7 @@ async function renderProbeBindings(seatsDoc){
     if(!target){target={provider:id.provider,seat:id.seat};if(id.account)target.account=id.account;nextCfg.seats.push(target);}
     if(next.length)target.probes=next;else delete target.probes;
     const res=await fetchJson('/v1/config',{method:'PUT',headers:headers(true),body:JSON.stringify(nextCfg)});
-    show('Probe bindings saved ('+res.seats+' seats) — restart needed for store/service/ship/retention sections.');
+    show('Probe bindings saved ('+res.seats+' seats) — collector picks them up on its next cycle; restart needed only for store/service/ship/retention sections.');
     await renderManage();
    }catch(error){show('Probe save failed: '+error.message,true);}
   });
@@ -448,7 +452,8 @@ document.getElementById('seat-create').addEventListener('click',async()=>{
   const caps=document.getElementById('seat-capabilities').value.trim();if(caps)body.capabilities=JSON.parse(caps);
   const plan=document.getElementById('seat-plan').value.trim();if(plan)body.plan=JSON.parse(plan);
   const res=await fetchJson('/v1/seats',{method:'PUT',headers:headers(true),body:JSON.stringify(body)});
-  show('Seat '+(res.status||'saved')+': '+res.identity.provider+'/'+res.identity.seat);await renderManage();
+  const note=res.collection_note?' — '+res.collection_note:'';
+  show('Seat '+(res.status||'saved')+': '+res.identity.provider+'/'+res.identity.seat+note);await renderManage();
  }catch(error){show('Seat registration failed: '+error.message,true);}
 });
 
@@ -466,6 +471,10 @@ async function renderSeat(){
  for(const [k,v] of [['source',detail.source||'—'],['disabled',String(!!detail.disabled)],['registered',fmtLocal(detail.registered_at)||'—'],['updated',fmtLocal(detail.updated_at)||'—'],['billing',billingText]]){const cell=el('div');cell.append(el('b','',k),document.createTextNode(v));facts.append(cell);}
  document.getElementById('seat-edit-caps').value=detail.capabilities?JSON.stringify(detail.capabilities,null,2):'';
  document.getElementById('seat-edit-plan').value=detail.plan?JSON.stringify(detail.plan,null,2):'';
+ const toggle=document.getElementById('seat-disable');
+ toggle.dataset.disabled=String(!!detail.disabled);
+ toggle.textContent=detail.disabled?'Re-enable seat':'Disable seat';
+ toggle.classList.toggle('danger',!detail.disabled);
  const hours=Number(document.getElementById('seat-range').value);
  const from=new Date(Date.now()-hours*3600*1000).toISOString();
  const q=(seatCtx.account?'&account='+encodeURIComponent(seatCtx.account):'');
@@ -475,7 +484,8 @@ async function renderSeat(){
  let firstState=null;
  if(!(series.series||[]).length){charts.append(el('div','muted','no series points in range'));}
  for(const s of series.series||[]){charts.append(renderChart(s));if(!firstState&&s.points&&s.points.length)firstState=s.points[s.points.length-1].state;}
- pill.textContent=firstState||'unknown';pill.classList.add('state-'+(firstState||'unknown'));
+ const visibleState=detail.disabled?'disabled':(firstState||'unknown');
+ pill.textContent=visibleState;pill.classList.add('state-'+visibleState);
  const hist=await fetchJson('/v1/history?provider='+encodeURIComponent(seatCtx.provider)+'&seat='+encodeURIComponent(seatCtx.seat)+(seatCtx.account?'&account='+encodeURIComponent(seatCtx.account):''));
  renderHistory(hist.readings||[]);
 }
@@ -528,13 +538,23 @@ document.getElementById('seat-save').addEventListener('click',async()=>{
   const caps=document.getElementById('seat-edit-caps').value.trim();body.capabilities=caps?JSON.parse(caps):null;
   const plan=document.getElementById('seat-edit-plan').value.trim();body.plan=plan?JSON.parse(plan):null;
   const res=await fetchJson('/v1/seats',{method:'PUT',headers:headers(true),body:JSON.stringify(body)});
-  show('Seat saved ('+(res.status||'updated')+').');await renderSeat();
+  const note=res.collection_note?' — '+res.collection_note:'';
+  show('Seat saved ('+(res.status||'updated')+').'+note);await renderSeat();
  }catch(error){show('Save failed: '+error.message,true);}
 });
 document.getElementById('seat-disable').addEventListener('click',async()=>{
- if(!confirm('Disable '+labelOf(seatCtx)+'? It leaves active status; history stays queryable.'))return;
- try{const res=await fetchJson('/v1/seats/'+encodeURIComponent(seatCtx.provider)+'/'+encodeURIComponent(seatCtx.seat)+(seatCtx.account?'?account='+encodeURIComponent(seatCtx.account):''),{method:'DELETE'});show('Seat '+res.status+'.');location.hash='#/';}
- catch(error){show('Disable failed: '+error.message,true);}
+ const enabling=document.getElementById('seat-disable').dataset.disabled==='true';
+ try{
+  if(enabling){
+   const body={provider:seatCtx.provider,seat:seatCtx.seat,disabled:false};if(seatCtx.account)body.account=seatCtx.account;
+   const res=await fetchJson('/v1/seats',{method:'PUT',headers:headers(true),body:JSON.stringify(body)});
+   const note=res.collection_note?' — '+res.collection_note:'';
+   show('Seat re-enabled.'+note);await renderSeat();return;
+  }
+  if(!confirm('Disable '+labelOf(seatCtx)+'? Collection and allocation pause; the seat remains visible as disabled and history stays queryable.'))return;
+  const res=await fetchJson('/v1/seats/'+encodeURIComponent(seatCtx.provider)+'/'+encodeURIComponent(seatCtx.seat)+(seatCtx.account?'?account='+encodeURIComponent(seatCtx.account):''),{method:'DELETE'});
+  show('Seat '+res.status+'.');await renderSeat();
+ }catch(error){show((enabling?'Re-enable failed: ':'Disable failed: ')+error.message,true);}
 });
 document.getElementById('annotate-send').addEventListener('click',async()=>{
  try{await fetchJson('/v1/observations/annotate',{method:'POST',headers:headers(true),body:JSON.stringify({observation_id:document.getElementById('annotate-id').value.trim(),note:document.getElementById('annotate-note').value.trim()})});show('Annotation recorded.');await renderSeat();}

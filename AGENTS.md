@@ -37,6 +37,7 @@ availability.
 | Register/update a seat | edit config `seats[]` | `PUT /v1/seats`, `GET /v1/seats/{p}/{s}` | `register_seat(...)` |
 | Cost/billing metadata (declared) | `seats[].plan.billing` = `amount`/`currency`/`period`/`renews_at`/`seat_count` | `plan.billing` via `PUT /v1/seats`; rollup at `GET /v1/status` → `fleet.cost` (monthlyized + next billing events) | `register_seat(..., plan={...})` |
 | Disable/decommission a seat | — | `DELETE /v1/seats/{p}/{s}` (write) | `disable_seat(...)` |
+| Metered dollar-cap capacity (`cost_budget`) | `metewright attest-budget --spent --cap --currency --reset-at` | `POST /v1/observations`; drives derive, `GET /v1/quotas`, seat series, `POST /v1/pick` `estimated_cost` in `usd`, and `GET /v1/forecast` | `report_quota_observation(...)` |
 | Manual attestation (seat state or credit balance) | `metewright attest` | `POST /v1/observations` | `report_quota_observation(...)` |
 | Annotate an observation | — | `POST /v1/observations/annotate` | `annotate_observation(...)` |
 | Advisory pre-flight seat pick | `metewright pick [--providers a,b] [--workload design|build|validate|review] [--model-tier T] [--json]`; `--command` prints the picked seat's `partyline.command + unrestricted_args` launch string | `POST /v1/pick` | `pick_capacity(...)` |
@@ -94,6 +95,7 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | File | Covers |
 | --- | --- |
 | `prd.md` | product requirements, scope/non-scope |
+| `competitive-analysis-and-roadmap.md` | competitive landscape, product vision, prioritized roadmap (Dec 2026 strategy paper) |
 | `operator-quickstart.md` | install/upgrade/configure, support boundary |
 | `observation-contract.md` | `metewright.observation.v1` schema + journal semantics |
 | `http-api.md` | every `/v1` route, auth, caching, error envelope |
@@ -105,6 +107,8 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | `alerts.md` | seat-state transition alerts: classes, config, sinks, payload, retry |
 | `local-compute.md` | `local_compute` signal, node-bound local-model seats, `min_vram_bytes` pick |
 | `allocation-leases.md` | pick/lease lifecycle + consumption attribution |
+| `consumer-integration.md` | orchestrator-neutral consumer contract (pick → lease → consumption/fit → release); reference client `examples/consumers/` |
+| `consumer-conformance.md` | conformance kit (`python -m metewright.conformance`): ten contract clauses, adapter seam, report format; validator `scripts/validate/consumer_conformance.py` |
 | `validation-metrics.md` | derivation/prediction validation methodology |
 | `reset-time-extraction.md` | quota-window reset parsing |
 | `security-privacy-baseline.md` | loopback default, auth split, sanitization |

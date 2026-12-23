@@ -127,14 +127,20 @@ def _float_option(options: dict, key: str, default: float) -> float:
         return default
 
 
+def _identity_account(options: dict) -> str | None:
+    account = options.get("account")
+    return account if isinstance(account, str) and account else None
+
+
 def base_observation(options: dict, signal: dict, provenance_kind: str, source: str) -> dict:
     observed_at = options.get("observed_at") or utc_now()
     capture_nonce = options.get("capture_nonce") or uuid.uuid4().hex
+    account = _identity_account(options)
     key_material = json.dumps(
         {
             "source": source,
             "provider": options.get("provider") or "unknown",
-            "account": options.get("account") or "unknown",
+            "account": account,
             "seat": options.get("seat") or "unknown",
             "observed_at": observed_at,
             "capture_nonce": capture_nonce,
@@ -149,7 +155,7 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
         "idempotency_key": f"{source}/{key_hash}",
         "identity": {
             "provider": options.get("provider") or "unknown",
-            "account": options.get("account") or "unknown",
+            "account": account,
             "seat": options.get("seat") or "unknown",
             "observer": {"node": options.get("node"), "harness": options.get("harness")},
         },
@@ -194,6 +200,144 @@ def failure_observation(
         provenance,
         source,
     )
+
+
+# --- rate-limit capacity class (gh-153) -------------------------------------
+# Providers expose RPM/TPM ceilings in response headers. Three header
+# families are recognised; every value is numeric/time metadata, never a
+# credential, so nothing here needs redaction beyond dropping unknown headers.
+#   GitHub-style:    x-ratelimit-{limit,remaining,used,reset}         (requests)
+#   OpenAI-style:    x-ratelimit-{limit,remaining,reset}-{requests,tokens}
+#   Anthropic-style: anthropic-ratelimit-{requests,tokens}-{limit,remaining,reset}
+# `retry-after` on a 429 with no explicit remaining count is recorded as an
+# at-ceiling `requests` reading (remaining=0) resetting after the delay.
+_RATE_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+
+
+def _rate_reset_at(value, observed: datetime) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        number = None
+    if number is not None:
+        if number >= 1_000_000_000_000:  # epoch milliseconds
+            moment = datetime.fromtimestamp(number / 1000, UTC)
+        elif number >= 1_000_000_000:  # epoch seconds
+            moment = datetime.fromtimestamp(number, UTC)
+        else:  # relative seconds
+            moment = observed + timedelta(seconds=number)
+        return moment.isoformat(timespec="seconds").replace("+00:00", "Z")
+    parts = _RATE_DURATION_PART.findall(text)
+    if parts and "".join(n + u for n, u in parts) == text:
+        scale = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
+        seconds = sum(float(n) * scale[u] for n, u in parts)
+        return (observed + timedelta(seconds=seconds)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _rate_number(value):
+    if value is None:
+        return None
+    try:
+        number = float(str(value).strip())
+    except ValueError:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def parse_rate_limit_headers(headers, *, observed_at: str | None = None, rate_limited: bool = False) -> list[dict]:
+    """Normalise provider rate-limit headers into `rate_limit` fact dicts.
+
+    Returns ``[{"unit", "limit", "remaining", "used", "reset_at", "retry_after_seconds"}]``,
+    one per unit (requests/tokens) found. Missing values stay None — never guessed.
+    """
+    if not headers:
+        return []
+    lowered = {str(k).lower(): v for k, v in dict(headers.items() if hasattr(headers, "items") else headers).items()}
+    observed = datetime.fromisoformat((observed_at or utc_now()).replace("Z", "+00:00")).astimezone(UTC)
+    readings = {}
+
+    def put(unit, field, raw):
+        if raw is None:
+            return
+        entry = readings.setdefault(unit, {})
+        entry[field] = _rate_reset_at(raw, observed) if field == "reset_at" else _rate_number(raw)
+
+    for unit in ("requests", "tokens"):
+        for field in ("limit", "remaining", "reset"):
+            target = "reset_at" if field == "reset" else field
+            put(unit, target, lowered.get(f"x-ratelimit-{field}-{unit}"))
+            put(unit, target, lowered.get(f"anthropic-ratelimit-{unit}-{field}"))
+    if not readings and any(f"x-ratelimit-{f}" in lowered for f in ("limit", "remaining")):
+        put("requests", "limit", lowered.get("x-ratelimit-limit"))
+        put("requests", "remaining", lowered.get("x-ratelimit-remaining"))
+        put("requests", "used", lowered.get("x-ratelimit-used"))
+        put("requests", "reset_at", lowered.get("x-ratelimit-reset"))
+    retry_after = _rate_number(lowered.get("retry-after"))
+    if rate_limited and retry_after is not None:
+        entry = readings.setdefault("requests", {})
+        entry.setdefault("remaining", 0)
+        if entry.get("reset_at") is None:
+            entry["reset_at"] = _rate_reset_at(retry_after, observed)
+        entry["retry_after_seconds"] = retry_after
+    result = []
+    for unit, entry in sorted(readings.items()):
+        if entry.get("remaining") is None and entry.get("used") is None:
+            continue
+        result.append(
+            {
+                "unit": unit,
+                "limit": entry.get("limit"),
+                "remaining": entry.get("remaining"),
+                "used": entry.get("used"),
+                "reset_at": entry.get("reset_at"),
+                "retry_after_seconds": entry.get("retry_after_seconds"),
+            }
+        )
+    return result
+
+
+def rate_limit_observations(
+    options: dict,
+    source: str,
+    headers,
+    *,
+    rate_limited: bool = False,
+    provenance: str = "probe",
+    window_duration: str | None = None,
+) -> list[dict]:
+    """`rate_limit` observations from provider response headers (empty when none exposed)."""
+    observed_at = options.get("observed_at") or utc_now()
+    observations = []
+    for reading in parse_rate_limit_headers(headers, observed_at=observed_at, rate_limited=rate_limited):
+        facts = {key: reading[key] for key in ("limit", "remaining", "used", "reset_at")}
+        if reading["retry_after_seconds"] is not None:
+            facts["retry_after_seconds"] = reading["retry_after_seconds"]
+        observations.append(
+            base_observation(
+                {**options, "observed_at": observed_at},
+                {
+                    "type": "rate_limit",
+                    "unit": reading["unit"],
+                    "window": {"kind": "rolling", "duration": window_duration},
+                    "facts": facts,
+                },
+                provenance,
+                source,
+            )
+        )
+    return observations
 
 
 class FixtureProbe(Probe):
@@ -1289,7 +1433,8 @@ class CopilotInternalUserProbe(Probe):
             )
         except CopilotRateLimitedError as exc:
             return ProbeResult(
-                [failure_observation(options, self.name, "rate_limited", str(exc))],
+                [failure_observation(options, self.name, "rate_limited", str(exc))]
+                + rate_limit_observations(options, self.name, getattr(exc, "headers", None), rate_limited=True),
                 "error",
                 "rate_limited",
                 str(exc),
@@ -1328,7 +1473,9 @@ class CopilotInternalUserProbe(Probe):
             if exc.code in {401, 403}:
                 raise CopilotAuthError(f"GitHub rejected the Copilot token (HTTP {exc.code}) from {source}") from exc
             if exc.code == 429:
-                raise CopilotRateLimitedError("GitHub rate-limited the Copilot user request") from exc
+                error = CopilotRateLimitedError("GitHub rate-limited the Copilot user request")
+                error.headers = exc.headers
+                raise error from exc
             raise ValueError(f"Copilot user request failed with HTTP {exc.code}") from exc
         try:
             return json.loads(body)
@@ -1509,10 +1656,16 @@ class DevinUsageProbe(Probe):
     """Devin seat quota via the internal Connect RPC SeatManagementService/
     GetUserStatus (gh-125). Reads the local `devin auth login` session —
     credentials.toml windsurf_api_key, DEVIN_API_KEY, or explicit options —
-    and maps planStatus quota percentages into quota_usage windows. The RPC is
+    and maps planStatus quota surfaces into quota_usage windows. The RPC is
     a non-generative read; the session token is sent only inside Connect
-    metadata, never persisted. Daily/weekly percent windows follow the
-    provider's own contract (hideDailyQuota folds daily into weekly)."""
+    metadata, never persisted. Percent windows are extracted generically —
+    every <period>QuotaRemainingPercent field (daily/weekly today; the free
+    tier's short-cycle bucket and any future period map without probe
+    changes) — with a measured reset_in_seconds so the real cadence is
+    visible even when the field is named "daily". hideDailyQuota folds the
+    daily value into weekly; hideWeeklyQuota is honored symmetrically
+    (gh-183). ACU/dollar limits and credit pools emit their own windows;
+    the -1 sentinel in credit fields means "no balance", not zero."""
 
     name = "devin-usage-probe"
     version = "0.1.0"
@@ -1561,7 +1714,8 @@ class DevinUsageProbe(Probe):
             )
         except DevinRateLimitedError as exc:
             return ProbeResult(
-                [failure_observation(options, self.name, "rate_limited", str(exc))],
+                [failure_observation(options, self.name, "rate_limited", str(exc))]
+                + rate_limit_observations(options, self.name, getattr(exc, "headers", None), rate_limited=True),
                 "error",
                 "rate_limited",
                 str(exc),
@@ -1612,7 +1766,9 @@ class DevinUsageProbe(Probe):
             if exc.code in {401, 403}:
                 raise DevinAuthError(f"Devin rejected the session key (HTTP {exc.code}) from {source}") from exc
             if exc.code == 429:
-                raise DevinRateLimitedError("Devin rate-limited the user-status request") from exc
+                error = DevinRateLimitedError("Devin rate-limited the user-status request")
+                error.headers = exc.headers
+                raise error from exc
             raise ValueError(f"Devin user-status request failed with HTTP {exc.code}") from exc
         try:
             return json.loads(body)
@@ -1649,53 +1805,151 @@ class DevinUsageProbe(Probe):
         plan_info = plan_info if isinstance(plan_info, dict) else {}
         plan_name = plan_info.get("planName") if isinstance(plan_info.get("planName"), str) else None
         hide_daily = plan_info.get("hideDailyQuota") is True
+        hide_weekly = plan_info.get("hideWeeklyQuota") is True
         plan_facts = {
             "plan_name": plan_name,
+            "teams_tier": plan_info.get("teamsTier"),
             "billing_strategy": plan_info.get("billingStrategy"),
             "plan_start": plan_status.get("planStart"),
             "plan_end": plan_status.get("planEnd"),
+            "pro": user_status.get("pro"),
+            "top_up_status": plan_status.get("topUpStatus"),
+            "grace_period_status": plan_status.get("gracePeriodStatus"),
         }
 
-        daily_remaining = self._number(plan_status.get("dailyQuotaRemainingPercent"))
-        weekly_remaining = self._number(plan_status.get("weeklyQuotaRemainingPercent"))
-        daily_reset = self._unix_to_iso(plan_status.get("dailyQuotaResetAtUnix")) if not hide_daily else None
-        weekly_reset = self._unix_to_iso(plan_status.get("weeklyQuotaResetAtUnix"))
+        now_ts = time.time()
+
+        def _num(value):
+            n = self._number(value)
+            if n is None and isinstance(value, str):
+                try:
+                    n = float(value)
+                except ValueError:
+                    n = None
+            return n
+
+        def _reset_of(period: str):
+            unix = _num(plan_status.get(f"{period}QuotaResetAtUnix"))
+            if unix is None:
+                return None, None
+            return self._unix_to_iso(unix), max(0, int(unix - now_ts))
+
+        # Every <period>QuotaRemainingPercent field is a quota window — the
+        # provider adds periods (e.g. the free tier's short-cycle bucket)
+        # without needing a probe change. A period hidden via hide_*_quota is
+        # skipped; a hidden daily's reported value stands in for weekly.
+        _PERIOD_DURATIONS = {"hourly": "PT1H", "daily": "P1D", "weekly": "P1W", "monthly": "P1M"}
+        # window.kind is a schema enum (rolling/daily/weekly/monthly/billing_period);
+        # sub-day or unknown periods are rolling windows — the real period name
+        # stays accurate in facts.limit_kind and window duration.
+        _PERIOD_WINDOW_KINDS = {"daily": "daily", "weekly": "weekly", "monthly": "monthly"}
+        hidden = {p for p, flag in (("daily", hide_daily), ("weekly", hide_weekly)) if flag}
+        remaining_windows = {}
+        for key, value in plan_status.items():
+            match = re.fullmatch(r"([a-z]+)QuotaRemainingPercent", key)
+            if match:
+                remaining = _num(value)
+                if remaining is not None:
+                    remaining_windows[match.group(1)] = remaining
+        if "weekly" not in remaining_windows and hide_daily and "daily" in remaining_windows:
+            remaining_windows["weekly"] = remaining_windows["daily"]
 
         observations = []
         exhausted = False
-        if not hide_daily and daily_remaining is not None:
+        for period in sorted(remaining_windows):
+            if period in hidden:
+                continue
+            remaining = remaining_windows[period]
+            reset_iso, reset_seconds = _reset_of(period)
             observations.append(
                 _quota_window_obs(
                     options,
                     self.name,
-                    duration="P1D",
-                    limit_kind="daily",
-                    used=100.0 - daily_remaining,
+                    duration=_PERIOD_DURATIONS.get(period),
+                    limit_kind=period,
+                    used=100.0 - remaining,
                     limit=100.0,
-                    reset_at=daily_reset,
-                    window_kind="daily",
-                    extra_facts={**plan_facts, "remaining_percent": daily_remaining},
+                    reset_at=reset_iso,
+                    window_kind=_PERIOD_WINDOW_KINDS.get(period, "rolling"),
+                    extra_facts={
+                        **plan_facts,
+                        "remaining_percent": remaining,
+                        "reset_in_seconds": reset_seconds,
+                    },
                 )
             )
-            exhausted = exhausted or daily_remaining <= 0
-        # Devin hides the daily bucket on some plans; the reported remaining
-        # percent then represents the weekly window instead.
-        weekly_value = weekly_remaining if weekly_remaining is not None else (daily_remaining if hide_daily else None)
-        if weekly_value is not None:
+            exhausted = exhausted or remaining <= 0
+
+        # ACU/dollar plan limits — self-serve plans may meter ACUs instead of
+        # (or alongside) percent windows. Only a positive limit is a window;
+        # consumed/limit pairs emit used vs limit.
+        for limit_field, consumed_field, kind, unit in (
+            ("acuLimit", "acuConsumed", "acu", "acu"),
+            ("primaryAcuLimit", "acuConsumed", "acu_primary", "acu"),
+            ("dollarsLimit", "acuConsumed", "dollars", "usd"),
+            ("primaryDollarsLimit", "acuConsumed", "dollars_primary", "usd"),
+        ):
+            limit = _num(plan_status.get(limit_field))
+            if limit is None or limit <= 0:
+                continue
+            consumed = _num(plan_status.get(consumed_field))
             observations.append(
                 _quota_window_obs(
                     options,
                     self.name,
-                    duration="P1W",
-                    limit_kind="weekly",
-                    used=100.0 - weekly_value,
-                    limit=100.0,
-                    reset_at=weekly_reset,
-                    window_kind="weekly",
-                    extra_facts={**plan_facts, "remaining_percent": weekly_value},
+                    duration="P1M",
+                    limit_kind=kind,
+                    used=consumed if consumed is not None else 0.0,
+                    limit=limit,
+                    reset_at=None,
+                    unit=unit,
+                    window_kind="billing_period",
+                    extra_facts={**plan_facts},
                 )
             )
-            exhausted = exhausted or weekly_value <= 0
+
+        # Credit pools: sentinel -1 means "not a balance" — only real pools emit.
+        credit_pools = {
+            k: v
+            for k, v in (
+                ("prompt", _num(plan_status.get("availablePromptCredits"))),
+                ("flow", _num(plan_status.get("availableFlowCredits"))),
+                ("flex", _num(plan_status.get("availableFlexCredits"))),
+            )
+            if v is not None and v >= 0
+        }
+        if credit_pools:
+            used_credits = {
+                k: v
+                for k, v in (
+                    ("used_prompt_credits", _num(plan_status.get("usedPromptCredits"))),
+                    ("used_flow_credits", _num(plan_status.get("usedFlowCredits"))),
+                    ("used_flex_credits", _num(plan_status.get("usedFlexCredits"))),
+                )
+                if v is not None
+            }
+            total = sum(credit_pools.values())
+            observations.append(
+                _quota_window_obs(
+                    options,
+                    self.name,
+                    duration="P1M",
+                    limit_kind="credit_balance",
+                    used=0.0,
+                    limit=total,
+                    reset_at=None,
+                    unit="credits",
+                    window_kind="billing_period",
+                    extra_facts={
+                        **plan_facts,
+                        "available_prompt_credits": credit_pools.get("prompt"),
+                        "available_flow_credits": credit_pools.get("flow"),
+                        "available_flex_credits": credit_pools.get("flex"),
+                        **{k: v for k, v in used_credits.items()},
+                    },
+                )
+            )
+            exhausted = exhausted or total <= 0
 
         overage_micros = plan_status.get("overageBalanceMicros")
         if isinstance(overage_micros, (int, float, str)) and not isinstance(overage_micros, bool):
@@ -2030,16 +2284,19 @@ def _seat_state_obs(options: dict, probe_name: str, state: str, reason: str, ext
 
 
 def _binding_reset(observations: list[dict]) -> str | None:
-    """Latest reset_at among quota windows reporting exhaustion — a seat is
+    """Latest reset_at among metered windows reporting exhaustion — a seat is
     only as usable as its last-recovering spent window. None when no spent
     window carries a reset."""
     resets = []
     for obs in observations:
         signal = obs.get("signal") or {}
-        if signal.get("type") != "quota_usage":
+        if signal.get("type") not in {"quota_usage", "cost_budget"}:
             continue
         facts = signal.get("facts") or {}
-        used, limit, remaining = facts.get("used"), facts.get("limit"), facts.get("remaining")
+        if signal.get("type") == "cost_budget":
+            used, limit, remaining = facts.get("spent"), facts.get("cap"), None
+        else:
+            used, limit, remaining = facts.get("used"), facts.get("limit"), facts.get("remaining")
         spent = (isinstance(remaining, (int, float)) and remaining <= 0) or (
             isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit > 0 and used >= limit
         )
@@ -2137,6 +2394,18 @@ class ApiQuotaCliProbe(CliStatusProbe):
             return self._api_map(payload, options)
         return self._api_fetch_live(options)
 
+    def discover(self, options: dict) -> dict:
+        # Dual-surface fixtures also satisfy discovery: a recorded api or cli
+        # response means collect() has real data to work with even when the
+        # binary is absent — without this, fixture-driven validation passes
+        # only on hosts that happen to have the CLI installed.
+        base = self.name.replace("-", "_")
+        given = [options.get(f"{base}_api_recorded_response"), options.get(f"{base}_cli_recorded_response")]
+        fixtures = [p for p in given if p]
+        if fixtures:
+            return {"available": any(Path(p).is_file() for p in fixtures), "detail": "recorded response fixture"}
+        return super().discover(options)
+
 
 class CursorUsageProbe(ApiQuotaCliProbe):
     name = "cursor-usage-probe"
@@ -2222,15 +2491,22 @@ class CursorUsageProbe(ApiQuotaCliProbe):
             if not isinstance(spend, (int, float)) or not isinstance(limit_d, (int, float)) or limit_d <= 0:
                 continue
             obs.append(
-                _quota_window_obs(
+                base_observation(
                     options,
+                    {
+                        "type": "cost_budget",
+                        "unit": "usd",
+                        "window": {"kind": "billing_period", "duration": "P1M"},
+                        "facts": {
+                            "spent": round(float(spend) / 100.0, 3),
+                            "cap": round(float(limit_d), 3),
+                            "currency": "USD",
+                            "reset_at": None,
+                            "label": "team_cycle_spend",
+                        },
+                    },
+                    "probe",
                     self.name,
-                    duration="P1M",
-                    limit_kind="cycle_spend",
-                    used=spend / 100.0,
-                    limit=float(limit_d),
-                    reset_at=None,
-                    unit="usd",
                 )
             )
             if spend / 100.0 >= float(limit_d):

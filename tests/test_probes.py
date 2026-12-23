@@ -30,6 +30,24 @@ def states(result):
     return [o["signal"]["facts"]["state"] for o in result.observations]
 
 
+def test_base_observation_account_identity_matches_config_semantics():
+    signal = {"type": "seat_state", "facts": {"state": "available"}}
+    accountless = probes.base_observation(
+        {"provider": "p", "seat": "s", "observed_at": "2026-01-01T00:00:00Z", "capture_nonce": "n"},
+        signal,
+        "probe",
+        "test",
+    )
+    explicit = probes.base_observation(
+        {"provider": "p", "account": "a", "seat": "s", "observed_at": "2026-01-01T00:00:00Z", "capture_nonce": "n"},
+        signal,
+        "probe",
+        "test",
+    )
+    assert accountless["identity"]["account"] is None
+    assert explicit["identity"]["account"] == "a"
+
+
 # ---- Kilo (CliStatusProbe, `kilo auth list` -> N credentials) ---------------
 
 
@@ -519,8 +537,11 @@ def test_cursor_api_team_spend(tmp_path):
             ]
         },
     )
-    facts = quota_windows(result)
-    assert len(facts) == 1 and facts[0]["used"] == 24.5 and facts[0]["limit"] == 100
+    budgets = [o["signal"]["facts"] for o in result.observations if o["signal"]["type"] == "cost_budget"]
+    assert len(budgets) == 1
+    assert budgets[0]["spent"] == 24.5 and budgets[0]["cap"] == 100
+    assert budgets[0]["currency"] == "USD" and budgets[0]["label"] == "team_cycle_spend"
+    assert not quota_windows(result)
     assert seat(result) == "available"
 
 
@@ -1267,3 +1288,110 @@ def test_claude_inactive_spent_window_does_not_exhaust(tmp_path):
     )
     assert result.status == "ok"
     assert seat(result) == "available"
+
+
+def test_parse_rate_limit_headers_families():
+    from metewright.probes import parse_rate_limit_headers
+
+    observed = "2026-12-19T00:00:00Z"
+    openai = parse_rate_limit_headers(
+        {
+            "x-ratelimit-limit-requests": "60",
+            "x-ratelimit-remaining-requests": "59",
+            "x-ratelimit-reset-requests": "1s",
+            "x-ratelimit-limit-tokens": "150000",
+            "x-ratelimit-remaining-tokens": "0",
+            "x-ratelimit-reset-tokens": "6m0s",
+        },
+        observed_at=observed,
+    )
+    assert [(r["unit"], r["remaining"], r["reset_at"]) for r in openai] == [
+        ("requests", 59, "2026-12-19T00:00:01Z"),
+        ("tokens", 0, "2026-12-19T00:06:00Z"),
+    ]
+    anthropic = parse_rate_limit_headers(
+        {"anthropic-ratelimit-requests-limit": "50", "anthropic-ratelimit-requests-remaining": "3",
+         "anthropic-ratelimit-requests-reset": "2026-12-19T00:01:00Z"},
+        observed_at=observed,
+    )
+    assert anthropic[0]["limit"] == 50 and anthropic[0]["reset_at"] == "2026-12-19T00:01:00Z"
+    github = parse_rate_limit_headers(
+        {"X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "4999", "X-RateLimit-Used": "1",
+         "X-RateLimit-Reset": "1797000000"},
+        observed_at=observed,
+    )
+    assert github[0]["used"] == 1 and github[0]["reset_at"].endswith("Z")
+    assert parse_rate_limit_headers({"Retry-After": "30"}, observed_at=observed) == []
+    retry = parse_rate_limit_headers({"Retry-After": "30"}, observed_at=observed, rate_limited=True)
+    assert retry[0]["remaining"] == 0 and retry[0]["reset_at"] == "2026-12-19T00:00:30Z"
+# ---- gh-183: Devin free-tier surface — generic windows + ACU/credits ----
+
+
+def _devin_payload(plan_status, *, pro=True, plan_name="Pro"):
+    return {
+        "userStatus": {
+            "pro": pro,
+            "planStatus": {"planInfo": {"planName": plan_name, **plan_status.pop("planInfo", {})}, **plan_status},
+        }
+    }
+
+
+def test_devin_free_tier_measured_cadence_and_acu():
+    from metewright.probes import DevinUsageProbe
+
+    reset_unix = int(__import__("time").time()) + 1800
+    payload = _devin_payload(
+        {
+            "planInfo": {"hideWeeklyQuota": True, "teamsTier": "TEAMS_TIER_DEVIN_FREE"},
+            "dailyQuotaRemainingPercent": 35,
+            "dailyQuotaResetAtUnix": str(reset_unix),
+            "acuConsumed": 4.5,
+            "acuLimit": 8,
+            "availablePromptCredits": -1,
+        },
+        pro=False,
+        plan_name="Free",
+    )
+    obs = DevinUsageProbe()._map_payload(payload, {"provider": "devin", "seat": "primary"})
+    windows = {o["signal"]["facts"]["limit_kind"]: o["signal"] for o in obs if o["signal"]["type"] == "quota_usage"}
+    assert set(windows) == {"daily", "acu"}, f"windows: {sorted(windows)}"
+    daily = windows["daily"]["facts"]
+    assert daily["used"] == 65.0 and daily["plan_name"] == "Free" and daily["pro"] is False
+    assert 1700 <= daily["reset_in_seconds"] <= 1800
+    acu = windows["acu"]["facts"]
+    assert acu["used"] == 4.5 and acu["limit"] == 8.0 and windows["acu"]["unit"] == "acu"
+
+
+def test_devin_generic_period_maps_with_schema_legal_window_kind():
+    from metewright.probes import DevinUsageProbe
+
+    payload = _devin_payload(
+        {
+            "hourlyQuotaRemainingPercent": 80,
+            "hourlyQuotaResetAtUnix": str(int(__import__("time").time()) + 900),
+        }
+    )
+    obs = DevinUsageProbe()._map_payload(payload, {"provider": "devin", "seat": "primary"})
+    hourly = [o for o in obs if o["signal"]["facts"].get("limit_kind") == "hourly"]
+    assert len(hourly) == 1
+    signal = hourly[0]["signal"]
+    assert signal["facts"]["used"] == 20.0
+    assert signal["window"]["duration"] == "PT1H"
+    assert signal["window"]["kind"] == "rolling"  # schema enum has no hourly kind
+
+
+def test_devin_credit_sentinel_negative_one_is_no_balance():
+    from metewright.probes import DevinUsageProbe
+
+    payload = _devin_payload({"weeklyQuotaRemainingPercent": 90, "availablePromptCredits": -1})
+    obs = DevinUsageProbe()._map_payload(payload, {"provider": "devin", "seat": "primary"})
+    kinds = {o["signal"]["facts"].get("limit_kind") for o in obs}
+    assert "credit_balance" not in kinds
+
+    payload["userStatus"]["planStatus"]["availablePromptCredits"] = 42.5
+    payload["userStatus"]["planStatus"]["usedPromptCredits"] = 7.5
+    obs = DevinUsageProbe()._map_payload(payload, {"provider": "devin", "seat": "primary"})
+    windows = {o["signal"]["facts"]["limit_kind"]: o["signal"] for o in obs if o["signal"]["type"] == "quota_usage"}
+    credit = windows["credit_balance"]
+    assert credit["facts"]["limit"] == 42.5 and credit["unit"] == "credits"
+    assert credit["facts"]["used_prompt_credits"] == 7.5

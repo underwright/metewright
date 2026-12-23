@@ -1,0 +1,239 @@
+{
+  "schema_version": "metewright.simulator-fixture.v1",
+  "name": "healthy-window",
+  "description": "Two claude seats with headroom in a 5h window. Both are routable; the forecast has a measured burn rate for alpha.",
+  "seed": 1189,
+  "config": {
+    "schema_version": "metewright.config.v1",
+    "seats": [
+      {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha",
+        "capabilities": {
+          "model_tier": "heavy"
+        }
+      },
+      {
+        "provider": "claude",
+        "account": "work",
+        "seat": "beta",
+        "capabilities": {
+          "model_tier": "heavy"
+        }
+      }
+    ]
+  },
+  "observations": [
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "healthy-alpha-1000",
+      "idempotency_key": "healthy/alpha/1000",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T10:00:00Z",
+      "stale_after": "2026-12-19T11:30:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 0,
+          "limit": 100,
+          "reset_at": "2026-12-19T16:00:00Z"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "healthy-alpha-1100",
+      "idempotency_key": "healthy/alpha/1100",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:00:00Z",
+      "stale_after": "2026-12-19T13:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 2,
+          "limit": 100,
+          "reset_at": "2026-12-19T16:00:00Z"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "healthy-alpha-1155",
+      "idempotency_key": "healthy/alpha/1155",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:55:00Z",
+      "stale_after": "2026-12-19T13:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 10,
+          "limit": 100,
+          "reset_at": "2026-12-19T16:00:00Z"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "healthy-beta-1155",
+      "idempotency_key": "healthy/beta/1155",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "beta",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:55:00Z",
+      "stale_after": "2026-12-19T13:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 20,
+          "limit": 100,
+          "reset_at": "2026-12-19T16:00:00Z"
+        }
+      }
+    }
+  ],
+  "trace": [
+    {
+      "id": "availability-alpha",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha"
+      },
+      "depends_on": [
+        "claude/work/alpha"
+      ]
+    },
+    {
+      "id": "availability-beta",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "beta"
+      },
+      "depends_on": [
+        "claude/work/beta"
+      ]
+    },
+    {
+      "id": "pick-heavy",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "pick",
+      "args": {
+        "requirements": {
+          "model_tier": "heavy"
+        }
+      },
+      "depends_on": [
+        "claude/work/alpha",
+        "claude/work/beta"
+      ]
+    },
+    {
+      "id": "forecast-24h",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "forecast",
+      "args": {
+        "horizon_seconds": 86400
+      },
+      "depends_on": [
+        "claude/work/alpha",
+        "claude/work/beta"
+      ]
+    }
+  ],
+  "expected": {
+    "availability-alpha": {
+      "state": "available",
+      "reset_at": "2026-12-19T16:00:00Z",
+      "fresh": true
+    },
+    "availability-beta": {
+      "state": "available",
+      "reset_at": "2026-12-19T16:00:00Z",
+      "fresh": true
+    },
+    "pick-heavy": {
+      "ranked": [
+        {
+          "identity": "claude/work/alpha",
+          "state": "available"
+        },
+        {
+          "identity": "claude/work/beta",
+          "state": "available"
+        }
+      ],
+      "excluded": {},
+      "allocation_id": null
+    },
+    "forecast-24h": {
+      "claude/work/alpha": {
+        "state": "available",
+        "projected_exhausted_at": null
+      },
+      "claude/work/beta": {
+        "state": "available",
+        "projected_exhausted_at": null
+      }
+    }
+  }
+}

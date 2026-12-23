@@ -20,10 +20,13 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `credits_depleted`, both with `at: null`, versus `window_reset`). The
   seat-level `reset_at` is the earliest upcoming reset among the freshest, strongest evidence
   tier for the derived state — deterministic, not iteration-order-dependent.
-  `fleet.cost` rolls up declared `plan.billing` metadata: `seats_priced`,
-  `monthlyized` (per-currency monthly-equivalent spend; `weekly` × 52/12,
-  `annual` / 12, `monthly` as-is; `one_time`/`free` excluded), and
-  `next_billing_events` (upcoming `renews_at` sorted soonest-first, max 10).
+  Registry-disabled seats remain in this inventory with `state: disabled`,
+  `disabled: true`, declared `seat-registry` provenance, and
+  `availability.basis: operator_disabled`; they do not disappear silently.
+  `fleet.cost` rolls up declared `plan.billing` metadata for non-disabled seats:
+  `seats_priced`, `monthlyized` (per-currency monthly-equivalent spend;
+  `weekly` × 52/12, `annual` / 12, `monthly` as-is; `one_time`/`free` excluded),
+  and `next_billing_events` (upcoming `renews_at` sorted soonest-first, max 10).
   It is arithmetic over declared plan data, not observed evidence.
 - `POST /v1/agents/status` — Underwright-facing readiness for an explicit required list of
   `harness@node` agents mapped to `(provider, account, seat)`. Returns `metewright.agents-status.v1`
@@ -40,22 +43,34 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `window` (default `6h`, same duration syntax as `horizon`, ≤30d) sets the lookback window the burn trend is
   computed over; each seat's inference echoes the applied `window_seconds`. Shorter windows react faster to
   recent usage but need denser evidence — too-narrow windows return no projection rather than a fabricated one.
+  Each seat's facts include `rate_limit` (`status`, `remaining_ratio`, `reset_at`, `windows`); an at-ceiling
+  rate window inside the horizon adds a `rate_limit_window_reset` timeline event and an assumption noting the
+  seat is rate-limited (not quota-exhausted).
 - `GET /v1/metrics` — derived validation metrics (`metewright.metrics.v1`) computed from the
   live store: forecast accuracy by confidence, decision freshness, reset-window utilization,
   and allocation calibration. Metrics without sufficient evidence report
   `status: unmeasurable` with a reason — never fabricated zeros. Equivalent to
-  `metewright metrics --db` over HTTP; see `validation-metrics.md`.
+  `metewright metrics --db` over HTTP; see `validation-metrics.md`. Cost scales
+  with journal size on the first read after startup; repeat reads reuse the
+  decoded-payload cache (below).
 - `POST /v1/pick` — advisory pre-flight allocation. Candidates are ranked from configured
   capability metadata, current state, freshness, topology, active lease reservations, and estimated
   cost fit. Without `lease`, the response is advisory only. With `lease`, the request is a write
   operation that attempts to issue a short-lived capacity lease carrying a stable `allocation_id`.
+  Each candidate's facts carry `rate_limit` (`status` `at_ceiling`/`headroom`/`stale`/`unknown`,
+  `remaining_ratio`, `reset_at`, per-window detail) and inference reasons include `rate_limit_<status>`.
+  A seat at an RPM/TPM ceiling derives `constrained` and takes an additional score penalty, so it ranks
+  below an otherwise-equal seat with rate headroom. Stale/absent rate evidence is score-neutral — never
+  counted as headroom.
 - `GET /v1/allocations/{allocation_id}` — query lease facts and consumption attribution by allocation ID.
 - `POST /v1/allocations/{allocation_id}/release` — idempotently release an active lease.
 - `POST /v1/allocations/{allocation_id}/consumption` — append actual incremental consumption, including zero.
 - `POST /v1/allocations/{allocation_id}/fit` — journal an orchestrator-reported fit/outcome signal
   (`capability_signal`, foreign provenance) for the allocation's seat; it nudges pick ranking only (gh-158).
 - `GET /v1/seats` — enumerate configured + observed seat identities with current state,
-  per-window `windows`, freshness, and `latest_observed_at` (schema `metewright.seats.v1`).
+  per-window `windows`, freshness, `disabled`, and `latest_observed_at` (schema
+  `metewright.seats.v1`). Like `/v1/status`, this inventory keeps registry-disabled
+  seats visible as `disabled`; forecast and pick remain active-capacity surfaces and exclude them.
 - `GET /v1/seats/{provider}/{seat}/series` — one usage series per quota window
   (`metewright.series.v1`). Query params: `account`, `window` (filter to one series),
   `from`/`to` (ISO-8601 bounds on `observed_at`), `bucket` (downsample interval like
@@ -82,24 +97,43 @@ The v1 surface is intentionally small and orchestrator-neutral:
   (positive int, seats covered). Registry seats union with `config.json` seats across
   status/seats/pick/forecast; registry fields win per key. 201 created / 200
   updated; the seat accepts observations immediately and survives restarts.
+  The source-of-truth split is deliberate: probe bindings live in `config.json`,
+  while mutable capabilities/plan/lifecycle overrides live in the registry and
+  win per key. `source` on read models (`config`, `registry`, or
+  `config+registry`) makes that overlay visible rather than silently diverging.
+  Collection itself still comes from probe bindings in `config.json`: the
+  response includes `collecting` plus a human-readable `collection_note` so an
+  unbound registration cannot look like an active collector. An explicit
+  `disabled: true` filters the seat out of subsequent collection cycles while
+  keeping it visible as `disabled` in `/v1/status` and `/v1/seats`;
+  `disabled: false` re-enables it. Omitting `disabled` leaves the current
+  registry state unchanged.
 - `GET /v1/seats/{provider}/{seat}?account=` — seat detail: merged
   config+registry fields (`capabilities`, `plan`, `disabled`, `source`,
   `registered_at`, `updated_at`).
 - `DELETE /v1/seats/{provider}/{seat}?account=` — decommission (write-gated).
   A registry-only seat with zero observations is hard-deleted; anything else
-  (journal history or config-defined) is soft-disabled — it leaves the
-  status/seats/forecast/pick enumerations while `/v1/history` and series stay
-  queryable. `config.json` remains the boot source and is never rewritten.
+  (journal history or config-defined) is soft-disabled — `/v1/status` and
+  `/v1/seats` keep it visible with `state: disabled` and `disabled: true`,
+  while forecast/pick exclude it as active capacity and `/v1/history` plus
+  series stay queryable. The collector observes the registry flag and stops
+  probing that seat on a subsequent cycle. `config.json` remains the boot
+  source and is never rewritten by this route.
 - `POST /v1/observations/annotate` — attach an operator note to an existing
   `observation_id` (write-gated); unknown ids return 404. Notes appear on
   `/v1/history` readings.
 - `GET /v1/quotas` — current per-seat quota windows and derived state from
   journaled evidence (`metewright.quotas.v1`). Rows are the same
-  display-oriented lines `metewright quotas` prints. Rows carry `type`:
-  `quota` rows use `reset_at` and have `expires_at: "-"`, while `credit`
-  rows use `expires_at` and keep `reset_at: "-"` so expiry is never mistaken
-  for quota recovery. The embedded `status` document carries structured
-  per-seat detail. Read-gated; this reads the journal and never runs probes.
+  display-oriented lines `metewright quotas` prints; the embedded `status`
+  document carries structured per-seat detail. Read-gated; this reads the
+  journal and never runs probes. Rows carry `type`: `quota` rows use
+  `reset_at` and have `expires_at: "-"`, while `credit` rows use
+  `expires_at` and keep `reset_at: "-"` so expiry is never mistaken for
+  quota recovery. Rate-limit (RPM/TPM) windows appear as extra rows with
+  `kind: "rate_limit"`, a `rate · <unit>/<duration>` window label,
+  `remaining/limit` in `quota`, and `rate_status`
+  (`at_ceiling`/`headroom`/`reset_passed`/`stale`/`unknown`); each seat in
+  the embedded `status` document carries the same `rate_limit` summary.
 - `POST /v1/collect` — run the configured probe cycle on demand (write-gated;
   collecting invokes provider binaries, the same side effect as
   `metewright collect`). Synchronous: the request blocks until the cycle
@@ -158,7 +192,14 @@ Seat config may declare non-secret capability metadata directly or inherit it fr
 
 The example matrix covers Claude `sonnet`/`opus` and Codex `gpt` families. `model_tier` is ordered `light < medium < heavy`. A pick requirement excludes seats below the
 required context size or tier and seats missing required features. Cost fit is evaluated only
-when fresh quota evidence uses the same unit as `estimated_cost`; otherwise it is explicit unknown.
+when fresh metered-capacity evidence uses the same unit as `estimated_cost`; otherwise it is explicit unknown.
+A `cost_budget` seat (metered key, gh-155) participates in the same `cost_fit`: with
+`estimated_cost: {"amount": 5, "unit": "usd"}` its remaining budget (`cap - spent`, minus quantified
+lease reservations) is compared to `amount` (currency match is case-insensitive). When a seat carries
+both a percent quota and a dollar budget, the reading in the requested unit is used.
+`facts.capacity_signal` names which signal type supplied `remaining_capacity`. Budget readings are normalized
+to `used = spent` / `limit = cap` in status windows, `/v1/quotas`, and seat series; raw `spent`/`cap` facts remain
+on the underlying signals.
 
 ## Topology constraints for pick
 
@@ -191,7 +232,9 @@ Lease-requested picks are write operations. Active lease reservations are includ
 parallel workers do not overcommit the same remaining capacity. Expired leases stop reserving capacity
 automatically. Consumption reports are incremental factual capacity attribution keyed only by `allocation_id`;
 task quality and outcome attribution remain the orchestrator's job. The join contract and examples are in
-[`allocation-leases.md`](allocation-leases.md). Validate them with `python scripts/validate_allocation.py`.
+[`allocation-leases.md`](allocation-leases.md); the orchestrator-neutral consumer lifecycle and reference client are in
+[`consumer-integration.md`](consumer-integration.md). Validate them with `python scripts/validate_allocation.py` and
+`python scripts/validate_second_consumer.py`.
 
 ## Outcome-refined capability fit (foreign provenance)
 
@@ -239,10 +282,44 @@ insufficient history produces no exhaustion prediction rather than a fabricated 
 only when repeated reset timestamps converge consistently. Validate these rules with
 `python scripts/validate_prediction.py`.
 
+`cost_budget` series use the same math with `spent`/`cap` in place of `used`/`limit`: the forecast's
+`facts.usage.signal_type` is `cost_budget` and its timeline carries `projected_budget_exhaustion`
+(time-to-cap) and `budget_period_reset`. Validate with `python scripts/validate_cost_budget.py`.
+
 Credit evaporation inference is separate from quota burn. It uses balance decreases within readings that share
 the same `expires_at` grant, requires two points before estimating burn, projects spend only until expiry, and
 reports unspent balance projected to evaporate. Missing `expires_at` is `unknown_expiry`; it is never treated
 as rollover. Validate with `python scripts/validate_credit_expiry.py`.
+
+## Concurrency and read scaling
+
+The service runs a thread-per-connection HTTP server: one slow endpoint — a
+metrics computation or history export over a large journal — never blocks the
+others. Store access is serialized inside the store implementations at method
+(transaction) granularity, so concurrent requests stay correct under the
+threaded surface; large journal reads fetch under the store lock but decode
+payloads outside it, so readers do not queue behind another request's parsing.
+
+Because journal rows are immutable (the observations table enforces append-only
+with a no-update trigger), decoded payloads are cached by sequence in the
+store. First reads after startup decode; repeat reads of unchanged rows do not.
+Memory scales with the live journal and is reclaimed by `metewright prune` —
+the same retention discipline that bounds the journal bounds the cache.
+
+Derivation follows the same discipline one layer up (gh-172): each seat's rows
+are annotated once into a shared scan — parsed timestamps, capacity keys,
+burn-rate series grouping, observer topology, reset-time sets — instead of
+being re-walked by every consumer per request. The scan extends incrementally
+as new rows arrive and is verified per request against the store's immutable
+rows, so stale scans can never be served: any mismatch (prune, backfilled
+inserts, cache rebuild) falls back to a full rescan. The derived documents are
+byte-identical to pre-consolidation output for a fixed journal+clock, pinned
+by validator golden digests. Validate latency and concurrency with:
+
+```bash
+python scripts/validate_metrics_scaling.py  # metrics latency + concurrency (gh-171)
+python scripts/validate_status_scaling.py   # status latency on production shape (gh-172)
+```
 
 ## Security and caching
 

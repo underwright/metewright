@@ -26,8 +26,31 @@ Every v1 observation must include:
   when it stops supporting fresh current-state decisions.
 - `signal.type/unit/window/facts`: one normalized signal with structured
   unknowns represented as null. The v1 types are `quota_usage`,
-  `failure_observation`, `seat_state`, `collector_health`, and
-  `credit_balance`.
+  `failure_observation`, `seat_state`, `collector_health`, `credit_balance`,
+  `rate_limit` (RPM/TPM ceilings, gh-153), and `cost_budget` (gh-155), the
+  metered-dollar-cap capacity class.
+
+### `cost_budget` — money as capacity
+
+A metered API key with a dollar cap is capacity: the question Metewright
+answers is "how much budget is left before the cap", not "what did we spend".
+`facts` carries `spent` (spend to date this period), `cap` (ceiling), and
+`reset_at` (period end), all nullable for explicit unknowns, plus an optional
+ISO-4217 `currency` (default: `signal.unit`, e.g. `usd`). Currency is compared
+case-insensitively. Optional `facts.label` distinguishes independent budget
+meters on the same seat/key (for example a team cycle cap and an organization
+cap); each labeled meter keeps its own newest reading and degraded meters gate
+independently. The signal is **not** a billing surface: no invoices, no
+per-task cost attribution (allocation consumption reports already cover
+task-level usage). Declared static pricing stays in `seats[].plan.billing`.
+
+Collectors: any probe that reads a provider billing/usage API or a fleet
+gateway's metering may emit it. The Cursor probe's Team Admin spend path emits
+`cost_budget` for the per-user cycle spend limit when an admin key is
+configured. The manual fallback is
+`metewright attest-budget --provider P --seat S --spent 14.2 --cap 50 --currency usd --reset-at <period end>`
+(or `POST /v1/observations` / MCP `report_quota_observation`). Validate with
+`python scripts/validate_cost_budget.py`.
 
 The canonical schema is [`../schemas/observation.schema.json`](../schemas/observation.schema.json).
 
@@ -85,6 +108,44 @@ The taxonomy distinguishes quota exhaustion from rate limiting because their
 recovery semantics differ. Billing/credit and authentication failures are
 explicitly separate from provider errors so operators can act on them.
 
+## Rate-limit capacity class (`rate_limit`)
+
+RPM/TPM ceilings are a capacity class distinct from subscription quota
+windows: a seat can hold quota and still be unusable *right now* because it
+sits at its rate ceiling. Before `rate_limit`, this was only visible after a
+call failed (`failure_observation.facts.class = "rate_limited"`).
+
+A `rate_limit` signal carries `unit` `requests` or `tokens`, a `window`
+(normally `{"kind": "rolling", "duration": "PT1M"}` or null duration when the
+provider does not say), and `facts`:
+
+| Fact | Meaning |
+| --- | --- |
+| `limit` | Ceiling for the window (null when not exposed) |
+| `remaining` / `used` | At least one is required; `remaining` wins, else `limit - used` |
+| `reset_at` | When the rolling window replenishes (null when unknown) |
+| `retry_after_seconds` | Optional; set when derived from a 429 `retry-after` |
+| `model` | Optional per-model scope; part of the window key |
+
+Derivation rules:
+
+- `rate_limit` does **not** compete with quota evidence in steps 3–7 below.
+  After the quota-derived state is selected, a fresh `rate_limit` reading
+  with `remaining <= 0` whose `reset_at` is still ahead **floors** the seat at
+  `constrained` (only `available`/`unknown` are lowered; `exhausted`,
+  `expired`, and `disabled` stand). The seat `reset_at` becomes the latest
+  at-ceiling window reset.
+- A rate ceiling never derives `exhausted`, and quota windows keep their own
+  state — a rate-limited seat still reports its quota window as `available`.
+- Each window (keyed by unit, window kind/duration, and model) is labeled
+  `at_ceiling`, `headroom`, `reset_passed`, `stale`, or `unknown`. Only
+  fresh `headroom`/`at_ceiling` windows carry a `remaining_ratio`; stale,
+  reset-passed, and unmeasurable windows report `remaining_ratio: null`.
+  Absent or stale rate evidence is never converted into headroom.
+
+Snapshots expose these as the `rate_limits` array (see
+[`../schemas/snapshot.schema.json`](../schemas/snapshot.schema.json)).
+
 ## Deterministic state derivation
 
 The v1 derivation rules are intentionally simple and auditable:
@@ -99,11 +160,19 @@ The v1 derivation rules are intentionally simple and auditable:
    - `quota_usage`: `exhausted` when `used >= limit`; `constrained` when at
      most 20% remains; otherwise `available`; `unknown` when values are null
      or the limit is non-positive.
+   - `cost_budget`: same rule with `used = spent`, `limit = cap` — `spent >= cap`
+     is `exhausted`, at most 20% of the cap left is `constrained`, unknown
+     spend or cap stays `unknown`. A budget meter bounds every use of its
+     seat/key: the newest fresh degraded reading constrains the seat even when
+     a newer percent-quota reading has headroom, while a newer reading for the
+     same meter supersedes an older at-cap reading.
    - `failure_observation`: use the taxonomy table above.
    - `credit_balance`: `expired` when `expires_at` has passed, `exhausted`
      when `remaining` is non-positive, `available` when positive balance has
      future expiry, and `unknown` when expiry/balance evidence is missing.
    - `seat_state`: use the attested state directly; `disabled` is an operator-supplied operational removal state.
+   - `rate_limit`: excluded here and applied afterwards as a `constrained`
+     floor (see the rate-limit capacity class section above).
    - Unknown future signal types derive `unknown` rather than failing closed.
 4. A `constrained` or `exhausted` quota candidate stops constraining current
    state after its `facts.reset_at` has passed. Passing reset does **not**

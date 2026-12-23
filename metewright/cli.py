@@ -20,7 +20,7 @@ from metewright.alerts import resolve_alerts
 from metewright.api import availability_response, pick_document, resolve_identity_key
 from metewright.collection import configured_collections, run_collection_task
 from metewright.config import load_config, normalize_probe_config
-from metewright.derive import format_time, utc_now
+from metewright.derive import capacity_reading, format_time, utc_now
 from metewright.ingest import ingest_validated
 from metewright.mcp import serve_mcp
 from metewright.metrics import compute_metrics, replay_from_journal
@@ -103,6 +103,7 @@ def _history_readings(store, provider=None, account=None, seat=None, signal_type
             if upper is not None and captured > upper:
                 continue
         facts = signal.get("facts", {})
+        reading = capacity_reading(observation)
         readings.append(
             {
                 "sequence": entry["sequence"],
@@ -116,12 +117,12 @@ def _history_readings(store, provider=None, account=None, seat=None, signal_type
                     "seat": identity.get("seat"),
                 },
                 "provenance": observation.get("provenance"),
-                "unit": signal.get("unit"),
+                "unit": reading["unit"] if reading is not None else signal.get("unit"),
                 "window": signal.get("window"),
                 "window_label": window_label(signal),
-                "used": facts.get("used"),
-                "limit": facts.get("limit"),
-                "reset_at": facts.get("reset_at"),
+                "used": reading["used"] if reading is not None else facts.get("used"),
+                "limit": reading["limit"] if reading is not None else facts.get("limit"),
+                "reset_at": reading["reset_at"] if reading is not None else facts.get("reset_at"),
                 "facts": facts,
             }
         )
@@ -313,6 +314,21 @@ def build_parser():
     attest_parser.add_argument("--stale-seconds", type=int, default=3600)
     attest_parser.add_argument("--reason", default="operator attestation")
 
+    budget_parser = subparsers.add_parser(
+        "attest-budget",
+        help="record a manual cost_budget attestation (metered key spend vs its cap; capacity, not billing)",
+    )
+    add_common_arguments(budget_parser)
+    budget_parser.add_argument("--provider", required=True)
+    budget_parser.add_argument("--account")
+    budget_parser.add_argument("--seat", required=True)
+    budget_parser.add_argument("--spent", type=float, help="spend to date this period; omit when unknown")
+    budget_parser.add_argument("--cap", type=float, help="budget cap for the period; omit when unknown")
+    budget_parser.add_argument("--currency", default="usd", help="ISO-4217 currency (default usd)")
+    budget_parser.add_argument("--reset-at", help="budget period end (RFC 3339)")
+    budget_parser.add_argument("--stale-seconds", type=int, default=3600)
+    budget_parser.add_argument("--reason", default="operator budget attestation")
+
     prune_parser = subparsers.add_parser(
         "prune", help="apply retention policy: roll up old quota series, delete expired rows"
     )
@@ -461,6 +477,26 @@ def _write_health_file(path: str, document: dict) -> None:
     tmp.replace(target)
 
 
+def reload_config_or_keep(path, current: dict, last_error: str | None, label: str) -> tuple[dict, str | None]:
+    """Reload operator config for a long-running collector.
+
+    A torn or invalid manual edit must not kill the collector: keep the last
+    valid document and log the transition rather than fabricating a seat set.
+    API writes are validated before they replace the file, so the normal path
+    is a clean reload.
+    """
+    try:
+        reloaded = load_config(path)
+    except ValueError as exc:
+        message = str(exc)
+        if message != last_error:
+            log.warning("%s config reload failed; keeping last valid config: %s", label, message)
+        return current, message
+    if last_error is not None:
+        log.info("%s config reload recovered", label)
+    return reloaded, None
+
+
 def run_collection(store, args, config: dict | None = None) -> dict:
     if config is None:
         config = load_config(args.config)
@@ -527,10 +563,12 @@ def run(argv=None) -> int:
                 except (OSError, json.JSONDecodeError) as exc:
                     print(f"FAIL metrics: cannot load replay JSON: {exc}", file=sys.stderr)
                     return 2
+                deep_validate = True  # external file: untrusted input, full schema validation
             else:
                 replay = replay_from_journal(store, utc_now())
+                deep_validate = False  # journal rows were schema-validated at ingest time
             try:
-                print_json(compute_metrics(replay))
+                print_json(compute_metrics(replay, deep_validate_observations=deep_validate))
             except ValueError as exc:
                 print(f"FAIL metrics: {exc}", file=sys.stderr)
                 return 2
@@ -568,12 +606,15 @@ def run(argv=None) -> int:
         if args.command == "collect":
             iterations = args.iterations if args.iterations > 0 else 10**9
             if args.from_config:
-                tasks = configured_collections(config)
+                tasks = configured_collections(config, store)
                 if not tasks:
                     print("FAIL collect: no configured probes found in config", file=sys.stderr)
                     return 2
                 summaries = []
+                last_reload_error = None
                 for index in range(iterations):
+                    config, last_reload_error = reload_config_or_keep(args.config, config, last_reload_error, "collect")
+                    tasks = configured_collections(config, store)
                     cycle = [
                         run_collection_task(store, task["probe"], task["options"], task.get("alerts")) for task in tasks
                     ]
@@ -598,10 +639,6 @@ def run(argv=None) -> int:
             probes_ok = all(item["status"] == "ok" for item in summaries)
             return 0 if ingest_ok and probes_ok else 2
         if args.command == "monitor":
-            tasks = configured_collections(config)
-            if not tasks:
-                print("FAIL monitor: no configured probes found in config", file=sys.stderr)
-                return 2
             iterations = args.iterations if args.iterations > 0 else 10**9
             stop = threading.Event()
 
@@ -616,14 +653,26 @@ def run(argv=None) -> int:
             last_cycle = []
             index = 0
             last_prune_at = None
+            last_reload_error = None
+            idle_notice = False
             while index < iterations and not stop.is_set():
+                config, last_reload_error = reload_config_or_keep(args.config, config, last_reload_error, "monitor")
+                tasks = configured_collections(config, store)
+                if tasks:
+                    idle_notice = False
+                elif not idle_notice:
+                    log.warning("monitor has no configured/enabled probe tasks; collector is idle")
+                    idle_notice = True
                 last_cycle = []
                 for task in tasks:
                     if stop.is_set():
                         break
                     last_cycle.append(run_collection_task(store, task["probe"], task["options"], task.get("alerts")))
                 ok_count = sum(1 for item in last_cycle if item["status"] == "ok")
-                consecutive_failures = 0 if ok_count else consecutive_failures + 1
+                if tasks:
+                    consecutive_failures = 0 if ok_count else consecutive_failures + 1
+                else:
+                    consecutive_failures = 0
                 if ok_count:
                     last_success_at = format_time(utc_now())
                 index += 1
@@ -645,6 +694,7 @@ def run(argv=None) -> int:
                             "consecutive_failure_cycles": consecutive_failures,
                             "probes_ok": ok_count,
                             "probes_error": len(last_cycle) - ok_count,
+                            "configured_tasks": len(tasks),
                             "stopping": stop.is_set(),
                             # gh-101: ship backpressure — journal depth vs the
                             # furthest sequence any sink has consumed.
@@ -693,7 +743,7 @@ def run(argv=None) -> int:
                 return 0
             return 0 if ingest_ok and probes_ok else 2
         if args.command == "canary":
-            tasks = configured_collections(config)
+            tasks = configured_collections(config, store)
             if args.probe:
                 tasks = [task for task in tasks if task["probe"] == args.probe]
             if not tasks:
@@ -742,7 +792,7 @@ def run(argv=None) -> int:
 
         if args.command == "quotas":
             if not args.no_collect:
-                tasks = configured_collections(config)
+                tasks = configured_collections(config, store)
                 if not tasks:
                     print(
                         "FAIL quotas: no configured probes found in config "
@@ -864,6 +914,35 @@ def run(argv=None) -> int:
             outcome = ingest_validated(store, observation)
             print_json(outcome)
             return 0 if outcome["accepted"] else 2
+        if args.command == "attest-budget":
+            options = {
+                "provider": args.provider,
+                "account": args.account,
+                "seat": args.seat,
+                "node": None,
+                "harness": None,
+                "stale_seconds": args.stale_seconds,
+            }
+            observation = base_observation(
+                options,
+                {
+                    "type": "cost_budget",
+                    "unit": args.currency.lower(),
+                    "window": {"kind": "billing_period", "duration": None},
+                    "facts": {
+                        "spent": args.spent,
+                        "cap": args.cap,
+                        "reset_at": args.reset_at,
+                        "currency": args.currency.upper(),
+                        "reason": args.reason,
+                    },
+                },
+                "manual",
+                "operator-cli",
+            )
+            outcome = ingest_validated(store, observation)
+            print_json(outcome)
+            return 0 if outcome["accepted"] else 2
         if args.command == "ingest":
             try:
                 raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
@@ -909,7 +988,10 @@ def run(argv=None) -> int:
                 series_window_key,
             )
 
-            identities = sorted(store.seat_observations())
+            identities = sorted(
+                store.seat_observations(),
+                key=lambda key: (key[0], "" if key[1] is None else key[1], key[2]),
+            )
             forecasts = []
             for provider, account, seat in identities:
                 observations = store.observations_for_identity(provider, account, seat)
@@ -921,7 +1003,17 @@ def run(argv=None) -> int:
                             "provider": provider,
                             "account": account,
                             "seat": seat,
-                            "window": {"unit": key[0], "kind": key[1], "duration": key[2]},
+                            **(
+                                {"signal_type": series[0]["signal"]["type"]}
+                                if series[0]["signal"]["type"] != "quota_usage"
+                                else {}
+                            ),
+                            "window": {
+                                "unit": key[0],
+                                "kind": key[1],
+                                "duration": key[2],
+                                **({"label": key[3]} if len(key) > 3 else {}),
+                            },
                             **result,
                         }
                     )

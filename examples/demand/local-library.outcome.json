@@ -1,0 +1,12 @@
+{
+  "schema_version": "metewright.outcome.v1",
+  "outcome_id": "outcome-local-1",
+  "idempotency_key": "outcome/work-44-attempt-3",
+  "consumer": "local-library-consumer",
+  "demand_id": "demand-local-1",
+  "allocation_id": "alloc-example-0002",
+  "terminal_state": "failed",
+  "actual_usage": [{ "unit": "tokens", "amount": 0 }],
+  "join_keys": { "work_id": "work-44", "attempt_id": "attempt-3" },
+  "reported_at": "2026-12-23T17:20:00Z"
+}

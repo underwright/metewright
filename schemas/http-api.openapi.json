@@ -467,7 +467,7 @@
                       },
                       "event": {
                         "type": "string",
-                        "description": "quota_window_reset and credit_expiry are facts; projected_quota_exhaustion is inference. Credit expiry means capacity evaporates, not that quota resets."
+                        "description": "quota_window_reset, budget_period_reset, and credit_expiry are facts; projected_quota_exhaustion and projected_budget_exhaustion are inference. Credit expiry means capacity evaporates, not that quota resets."
                       },
                       "type": {
                         "enum": [
@@ -1807,7 +1807,8 @@
                           "latest_provenance",
                           "freshness",
                           "observation_count",
-                          "latest_observed_at"
+                          "latest_observed_at",
+                          "disabled"
                         ],
                         "properties": {
                           "identity": {
@@ -1823,6 +1824,10 @@
                               "unknown"
                             ]
                           },
+                          "disabled": {
+                            "type": "boolean",
+                            "description": "true when the mutable registry has operator-disabled this seat; inventory keeps it visible while active-capacity surfaces exclude it"
+                          },
                           "reset_at": {
                             "type": [
                               "string",
@@ -1833,12 +1838,16 @@
                           },
                           "windows": {
                             "type": "array",
-                            "description": "Latest reading per quota window \u2014 every measured window surfaced, none collapsed into reset_at. Entries carry reset_at, per-window derived state, and a fresh flag; ordered by upcoming reset (soonest first, unknown last).",
+                            "description": "Latest reading per metered quota/budget window \u2014 every measured window surfaced, none collapsed into reset_at. Entries carry reset_at, per-window derived state, and a fresh flag; ordered by upcoming reset (soonest first, unknown last).",
                             "items": {
                               "type": "object",
                               "properties": {
                                 "window_label": {
                                   "type": "string"
+                                },
+                                "signal_type": {
+                                  "type": "string",
+                                  "description": "Metered signal type supplying this window when it is not quota_usage (cost_budget in v1)."
                                 },
                                 "unit": {
                                   "type": [
@@ -2301,7 +2310,8 @@
                           "identity",
                           "state",
                           "reset_at",
-                          "windows"
+                          "windows",
+                          "disabled"
                         ],
                         "properties": {
                           "identity": {
@@ -2316,6 +2326,10 @@
                               "disabled",
                               "unknown"
                             ]
+                          },
+                          "disabled": {
+                            "type": "boolean",
+                            "description": "true when the mutable registry has operator-disabled this seat; inventory keeps it visible while active-capacity surfaces exclude it"
                           },
                           "reset_at": {
                             "type": [
@@ -2366,7 +2380,7 @@
       "put": {
         "operationId": "upsertSeat",
         "summary": "Register or update a seat in the mutable registry (gh-111)",
-        "description": "Registry seats union with config.json seats across status/seats/pick/forecast; registry fields win per key. 201 on create, 200 on update.",
+        "description": "Registry seats union with config.json seats across status/seats/pick/forecast; registry fields win per key. Probe bindings in config.json drive collection. 201 on create, 200 on update; responses include collecting and collection_note so registration cannot look like active collection when the seat is disabled or unbound.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2441,6 +2455,17 @@
                     "disabled": {
                       "type": "boolean"
                     },
+                    "collecting": {
+                      "type": "boolean",
+                      "description": "true when the seat is enabled in the registry and has at least one probe binding in config.json"
+                    },
+                    "collection_note": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "operator-facing reason collection is paused or absent; null when collecting is true"
+                    },
                     "source": {
                       "type": "string",
                       "description": "config | registry | config+registry | observed"
@@ -2491,6 +2516,17 @@
                     },
                     "disabled": {
                       "type": "boolean"
+                    },
+                    "collecting": {
+                      "type": "boolean",
+                      "description": "true when the seat is enabled in the registry and has at least one probe binding in config.json"
+                    },
+                    "collection_note": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "operator-facing reason collection is paused or absent; null when collecting is true"
                     },
                     "source": {
                       "type": "string",
@@ -2672,6 +2708,10 @@
                           },
                           "window_label": {
                             "type": "string"
+                          },
+                          "signal_type": {
+                            "type": "string",
+                            "description": "Metered signal type supplying this series/window when it is not quota_usage (cost_budget in v1)."
                           },
                           "unit": {
                             "type": [
@@ -3337,7 +3377,7 @@
       "delete": {
         "operationId": "deleteSeat",
         "summary": "Decommission a seat (gh-111)",
-        "description": "Registry-only seat with zero observations -> hard delete. Anything else (history or config-defined) -> soft-disable so history stays queryable; the seat leaves status/seats/forecast/pick enumerations.",
+        "description": "Registry-only seat with zero observations -> hard delete. Anything else (history or config-defined) -> soft-disable so history stays queryable. Status/seats inventory keep the seat visible with state=disabled and disabled=true; forecast/pick exclude it as active capacity.",
         "parameters": [
           {
             "name": "provider",
@@ -3605,7 +3645,11 @@
                               "credit",
                               "seat"
                             ],
-                            "description": "Row kind. Quota rows use reset_at; credit rows use expires_at and keep reset_at as '-'."
+                            "description": "Row kind. Quota rows (including metered budgets) use reset_at; credit rows use expires_at and keep reset_at as '-'."
+                          },
+                          "signal_type": {
+                            "type": "string",
+                            "description": "Metered signal type supplying this quota row when it is not quota_usage (cost_budget in v1)."
                           },
                           "signal_state": {
                             "type": [

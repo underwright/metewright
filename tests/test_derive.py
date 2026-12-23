@@ -340,6 +340,81 @@ def test_derivation_fixtures_smoke():
         assert result["state"] == data["expect"]["state"]
 
 
+# --- gh-153: rate-limit capacity class ---------------------------------------
+
+
+def rate_obs(
+    remaining,
+    observed_at="2026-12-05T00:00:00Z",
+    stale_after="2026-12-05T01:00:00Z",
+    reset_at="2026-12-05T00:45:00Z",
+    unit="requests",
+):
+    facts = {"limit": 60, "remaining": remaining, "reset_at": reset_at}
+    observation = obs("rate_limit", facts, observed_at, stale_after)
+    observation["observation_id"] += f"-{unit}-{remaining}"
+    observation["signal"]["unit"] = unit
+    observation["signal"]["window"] = {"kind": "rolling", "duration": "PT1M"}
+    return observation
+
+
+def quota_ok():
+    return obs("quota_usage", {"used": 10, "limit": 100, "reset_at": "2026-12-08T00:00:00Z"})
+
+
+def test_rate_limit_at_ceiling_floors_constrained_without_quota_exhaustion():
+    from metewright.derive import rate_limit_summary
+
+    now = parse_time("2026-12-05T00:30:00Z")
+    observations = [quota_ok(), rate_obs(0)]
+    derived = derive_state(observations, now)
+    assert derived["state"] == "constrained"
+    assert derived["rate_limited"] is True
+    assert derived["reset_at"] == "2026-12-05T00:45:00Z"
+    assert [w["state"] for w in quota_windows_document(observations, now)] == ["available"]
+    assert rate_limit_summary(observations, now)["status"] == "at_ceiling"
+    assert availability_projection(observations, now) == {"at": "2026-12-05T00:45:00Z", "basis": "window_reset"}
+
+
+def test_rate_limit_headroom_keeps_available_and_does_not_mask_exhaustion():
+    now = parse_time("2026-12-05T00:30:00Z")
+    assert derive_state([quota_ok(), rate_obs(30)], now)["state"] == "available"
+    exhausted = obs("quota_usage", {"used": 100, "limit": 100, "reset_at": "2026-12-08T00:00:00Z"})
+    # A rate ceiling never upgrades or replaces a quota-exhausted state.
+    assert derive_state([exhausted, rate_obs(0)], now)["state"] == "exhausted"
+    assert derive_state([exhausted, rate_obs(30)], now)["state"] == "exhausted"
+
+
+def test_rate_limit_stale_or_reset_passed_is_not_headroom():
+    from metewright.derive import rate_limit_summary, rate_limit_windows_document
+
+    now = parse_time("2026-12-05T00:30:00Z")
+    stale = rate_obs(0, stale_after="2026-12-05T00:10:00Z")
+    assert derive_state([quota_ok(), stale], now)["state"] == "available"
+    summary = rate_limit_summary([stale], now)
+    assert summary["status"] == "stale" and summary["remaining_ratio"] is None
+    passed = rate_obs(0, reset_at="2026-12-05T00:20:00Z")
+    assert derive_state([quota_ok(), passed], now)["state"] == "available"
+    window = rate_limit_windows_document([passed], now)[0]
+    assert window["status"] == "reset_passed" and window["remaining_ratio"] is None
+    assert rate_limit_summary([], now)["status"] == "unknown"
+
+
+def test_rate_limit_snapshot_validates_against_schema():
+    from jsonschema import Draft202012Validator, FormatChecker
+
+    now = parse_time("2026-12-05T00:30:00Z")
+    observations = [quota_ok(), rate_obs(0), rate_obs(5, unit="tokens")]
+    for item in observations:
+        item["identity"]["observer"] = None
+        item["provenance"].pop("confidence", None)
+        item["signal"].setdefault("unit", "requests")
+        item["signal"].setdefault("window", None)
+    snapshot = snapshot_document(("p", "a", "s"), observations, now)
+    assert len(snapshot["rate_limits"]) == 2
+    schema = json.loads((ROOT / "schemas" / "snapshot.schema.json").read_text())
+    errors = list(Draft202012Validator(schema, format_checker=FormatChecker()).iter_errors(snapshot))
+    assert not errors, [e.message for e in errors]
 def credit_obs(facts, observed_at="2026-12-05T00:00:00Z", stale_after="2026-12-05T01:00:00Z"):
     item = obs("credit_balance", facts, observed_at=observed_at, stale_after=stale_after)
     item["signal"]["unit"] = "credits"

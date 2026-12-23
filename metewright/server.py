@@ -2,7 +2,7 @@ import functools
 import json
 import logging
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -203,7 +203,8 @@ def make_handler(store, config, config_path=None):
                 return
             now = utc_now()
             if parsed.path == "/v1/metrics":
-                self._send_json(200, compute_metrics(replay_from_journal(store, now)), "private, no-cache")
+                metrics_document = compute_metrics(replay_from_journal(store, now), deep_validate_observations=False)
+                self._send_json(200, metrics_document, "private, no-cache")
                 return
             if parsed.path == "/v1/status":
                 document = status_document(store, config)
@@ -682,7 +683,12 @@ def make_handler(store, config, config_path=None):
 
 
 def serve(store, config, host: str, port: int, config_path=None):
-    server = HTTPServer((host, port), make_handler(store, config, config_path=config_path))
+    # ThreadingHTTPServer: one slow endpoint (a metrics computation over a
+    # large journal, a history export) must never block the rest of the
+    # surface — picks, status, collector writes. ThreadingHTTPServer spawns a
+    # daemon thread per connection; store access is serialized inside the
+    # store implementations, so concurrent requests stay correct.
+    server = ThreadingHTTPServer((host, port), make_handler(store, config, config_path=config_path))
     actual_host, actual_port = server.server_address[:2]
     print(f"metewright serving http://{actual_host}:{actual_port}", flush=True)
     log.info("metewright serving http://%s:%s", actual_host, actual_port)

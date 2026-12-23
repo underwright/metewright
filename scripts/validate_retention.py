@@ -70,6 +70,9 @@ def main() -> int:
     seed("quota_usage", 40, {"used": 60, "limit": 100}, "percent", {"kind": "weekly", "duration": "P7D"})
     seed("quota_usage", 1, {"used": 70, "limit": 100}, "percent", {"kind": "weekly", "duration": "P7D"})
     seed("collector_health", 1, {"status": "ok"})
+    prefix = store.table_prefix
+    observations_table = f"{prefix}observations"
+    rollups_table = f"{prefix}observation_rollups"
     store.close()
 
     mw = [sys.executable, "-m", "metewright.cli"]
@@ -82,7 +85,7 @@ def main() -> int:
     )
     dry_out = json.loads(dry.stdout) if dry.returncode == 0 else {}
     conn = sqlite3.connect(db)
-    rows_after_dry = conn.execute("SELECT COUNT(*) AS n FROM observations").fetchone()[0]
+    rows_after_dry = conn.execute(f"SELECT COUNT(*) AS n FROM {observations_table}").fetchone()[0]
     conn.close()
     check(
         "negative: --dry-run reports eligible rows but deletes nothing",
@@ -102,8 +105,8 @@ def main() -> int:
     out = json.loads(real.stdout) if real.returncode == 0 else {}
     conn = sqlite3.connect(db)
     conn.row_factory = sqlite3.Row
-    remaining = conn.execute("SELECT COUNT(*) AS n FROM observations").fetchone()["n"]
-    rollups = conn.execute("SELECT * FROM observation_rollups").fetchall()
+    remaining = conn.execute(f"SELECT COUNT(*) AS n FROM {observations_table}").fetchone()["n"]
+    rollups = conn.execute(f"SELECT * FROM {rollups_table}").fetchall()
     check(
         "positive: old health rows pruned, old quota rolled up, recent rows intact",
         real.returncode == 0
@@ -120,13 +123,13 @@ def main() -> int:
 
     # Case 3 (positive): prune_run audit observation is journaled.
     audit = conn.execute(
-        "SELECT COUNT(*) AS n FROM observations WHERE json_extract(payload, '$.signal.type') = 'prune_run'"
+        f"SELECT COUNT(*) AS n FROM {observations_table} WHERE json_extract(payload, '$.signal.type') = 'prune_run'"
     ).fetchone()["n"]
     check("positive: prune_run audit observation is journaled", audit == 1 and out.get("audit") == "journaled")
 
     # Case 4 (negative): append-only trigger restored — direct DELETE must abort.
     try:
-        conn.execute("DELETE FROM observations")
+        conn.execute(f"DELETE FROM {observations_table}")
         conn.commit()
         intact = False
     except sqlite3.IntegrityError:

@@ -51,12 +51,35 @@ without manual exports:
 
 - **Forecast accuracy**: for uncensored forecast evaluations, correct observations are those whose absolute predicted/observed timestamp error is within `tolerance_seconds`; false alarms are incorrect. Results are grouped by low/medium/high confidence.
 - **Decision freshness**: fresh exported API/pick decisions divided by all exported decisions, including stale and unknown decisions in the denominator.
-- **Reset-window utilization**: for completed reset windows with numeric quota facts, the final pre-reset `used / limit`, averaged across completed windows.
+- **Reset-window utilization**: for completed reset windows with numeric metered-capacity facts, the final pre-reset `used / limit` (`spent / cap` for `cost_budget`), averaged across completed windows.
 - **Allocation calibration**: unmeasurable unless both allocation events and consumption reports are present. Once present, it reports allocation failure rate, avoided-failure rate, and mean consumption calibration error.
+
+## Scaling and validation cost (gh-171)
+
+Metrics computation is read-only CPU work over the replay document, and its cost
+scales with journal size. The implementation is shaped so large journals stay
+serviceable:
+
+- **Strict validation is for untrusted input.** `--replay` files are external
+  input, so every observation in them is fully JSON-schema validated. Replays
+  built from the local journal (`--db`, `GET /v1/metrics`) skip per-observation
+  revalidation: journal rows were already schema-validated at ingest time, and
+  re-validating them on every read dominated metrics latency on large journals
+  without adding information. The skip is value-neutral — strict and fast paths
+  produce byte-identical documents for the same input.
+- **Forecast pairing is identity-indexed.** `evaluate_forecasts` groups capacity
+  observations by seat identity once instead of nesting every forecast over
+  every capacity observation.
+- **Timestamp parsing is memoized** across the derivation and metrics scans
+  (pure function of the timestamp string; the cache is bounded).
+- **The service caches decoded journal payloads** keyed by sequence (see
+  `http-api.md`): repeat reads of the append-only journal do not re-decode.
 
 The positive and negative validation harnesses are:
 
 ```bash
 python scripts/validate_metrics.py           # replay math + contract
 python scripts/validate_metrics_pipeline.py  # live store -> replay -> metrics (gh-159)
+python scripts/validate_metrics_scaling.py   # large-journal latency + concurrency (gh-171)
+python scripts/validate_status_scaling.py    # status derivation scaling, production shape (gh-172)
 ```

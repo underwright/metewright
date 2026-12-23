@@ -1,0 +1,23 @@
+{
+  "schema_version": "metewright.demand.v1",
+  "demand_id": "demand-reserve-1",
+  "idempotency_key": "reserve/work-43-attempt-1",
+  "consumer": "underwright",
+  "issued_at": "2026-12-23T17:10:00Z",
+  "labels": { "workload": "build", "stage": "implementation" },
+  "join_keys": {
+    "work_id": "work-43",
+    "attempt_id": "attempt-1",
+    "artifact_id": "art-188-plan",
+    "evaluation_id": "eval-9"
+  },
+  "requirements": {
+    "model_tier": "heavy",
+    "min_context_tokens": 128000,
+    "features": ["chat"],
+    "effort": { "unit": "requests", "amount": 30 },
+    "locality": { "allowed_regions": ["eastus2"] },
+    "policy": { "exclude_unknown": true }
+  },
+  "reservation": { "requested": true, "ttl_seconds": 300 }
+}
