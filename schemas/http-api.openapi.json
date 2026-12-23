@@ -449,6 +449,47 @@
                       "items": {
                         "type": "object"
                       }
+                    },
+                    "advisory_only": {
+                      "type": "boolean",
+                      "description": "gh-190: true when forecast calibration is below the configured quality floor (or stale/absent). Present only when forecast.calibration_path is configured."
+                    },
+                    "calibration": {
+                      "type": "object",
+                      "description": "Per-provider calibration verdict: status, advisory_only, mape, model, floor_mape, n. Present only when configured.",
+                      "properties": {
+                        "status": {
+                          "enum": [
+                            "calibrated",
+                            "below_floor",
+                            "stale_model",
+                            "no_samples",
+                            "unavailable"
+                          ]
+                        },
+                        "advisory_only": {
+                          "type": "boolean"
+                        },
+                        "mape": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "model": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "floor_mape": {
+                          "type": "number"
+                        },
+                        "n": {
+                          "type": "integer"
+                        }
+                      },
+                      "additionalProperties": true
                     }
                   }
                 },
@@ -1557,6 +1598,28 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/calibration": {
+      "get": {
+        "operationId": "getCalibration",
+        "summary": "Forecast calibration artifact: measured burn-rate prediction error by horizon/provider, pinned to the model version (gh-190). 404 when no forecast.calibration_path is configured.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Calibration artifact (metewright.calibration.v1) plus the configured floor_mape."
+          },
+          "404": {
+            "description": "calibration_unavailable: no artifact configured or file missing."
+          },
+          "500": {
+            "description": "calibration_invalid: configured artifact failed validation."
           }
         }
       }
