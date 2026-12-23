@@ -1,0 +1,18 @@
+# probe: HOME=<temp> agent-router init; agent-router advice (no serve, no credentials)
+Gateway home directory: /tmp/tmp.cJwC7cWNga/.config/agent-router
+Config: /tmp/tmp.cJwC7cWNga/.config/agent-router/config.toml
+Client token: /tmp/tmp.cJwC7cWNga/.config/agent-router/client.token
+Admin token: /tmp/tmp.cJwC7cWNga/.config/agent-router/admin.token
+Harnesses found: claude, cline, codex, opencode
+Jobs run without calibration; set the limits later with agent-router calibrate
+Jobs are denied until you allow a directory: agent-router init --allowed-root /home/alan/code/underwright/.uw/wt/job-4af57d93
+harness cline: routes are disabled in config.toml: cline/glm-5.3; set enabled = true on one
+harness codex: routes are disabled in config.toml: codex/gpt-6-luna, codex/gpt-6.2-sol, codex/gpt-6.1-terra, codex/gpt-6.2-astra; set enabled = true on one
+pool opencode-go: limit_usd = 10 is a placeholder, set your plan limits in config.toml
+harness zcode: not found: set [backends.zcode] executable to ZCode.exe and sign in once with the ZCode CLI (docs/INSTALL.md), then uncomment its [[routes]] blocks and set enabled = true on one
+Next steps:
+  serve: agent-router serve (keeps running; run the rest in another terminal)
+  dashboard: http://127.0.0.1:8787/
+init exit=0
+gateway unavailable: check that agent-router serve is running
+advice exit=5
