@@ -5,8 +5,11 @@ from pathlib import Path
 
 from metewright.derive import (
     availability_projection,
+    capacity_signal_key,
+    credit_state,
     derive_state,
     freshness_document,
+    latest_capacity_signals,
     parse_time,
     quota_windows_document,
     snapshot_document,
@@ -388,3 +391,165 @@ def test_lease_derived_concurrency_matches_provider_signal():
         assert via_lease["concurrency"][field] == via_probe["concurrency"][field]
     assert via_lease["state"]["value"] == via_probe["state"]["value"] == "constrained"
     assert lease_concurrency_observation(("p", "a", "s"), None, 0, now) is None
+
+
+def credit_obs(facts, observed_at="2026-12-05T00:00:00Z", stale_after="2026-12-05T01:00:00Z"):
+    item = obs("credit_balance", facts, observed_at=observed_at, stale_after=stale_after)
+    item["signal"]["unit"] = "credits"
+    item["signal"]["window"] = {"kind": "unknown", "duration": None}
+    return item
+
+
+def test_credit_expired_gates_quota_headroom_and_stays_distinct_from_reset():
+    now = parse_time("2026-12-05T00:30:00Z")
+    quota = obs(
+        "quota_usage",
+        {"used": 10, "limit": 100, "reset_at": "2026-12-05T05:00:00Z"},
+    )
+    quota["signal"]["unit"] = "requests"
+    quota["signal"]["window"] = {"kind": "rolling", "duration": "PT5H"}
+    credit = credit_obs({"remaining": 20, "expires_at": "2026-12-05T00:10:00Z", "pool": "signup"})
+
+    derived = derive_state([quota, credit], now)
+    assert derived["state"] == "expired"
+    assert derived["reset_at"] is None
+
+    snap = snapshot_document({"provider": "p", "account": "a", "seat": "s"}, [quota, credit], now)
+    assert snap["state"]["value"] == "expired"
+    assert snap["reset_at"]["value"] is None
+    assert snap["windows"][0]["reset_at"] == "2026-12-05T05:00:00Z"
+    assert snap["credits"][0]["expires_at"] == "2026-12-05T00:10:00Z"
+    assert snap["credits"][0]["state"] == "expired"
+    assert snap["availability"] == {"at": None, "basis": "credits_expired"}
+
+
+def test_credit_missing_expiry_is_unknown_not_assumed_rollover():
+    now = parse_time("2026-12-05T00:30:00Z")
+    credit = credit_obs({"remaining": 20, "pool": "signup"})
+
+    derived = derive_state([credit], now)
+    assert derived["state"] == "unknown"
+    snap = snapshot_document({"provider": "p", "account": "a", "seat": "s"}, [credit], now)
+    assert snap["credits"][0]["state"] == "unknown"
+    assert snap["credits"][0]["expiry"] == "unknown"
+    assert snap["credits"][0]["expires_at"] is None
+    assert snap["availability"] == {"at": None, "basis": "insufficient_evidence"}
+
+
+def test_credit_pools_are_not_collapsed():
+    now = parse_time("2026-12-05T00:30:00Z")
+    signup = credit_obs({"remaining": 0, "expires_at": "2026-12-06T00:00:00Z", "pool": "signup"})
+    promo = credit_obs(
+        {"remaining": 20, "expires_at": "2026-12-07T00:00:00Z", "pool": "promo"},
+        observed_at="2026-12-05T00:01:00Z",
+        stale_after="2026-12-05T01:01:00Z",
+    )
+    snap = snapshot_document({"provider": "p", "account": "a", "seat": "s"}, [signup, promo], now)
+    assert {entry["pool"] for entry in snap["credits"]} == {"signup", "promo"}
+
+
+def test_credit_topup_supersedes_drained_reading_in_same_pool():
+    now = parse_time("2026-12-05T00:30:00Z")
+    drained = credit_obs(
+        {"remaining": 0, "expires_at": "2026-12-06T00:00:00Z", "pool": "signup"},
+        observed_at="2026-12-05T00:00:00Z",
+    )
+    topped_up = credit_obs(
+        {"remaining": 50, "expires_at": "2026-12-06T00:00:00Z", "pool": "signup"},
+        observed_at="2026-12-05T00:10:00Z",
+        stale_after="2026-12-05T01:10:00Z",
+    )
+    derived = derive_state([drained, topped_up], now)
+    assert derived["state"] == "available"
+
+
+def test_credit_state_matrix():
+    now = parse_time("2026-12-05T00:30:00Z")
+    future = "2026-12-06T00:00:00Z"
+    assert credit_state({"remaining": 10, "expires_at": future}, now) == "available"
+    assert credit_state({"remaining": 0, "expires_at": future}, now) == "exhausted"
+    assert credit_state({"remaining": 0, "expires_at": "2026-12-05T00:00:00Z"}, now) == "expired"
+    assert credit_state({"remaining": 10, "expires_at": "not-a-time"}, now) == "unknown"
+    assert credit_state({"remaining": None, "expires_at": future}, now) == "unknown"
+    assert credit_state({"remaining": True, "expires_at": future}, now) == "unknown"
+
+
+def test_credit_depleted_has_no_automatic_recovery_time():
+    now = parse_time("2026-12-05T00:30:00Z")
+    credit = credit_obs({"remaining": 0, "expires_at": "2026-12-06T00:00:00Z", "pool": "signup"})
+    derived = derive_state([credit], now)
+    assert derived["state"] == "exhausted"
+    assert derived["reset_at"] is None
+    assert availability_projection([credit], now) == {"at": None, "basis": "credits_depleted"}
+
+
+def test_stale_expired_credit_does_not_gate_newer_quota_evidence():
+    now = parse_time("2026-12-05T00:30:00Z")
+    quota = obs(
+        "quota_usage",
+        {"used": 10, "limit": 100, "reset_at": "2026-12-05T05:00:00Z"},
+    )
+    quota["signal"]["unit"] = "requests"
+    quota["signal"]["window"] = {"kind": "rolling", "duration": "PT5H"}
+    stale_credit = credit_obs(
+        {"remaining": 20, "expires_at": "2026-12-05T00:10:00Z", "pool": "signup"},
+        stale_after="2026-12-05T00:20:00Z",
+    )
+    assert derive_state([quota, stale_credit], now)["state"] == "available"
+    snap = snapshot_document({"provider": "p", "account": "a", "seat": "s"}, [stale_credit], now)
+    assert snap["credits"][0]["fresh"] is False
+
+
+def test_credit_window_representation_does_not_split_pool():
+    null_window = credit_obs({"remaining": 5, "expires_at": "2026-12-06T00:00:00Z", "pool": "signup"})
+    null_window["signal"]["window"] = None
+    unknown_window = credit_obs({"remaining": 5, "expires_at": "2026-12-06T00:00:00Z", "pool": "signup"})
+    assert capacity_signal_key(null_window["signal"]) == capacity_signal_key(unknown_window["signal"])
+    assert len(latest_capacity_signals([null_window, unknown_window])) == 1
+
+
+def test_credit_document_invalid_expiry_and_pool_fallback_stay_unknown():
+    now = parse_time("2026-12-05T00:30:00Z")
+    credit = credit_obs({"remaining": 5, "expires_at": "not-a-time"})
+    snap = snapshot_document({"provider": "p", "account": "a", "seat": "s"}, [credit], now)
+    entry = snap["credits"][0]
+    assert entry["pool"] == "credits"
+    assert entry["seconds_to_expiry"] is None
+    assert entry["state"] == "unknown"
+
+
+def test_equal_authority_credit_conflict_is_unknown_not_input_order():
+    now = parse_time("2026-12-05T00:30:00Z")
+    expired = credit_obs({"remaining": 20, "expires_at": "2026-12-05T00:10:00Z", "pool": "signup"})
+    available = credit_obs({"remaining": 20, "expires_at": "2026-12-06T00:10:00Z", "pool": "signup"})
+    result = derive_state([expired, available], now)
+    assert result["state"] == "unknown"
+    assert result["conflict"] is True
+    assert derive_state([available, expired], now)["state"] == "unknown"
+
+
+def test_credit_any_lapsed_pool_gates_even_with_sibling_pool_balance():
+    # Documented v1 semantics (observation-contract.md): each emitted pool is
+    # an independently required credit dimension — Metewright cannot know
+    # whether two labeled grants are fungible, and it never fabricates
+    # availability. Producers with interchangeable grants aggregate them
+    # before emission.
+    now = parse_time("2026-12-05T00:30:00Z")
+    drained_signup = credit_obs({"remaining": 0, "expires_at": "2026-12-06T00:00:00Z", "pool": "signup"})
+    usable_promo = credit_obs({"remaining": 500, "expires_at": "2027-01-06T00:00:00Z", "pool": "promo"})
+    derived = derive_state([drained_signup, usable_promo], now)
+    assert derived["state"] == "exhausted"
+
+
+def test_credit_expired_pool_outranks_exhausted_pool():
+    now = parse_time("2026-12-05T00:30:00Z")
+    drained = credit_obs({"remaining": 0, "expires_at": "2026-12-06T00:00:00Z", "pool": "signup"})
+    lapsed = credit_obs(
+        {"remaining": 40, "expires_at": "2026-12-05T00:10:00Z", "pool": "promo"},
+        observed_at="2026-12-05T00:01:00Z",
+        stale_after="2026-12-05T01:01:00Z",
+    )
+    derived = derive_state([drained, lapsed], now)
+    assert derived["state"] == "expired"
+    assert derived["reset_at"] is None
+    assert availability_projection([drained, lapsed], now) == {"at": None, "basis": "credits_expired"}

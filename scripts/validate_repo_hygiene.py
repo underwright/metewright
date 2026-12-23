@@ -1,8 +1,44 @@
 #!/usr/bin/env python3
+"""Repository hygiene: license, contribution conventions, CI wiring.
+
+Validator-wiring completeness scan (gh-175): every scripts/validate_*.py must
+either be referenced in .github/workflows/ci.yml or carry a `manual-only:`
+reason in its module docstring, so a validator can never again merge
+unwired and silently rot. Validators that need hardware, credentials,
+or a live deployment annotate manual-only with the reason instead.
+"""
+
+import ast
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def scan_validator_wiring(root: Path) -> list[str]:
+    """Validate_*.py files must be wired into ci.yml or annotated manual-only.
+
+    Returns one error per offending validator. Empty when the workflow file is
+    absent — the missing workflow is its own error in check_repo.
+    """
+    errors = []
+    workflow_path = root / ".github" / "workflows" / "ci.yml"
+    if not workflow_path.is_file():
+        return errors
+    workflow = workflow_path.read_text(encoding="utf-8", errors="replace")
+    scripts_dir = root / "scripts"
+    if not scripts_dir.is_dir():
+        return errors
+    for path in sorted(scripts_dir.glob("validate_*.py")):
+        if path.name in workflow:
+            continue
+        try:
+            docstring = ast.get_docstring(ast.parse(path.read_text(encoding="utf-8", errors="replace"))) or ""
+        except SyntaxError:
+            docstring = ""
+        if "manual-only" not in docstring.lower():
+            errors.append(f"{path.name} is neither wired into ci.yml nor annotated manual-only in its docstring")
+    return errors
 
 
 def check_repo(root: Path) -> list[str]:
@@ -60,6 +96,7 @@ def check_repo(root: Path) -> list[str]:
         ]:
             if command not in workflow:
                 errors.append(f"CI workflow missing command: {command}")
+    errors.extend(scan_validator_wiring(root))
 
     readme_path = root / "README.md"
     if not readme_path.is_file():
@@ -86,11 +123,33 @@ def print_result(label: str, errors: list[str], expect_valid: bool) -> bool:
     return passed
 
 
+def _scan_fixture(with_annotation: bool) -> tuple[Path, tempfile.TemporaryDirectory]:
+    """Minimal tree: one validator + a workflow that does not reference it."""
+    tmp = tempfile.TemporaryDirectory()
+    root = Path(tmp.name)
+    (root / "scripts").mkdir(parents=True)
+    (root / ".github" / "workflows").mkdir(parents=True)
+    doc = '"""manual-only: needs physical hardware"""\n' if with_annotation else '"""no annotation"""\n'
+    (root / "scripts" / "validate_fake.py").write_text(doc, encoding="utf-8")
+    (root / ".github" / "workflows" / "ci.yml").write_text("jobs: {}\n", encoding="utf-8")
+    return root, tmp
+
+
 def main() -> int:
     ok = print_result("positive: repository hygiene baseline is present", check_repo(ROOT), True)
     with tempfile.TemporaryDirectory() as tmp:
         negative_errors = check_repo(Path(tmp))
     ok = print_result("negative: incomplete repository is rejected", negative_errors, False) and ok
+    scan_errors = scan_validator_wiring(ROOT)
+    ok = print_result("positive: every validator is wired or annotated manual-only", scan_errors, True) and ok
+    root, tmp = _scan_fixture(with_annotation=False)
+    with tmp:
+        wired_errors = scan_validator_wiring(root)
+    ok = print_result("negative: unwired unannotated validator is rejected", wired_errors, False) and ok
+    root, tmp = _scan_fixture(with_annotation=True)
+    with tmp:
+        annotated_errors = scan_validator_wiring(root)
+    ok = print_result("positive: manual-only annotation satisfies the scan", annotated_errors, True) and ok
     return 0 if ok else 1
 
 

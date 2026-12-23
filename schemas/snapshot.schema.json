@@ -117,30 +117,6 @@
         }
       }
     },
-    "quota_state": {
-      "enum": ["available", "constrained", "exhausted", "expired", "disabled", "unknown"],
-      "description": "Seat state from quota/failure/seat_state evidence alone, before the concurrency floor. Differs from state.value only when constraint is set."
-    },
-    "constraint": {
-      "enum": ["concurrency", null],
-      "description": "Capacity class that lowered state.value below quota_state; null when quota evidence alone determines the state."
-    },
-    "concurrency": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["known", "active", "limit", "session_headroom", "full", "provenance", "observed_at", "stale_after"],
-      "description": "Parallel-session ceiling (capacity class 4). Sources: fresh provider/attested `concurrency` signals or the lease-derived fallback (capabilities.max_concurrency + active allocation leases). Tightest headroom wins; stale or absent evidence is known=false with null headroom — never fabricated.",
-      "properties": {
-        "known": { "type": "boolean" },
-        "active": { "type": ["number", "null"] },
-        "limit": { "type": ["number", "null"] },
-        "session_headroom": { "type": ["number", "null"], "description": "max(0, limit - active); null when unknown." },
-        "full": { "type": "boolean", "description": "active >= limit." },
-        "provenance": { "oneOf": [{ "$ref": "#/$defs/provenance" }, { "type": "null" }] },
-        "observed_at": { "type": ["string", "null"], "format": "date-time" },
-        "stale_after": { "type": ["string", "null"], "format": "date-time" }
-      }
-    },
     "windows": {
       "type": "array",
       "description": "Latest reading per quota window — every measured window surfaced, none collapsed into the seat-level reset_at. Each entry carries its own reset_at, derived state, and a fresh flag; stale readings are retained but flagged. Ordered by upcoming reset (soonest first, unknown last), then signal identity. The seat-level reset_at is the earliest upcoming reset among the freshest, strongest evidence tier for the derived state.",
@@ -165,7 +141,11 @@
         "properties": {
           "window_label": {
             "type": "string",
-            "description": "Human label: limit_kind, model, or window duration/kind."
+            "description": "Human label: limit_kind, model, budget currency, or window duration/kind."
+          },
+          "signal_type": {
+            "type": "string",
+            "description": "Metered signal type supplying this window when it is not quota_usage (cost_budget in v1)."
           },
           "unit": {
             "type": ["string", "null"]
@@ -221,6 +201,64 @@
             "type": "object",
             "description": "Raw quota facts including group, limit_kind, and model when present."
           }
+        }
+      }
+    },
+    "concurrency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["known", "active", "limit", "session_headroom", "full", "provenance", "observed_at", "stale_after"],
+      "description": "Parallel-session ceiling (capacity class 4). Sources: fresh provider/attested `concurrency` signals or the lease-derived fallback (capabilities.max_concurrency + active allocation leases). Tightest headroom wins; stale or absent evidence is known=false with null headroom — never fabricated.",
+      "properties": {
+        "known": { "type": "boolean" },
+        "active": { "type": ["number", "null"] },
+        "limit": { "type": ["number", "null"] },
+        "session_headroom": { "type": ["number", "null"], "description": "max(0, limit - active); null when unknown." },
+        "full": { "type": "boolean", "description": "active >= limit." },
+        "provenance": { "oneOf": [{ "$ref": "#/$defs/provenance" }, { "type": "null" }] },
+        "observed_at": { "type": ["string", "null"], "format": "date-time" },
+        "stale_after": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "constraint": {
+      "enum": ["concurrency", null],
+      "description": "Capacity class that lowered state.value below quota_state; null when quota evidence alone determines the state."
+    },
+    "quota_state": {
+      "enum": ["available", "constrained", "exhausted", "expired", "disabled", "unknown"],
+      "description": "Seat state from quota/failure/seat_state evidence alone, before the concurrency floor. Differs from state.value only when constraint is set."
+    },
+    "credits": {
+      "type": "array",
+      "description": "Latest reading per credit pool. expires_at is when unspent credit capacity disappears; it is deliberately separate from quota reset_at, which is when window capacity returns.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pool",
+          "unit",
+          "remaining",
+          "expires_at",
+          "seconds_to_expiry",
+          "state",
+          "expiry",
+          "observed_at",
+          "stale_after",
+          "fresh",
+          "provenance"
+        ],
+        "properties": {
+          "pool": {"type": "string"},
+          "unit": {"enum": ["credits", "usd", null]},
+          "remaining": {"type": ["number", "null"], "minimum": 0},
+          "expires_at": {"type": ["string", "null"], "format": "date-time"},
+          "seconds_to_expiry": {"type": ["number", "null"]},
+          "state": {"enum": ["available", "constrained", "exhausted", "expired", "disabled", "unknown"]},
+          "expiry": {"enum": ["pending", "expired", "unknown"]},
+          "observed_at": {"type": "string", "format": "date-time"},
+          "stale_after": {"type": "string", "format": "date-time"},
+          "fresh": {"type": "boolean"},
+          "provenance": {"$ref": "#/$defs/provenance"}
         }
       }
     },
@@ -301,6 +339,58 @@
                 }
               }
             }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "credit_balance"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "unit": {"enum": ["credits", "usd"]},
+                "window": {
+                  "properties": {
+                    "kind": {"enum": ["billing_period", "unknown"]}
+                  }
+                },
+                "facts": {
+                  "type": "object",
+                  "required": ["remaining"],
+                  "properties": {
+                    "remaining": {"type": ["number", "null"], "minimum": 0},
+                    "expires_at": {"type": ["string", "null"], "format": "date-time"},
+                    "pool": {"type": ["string", "null"], "minLength": 1}
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "cost_budget"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "facts": {
+                  "type": "object",
+                  "required": ["spent", "cap", "reset_at"],
+                  "properties": {
+                    "spent": {"type": ["number", "null"], "minimum": 0},
+                    "cap": {"type": ["number", "null"], "minimum": 0},
+                    "reset_at": {"type": ["string", "null"], "format": "date-time"},
+                    "currency": {"type": "string", "pattern": "^[A-Za-z]{3}$"},
+                    "label": {"type": "string", "minLength": 1}
+                  }
+                }
+              }
+            }
           }
         ]
       }
@@ -317,8 +407,8 @@
           "description": "Time the seat is expected to return to `available`, or null when the basis carries no time (manual_reauth / insufficient_evidence)."
         },
         "basis": {
-          "enum": ["currently_available", "window_reset", "credits_reset", "manual_reauth", "insufficient_evidence", "session_ceiling"],
-          "description": "How 'at' was derived: usable now; provider-published window reset; credits failure recoverable at window reset; needs manual re-auth/top-up; no published reset exists; or quota is usable but every parallel-session slot is taken (frees when a session/lease ends, no published time)."
+          "enum": ["currently_available", "window_reset", "credits_reset", "credits_expired", "credits_depleted", "manual_reauth", "insufficient_evidence", "session_ceiling"],
+          "description": "How 'at' was derived: usable now; provider-published window reset; credits failure recoverable at window reset; use-it-or-lose-it credits expired or depleted with no automatic return; needs manual re-auth/top-up; no published reset exists; or quota is usable but every parallel-session slot is taken (session_ceiling — frees when a session/lease ends, no published time)."
         }
       }
     },

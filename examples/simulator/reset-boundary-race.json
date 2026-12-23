@@ -1,0 +1,220 @@
+{
+  "schema_version": "metewright.simulator-fixture.v1",
+  "name": "reset-boundary-race",
+  "description": "Two exhausted quota pools with resets 30 and 120 minutes out, a third pool whose reset lands exactly on the replay instant, and a degraded status row. The seat's reset is the earliest upcoming reset of the exhausted pools, regardless of when the replay runs.",
+  "seed": 4189,
+  "config": {
+    "schema_version": "metewright.config.v1",
+    "seats": [
+      {
+        "provider": "claude",
+        "account": "work",
+        "seat": "gamma",
+        "capabilities": {
+          "model_tier": "heavy"
+        }
+      }
+    ]
+  },
+  "observations": [
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "race-gamma-claude-1155",
+      "idempotency_key": "race/gamma-claude-1155",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "gamma",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:55:00Z",
+      "stale_after": "2026-12-19T13:30:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 100,
+          "limit": 100,
+          "reset_at": "2026-12-19T12:30:00Z",
+          "group": "claude-models"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "race-gamma-gpt-1155",
+      "idempotency_key": "race/gamma-gpt-1155",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "gamma",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:55:00Z",
+      "stale_after": "2026-12-19T13:30:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 100,
+          "limit": 100,
+          "reset_at": "2026-12-19T14:00:00Z",
+          "group": "gpt-models"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "race-gamma-boundary-1155",
+      "idempotency_key": "race/gamma-boundary-1155",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "gamma",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:55:00Z",
+      "stale_after": "2026-12-19T13:30:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 100,
+          "limit": 100,
+          "reset_at": "2026-12-19T12:00:00Z",
+          "group": "boundary-pool"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "race-gamma-status-1155",
+      "idempotency_key": "race/gamma-status-1155",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "gamma",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:55:00Z",
+      "stale_after": "2026-12-19T13:30:00Z",
+      "signal": {
+        "type": "seat_state",
+        "unit": null,
+        "window": null,
+        "facts": {
+          "state": "constrained",
+          "reset_at": null
+        }
+      }
+    }
+  ],
+  "trace": [
+    {
+      "id": "availability-gamma-1200",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "gamma"
+      },
+      "depends_on": [
+        "claude/work/gamma"
+      ]
+    },
+    {
+      "id": "availability-gamma-1230",
+      "at": "2026-12-19T12:30:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "gamma"
+      },
+      "depends_on": [
+        "claude/work/gamma"
+      ]
+    },
+    {
+      "id": "availability-gamma-1231",
+      "at": "2026-12-19T12:31:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "gamma"
+      },
+      "depends_on": [
+        "claude/work/gamma"
+      ]
+    },
+    {
+      "id": "pick-heavy-1200",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "pick",
+      "args": {
+        "requirements": {
+          "model_tier": "heavy"
+        }
+      },
+      "depends_on": [
+        "claude/work/gamma"
+      ]
+    }
+  ],
+  "expected": {
+    "availability-gamma-1200": {
+      "fresh": true,
+      "reset_at": "2026-12-19T12:30:00Z",
+      "state": "exhausted"
+    },
+    "availability-gamma-1230": {
+      "fresh": true,
+      "reset_at": "2026-12-19T14:00:00Z",
+      "state": "exhausted"
+    },
+    "availability-gamma-1231": {
+      "fresh": true,
+      "reset_at": "2026-12-19T14:00:00Z",
+      "state": "exhausted"
+    },
+    "pick-heavy-1200": {
+      "ranked": [],
+      "excluded": {
+        "claude/work/gamma": [
+          "state_exhausted"
+        ]
+      },
+      "allocation_id": null
+    }
+  }
+}

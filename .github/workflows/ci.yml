@@ -31,6 +31,9 @@ jobs:
       - name: Run observation validation harness
         run: python scripts/validate_observation.py
 
+      - name: Run credit-expiry validation harness
+        run: python scripts/validate_credit_expiry.py
+
       - name: Run service scaffold validation harness
         run: python scripts/validate_service_scaffold.py
 
@@ -79,14 +82,26 @@ jobs:
       - name: Run seat CRUD validation harness
         run: python scripts/validate_seat_crud.py
 
+      - name: Run seat-editing validation harness
+        run: python scripts/validate_seat_editing.py
+
       - name: Run prediction validation harness
         run: python scripts/validate_prediction.py
+
+      - name: Run cost-budget validation harness
+        run: python scripts/validate_cost_budget.py
 
       - name: Run capability validation harness
         run: python scripts/validate_capabilities.py
 
       - name: Run validation-metrics harness
         run: python scripts/validate_metrics.py
+
+      - name: Run metrics-scaling validation harness
+        run: python scripts/validate_metrics_scaling.py
+
+      - name: Run status-scaling validation harness
+        run: python scripts/validate_status_scaling.py
 
       - name: Run reset-time validation harness
         run: python scripts/validate_reset_times.py
@@ -105,6 +120,11 @@ jobs:
 
       - name: Run concurrency capacity class validation harness
         run: python scripts/validate_concurrency_class.py
+      - name: Run capability-fit validation harness
+        run: python scripts/validate_capability_fit.py
+
+      - name: Run second-consumer validation harness
+        run: python scripts/validate_second_consumer.py
 
       - name: Run dashboard validation harness
         run: python scripts/validate_dashboard.py
@@ -153,3 +173,82 @@ jobs:
 
       - name: Check Python formatting
         run: ruff format --check metewright scripts
+
+  validate-extended:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install development dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run agent-manifest validation harness
+        run: python scripts/validate_agent_manifest.py
+
+      - name: Run config-api validation harness
+        run: python scripts/validate_config_api.py
+
+      - name: Run example-configs validation harness
+        run: python scripts/validate_example_configs.py
+
+      - name: Run forecast validation harness
+        run: python scripts/validate_forecast.py
+
+      - name: Run local-compute validation harness
+        run: python scripts/validate_local_compute.py
+
+      - name: Run npm-shim validation harness
+        run: python scripts/validate_npm_shim.py
+
+      - name: Run retention validation harness
+        run: python scripts/validate_retention.py
+
+      - name: Run service-mode validation harness
+        run: python scripts/validate_service.py
+
+      - name: Run metrics-pipeline validation harness
+        run: python scripts/validate_metrics_pipeline.py
+
+      - name: Run alerts validation harness
+        run: python scripts/validate_alerts.py
+
+      - name: Run grok dual-quota validation harness
+        run: python scripts/validate_grok_dual_quota.py
+
+      - name: Run node-ship validation harness
+        run: python scripts/validate_node_ship.py
+
+  validate-heavy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install development dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run error-paths validation harness
+        run: python scripts/validate_error_paths.py
+
+      - name: Run pick-command validation harness
+        run: python scripts/validate_pick_command.py
+
+      - name: Run simulator replay validation harness
+        run: python scripts/validate/simulator_replay.py
+
+      - name: Run demand-contract validation harness
+        run: python scripts/validate/demand_contract.py
+
+      - name: Run consumer conformance validation harness
+        run: python scripts/validate/consumer_conformance.py

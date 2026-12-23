@@ -51,13 +51,22 @@ systemctl --user stop metewright-collector     # graceful drain: finishes the
 - **Failure backoff**: a cycle where *every* probe errors doubles the next
   sleep (interval × 2^n, capped at ×16). A partially-successful cycle resets
   the multiplier — a dead seat cannot hot-loop the service.
+- **Live seat/probe config**: the monitor re-reads the operator config each
+  cycle, so probe-binding edits written through `PUT /v1/config` are picked up
+  without restarting the collector. Registry-disabled seats are filtered out
+  on every cycle and re-enabled seats resume on a later cycle. An invalid
+  manual edit keeps the last valid config and is logged; a deliberately empty
+  cycle (for example, every configured seat disabled, or a fresh install before
+  the dashboard writes its first binding) is idle rather than a probe failure.
+  Idle cycles are explicit in logs and `configured_tasks: 0` health instead of
+  being disguised as successful collection.
 - **Restart policy**: `Restart=on-failure`, `RestartSec=30`,
   `StartLimitIntervalSec=300`/`StartLimitBurst=5` — bounded restarts only.
 - **Liveness**: `--health-file` is rewritten atomically each cycle with
-  `last_cycle_at`, `last_success_at`, `consecutive_failure_cycles`, and
-  per-cycle ok/error counts — a watchdog can alert on staleness or a rising
-  failure count. Each cycle also logs a one-line summary to stderr (journald)
-  and is wrapped in an OTel span when OTLP export is configured.
+  `last_cycle_at`, `last_success_at`, `consecutive_failure_cycles`,
+  `configured_tasks`, and per-cycle ok/error counts — a watchdog can alert on
+  staleness or a rising failure count. Each cycle also logs a one-line summary
+  to stderr (journald) and is wrapped in an OTel span when OTLP export is configured.
 - **Ship backlog**: the same health file carries a `ship` block —
   `journal_depth` (total observations journaled), `shipped_sequence` (the
   high-water mark the sink has acknowledged), and `backlog`

@@ -1,0 +1,14 @@
+{
+  "schema_version": "metewright.demand.v1",
+  "demand_id": "demand-evidence-only-1",
+  "idempotency_key": "evidence-only/work-41-attempt-1",
+  "consumer": "omnigent",
+  "issued_at": "2026-12-23T17:00:00Z",
+  "labels": { "workload": "validate", "stage": "triage" },
+  "join_keys": { "work_id": "work-41", "attempt_id": "attempt-1" },
+  "requirements": {
+    "model_tier": "light",
+    "effort": { "unit": "requests", "amount": 5 },
+    "policy": { "exclude_unknown": false }
+  }
+}

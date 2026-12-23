@@ -127,14 +127,20 @@ def _float_option(options: dict, key: str, default: float) -> float:
         return default
 
 
+def _identity_account(options: dict) -> str | None:
+    account = options.get("account")
+    return account if isinstance(account, str) and account else None
+
+
 def base_observation(options: dict, signal: dict, provenance_kind: str, source: str) -> dict:
     observed_at = options.get("observed_at") or utc_now()
     capture_nonce = options.get("capture_nonce") or uuid.uuid4().hex
+    account = _identity_account(options)
     key_material = json.dumps(
         {
             "source": source,
             "provider": options.get("provider") or "unknown",
-            "account": options.get("account") or "unknown",
+            "account": account,
             "seat": options.get("seat") or "unknown",
             "observed_at": observed_at,
             "capture_nonce": capture_nonce,
@@ -149,7 +155,7 @@ def base_observation(options: dict, signal: dict, provenance_kind: str, source: 
         "idempotency_key": f"{source}/{key_hash}",
         "identity": {
             "provider": options.get("provider") or "unknown",
-            "account": options.get("account") or "unknown",
+            "account": account,
             "seat": options.get("seat") or "unknown",
             "observer": {"node": options.get("node"), "harness": options.get("harness")},
         },
@@ -1509,10 +1515,16 @@ class DevinUsageProbe(Probe):
     """Devin seat quota via the internal Connect RPC SeatManagementService/
     GetUserStatus (gh-125). Reads the local `devin auth login` session —
     credentials.toml windsurf_api_key, DEVIN_API_KEY, or explicit options —
-    and maps planStatus quota percentages into quota_usage windows. The RPC is
+    and maps planStatus quota surfaces into quota_usage windows. The RPC is
     a non-generative read; the session token is sent only inside Connect
-    metadata, never persisted. Daily/weekly percent windows follow the
-    provider's own contract (hideDailyQuota folds daily into weekly)."""
+    metadata, never persisted. Percent windows are extracted generically —
+    every <period>QuotaRemainingPercent field (daily/weekly today; the free
+    tier's short-cycle bucket and any future period map without probe
+    changes) — with a measured reset_in_seconds so the real cadence is
+    visible even when the field is named "daily". hideDailyQuota folds the
+    daily value into weekly; hideWeeklyQuota is honored symmetrically
+    (gh-183). ACU/dollar limits and credit pools emit their own windows;
+    the -1 sentinel in credit fields means "no balance", not zero."""
 
     name = "devin-usage-probe"
     version = "0.1.0"
@@ -1649,53 +1661,151 @@ class DevinUsageProbe(Probe):
         plan_info = plan_info if isinstance(plan_info, dict) else {}
         plan_name = plan_info.get("planName") if isinstance(plan_info.get("planName"), str) else None
         hide_daily = plan_info.get("hideDailyQuota") is True
+        hide_weekly = plan_info.get("hideWeeklyQuota") is True
         plan_facts = {
             "plan_name": plan_name,
+            "teams_tier": plan_info.get("teamsTier"),
             "billing_strategy": plan_info.get("billingStrategy"),
             "plan_start": plan_status.get("planStart"),
             "plan_end": plan_status.get("planEnd"),
+            "pro": user_status.get("pro"),
+            "top_up_status": plan_status.get("topUpStatus"),
+            "grace_period_status": plan_status.get("gracePeriodStatus"),
         }
 
-        daily_remaining = self._number(plan_status.get("dailyQuotaRemainingPercent"))
-        weekly_remaining = self._number(plan_status.get("weeklyQuotaRemainingPercent"))
-        daily_reset = self._unix_to_iso(plan_status.get("dailyQuotaResetAtUnix")) if not hide_daily else None
-        weekly_reset = self._unix_to_iso(plan_status.get("weeklyQuotaResetAtUnix"))
+        now_ts = time.time()
+
+        def _num(value):
+            n = self._number(value)
+            if n is None and isinstance(value, str):
+                try:
+                    n = float(value)
+                except ValueError:
+                    n = None
+            return n
+
+        def _reset_of(period: str):
+            unix = _num(plan_status.get(f"{period}QuotaResetAtUnix"))
+            if unix is None:
+                return None, None
+            return self._unix_to_iso(unix), max(0, int(unix - now_ts))
+
+        # Every <period>QuotaRemainingPercent field is a quota window — the
+        # provider adds periods (e.g. the free tier's short-cycle bucket)
+        # without needing a probe change. A period hidden via hide_*_quota is
+        # skipped; a hidden daily's reported value stands in for weekly.
+        _PERIOD_DURATIONS = {"hourly": "PT1H", "daily": "P1D", "weekly": "P1W", "monthly": "P1M"}
+        # window.kind is a schema enum (rolling/daily/weekly/monthly/billing_period);
+        # sub-day or unknown periods are rolling windows — the real period name
+        # stays accurate in facts.limit_kind and window duration.
+        _PERIOD_WINDOW_KINDS = {"daily": "daily", "weekly": "weekly", "monthly": "monthly"}
+        hidden = {p for p, flag in (("daily", hide_daily), ("weekly", hide_weekly)) if flag}
+        remaining_windows = {}
+        for key, value in plan_status.items():
+            match = re.fullmatch(r"([a-z]+)QuotaRemainingPercent", key)
+            if match:
+                remaining = _num(value)
+                if remaining is not None:
+                    remaining_windows[match.group(1)] = remaining
+        if "weekly" not in remaining_windows and hide_daily and "daily" in remaining_windows:
+            remaining_windows["weekly"] = remaining_windows["daily"]
 
         observations = []
         exhausted = False
-        if not hide_daily and daily_remaining is not None:
+        for period in sorted(remaining_windows):
+            if period in hidden:
+                continue
+            remaining = remaining_windows[period]
+            reset_iso, reset_seconds = _reset_of(period)
             observations.append(
                 _quota_window_obs(
                     options,
                     self.name,
-                    duration="P1D",
-                    limit_kind="daily",
-                    used=100.0 - daily_remaining,
+                    duration=_PERIOD_DURATIONS.get(period),
+                    limit_kind=period,
+                    used=100.0 - remaining,
                     limit=100.0,
-                    reset_at=daily_reset,
-                    window_kind="daily",
-                    extra_facts={**plan_facts, "remaining_percent": daily_remaining},
+                    reset_at=reset_iso,
+                    window_kind=_PERIOD_WINDOW_KINDS.get(period, "rolling"),
+                    extra_facts={
+                        **plan_facts,
+                        "remaining_percent": remaining,
+                        "reset_in_seconds": reset_seconds,
+                    },
                 )
             )
-            exhausted = exhausted or daily_remaining <= 0
-        # Devin hides the daily bucket on some plans; the reported remaining
-        # percent then represents the weekly window instead.
-        weekly_value = weekly_remaining if weekly_remaining is not None else (daily_remaining if hide_daily else None)
-        if weekly_value is not None:
+            exhausted = exhausted or remaining <= 0
+
+        # ACU/dollar plan limits — self-serve plans may meter ACUs instead of
+        # (or alongside) percent windows. Only a positive limit is a window;
+        # consumed/limit pairs emit used vs limit.
+        for limit_field, consumed_field, kind, unit in (
+            ("acuLimit", "acuConsumed", "acu", "acu"),
+            ("primaryAcuLimit", "acuConsumed", "acu_primary", "acu"),
+            ("dollarsLimit", "acuConsumed", "dollars", "usd"),
+            ("primaryDollarsLimit", "acuConsumed", "dollars_primary", "usd"),
+        ):
+            limit = _num(plan_status.get(limit_field))
+            if limit is None or limit <= 0:
+                continue
+            consumed = _num(plan_status.get(consumed_field))
             observations.append(
                 _quota_window_obs(
                     options,
                     self.name,
-                    duration="P1W",
-                    limit_kind="weekly",
-                    used=100.0 - weekly_value,
-                    limit=100.0,
-                    reset_at=weekly_reset,
-                    window_kind="weekly",
-                    extra_facts={**plan_facts, "remaining_percent": weekly_value},
+                    duration="P1M",
+                    limit_kind=kind,
+                    used=consumed if consumed is not None else 0.0,
+                    limit=limit,
+                    reset_at=None,
+                    unit=unit,
+                    window_kind="billing_period",
+                    extra_facts={**plan_facts},
                 )
             )
-            exhausted = exhausted or weekly_value <= 0
+
+        # Credit pools: sentinel -1 means "not a balance" — only real pools emit.
+        credit_pools = {
+            k: v
+            for k, v in (
+                ("prompt", _num(plan_status.get("availablePromptCredits"))),
+                ("flow", _num(plan_status.get("availableFlowCredits"))),
+                ("flex", _num(plan_status.get("availableFlexCredits"))),
+            )
+            if v is not None and v >= 0
+        }
+        if credit_pools:
+            used_credits = {
+                k: v
+                for k, v in (
+                    ("used_prompt_credits", _num(plan_status.get("usedPromptCredits"))),
+                    ("used_flow_credits", _num(plan_status.get("usedFlowCredits"))),
+                    ("used_flex_credits", _num(plan_status.get("usedFlexCredits"))),
+                )
+                if v is not None
+            }
+            total = sum(credit_pools.values())
+            observations.append(
+                _quota_window_obs(
+                    options,
+                    self.name,
+                    duration="P1M",
+                    limit_kind="credit_balance",
+                    used=0.0,
+                    limit=total,
+                    reset_at=None,
+                    unit="credits",
+                    window_kind="billing_period",
+                    extra_facts={
+                        **plan_facts,
+                        "available_prompt_credits": credit_pools.get("prompt"),
+                        "available_flow_credits": credit_pools.get("flow"),
+                        "available_flex_credits": credit_pools.get("flex"),
+                        **{k: v for k, v in used_credits.items()},
+                    },
+                )
+            )
+            exhausted = exhausted or total <= 0
 
         overage_micros = plan_status.get("overageBalanceMicros")
         if isinstance(overage_micros, (int, float, str)) and not isinstance(overage_micros, bool):
@@ -2030,16 +2140,19 @@ def _seat_state_obs(options: dict, probe_name: str, state: str, reason: str, ext
 
 
 def _binding_reset(observations: list[dict]) -> str | None:
-    """Latest reset_at among quota windows reporting exhaustion — a seat is
+    """Latest reset_at among metered windows reporting exhaustion — a seat is
     only as usable as its last-recovering spent window. None when no spent
     window carries a reset."""
     resets = []
     for obs in observations:
         signal = obs.get("signal") or {}
-        if signal.get("type") != "quota_usage":
+        if signal.get("type") not in {"quota_usage", "cost_budget"}:
             continue
         facts = signal.get("facts") or {}
-        used, limit, remaining = facts.get("used"), facts.get("limit"), facts.get("remaining")
+        if signal.get("type") == "cost_budget":
+            used, limit, remaining = facts.get("spent"), facts.get("cap"), None
+        else:
+            used, limit, remaining = facts.get("used"), facts.get("limit"), facts.get("remaining")
         spent = (isinstance(remaining, (int, float)) and remaining <= 0) or (
             isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit > 0 and used >= limit
         )
@@ -2137,6 +2250,18 @@ class ApiQuotaCliProbe(CliStatusProbe):
             return self._api_map(payload, options)
         return self._api_fetch_live(options)
 
+    def discover(self, options: dict) -> dict:
+        # Dual-surface fixtures also satisfy discovery: a recorded api or cli
+        # response means collect() has real data to work with even when the
+        # binary is absent — without this, fixture-driven validation passes
+        # only on hosts that happen to have the CLI installed.
+        base = self.name.replace("-", "_")
+        given = [options.get(f"{base}_api_recorded_response"), options.get(f"{base}_cli_recorded_response")]
+        fixtures = [p for p in given if p]
+        if fixtures:
+            return {"available": any(Path(p).is_file() for p in fixtures), "detail": "recorded response fixture"}
+        return super().discover(options)
+
 
 class CursorUsageProbe(ApiQuotaCliProbe):
     name = "cursor-usage-probe"
@@ -2222,15 +2347,22 @@ class CursorUsageProbe(ApiQuotaCliProbe):
             if not isinstance(spend, (int, float)) or not isinstance(limit_d, (int, float)) or limit_d <= 0:
                 continue
             obs.append(
-                _quota_window_obs(
+                base_observation(
                     options,
+                    {
+                        "type": "cost_budget",
+                        "unit": "usd",
+                        "window": {"kind": "billing_period", "duration": "P1M"},
+                        "facts": {
+                            "spent": round(float(spend) / 100.0, 3),
+                            "cap": round(float(limit_d), 3),
+                            "currency": "USD",
+                            "reset_at": None,
+                            "label": "team_cycle_spend",
+                        },
+                    },
+                    "probe",
                     self.name,
-                    duration="P1M",
-                    limit_kind="cycle_spend",
-                    used=spend / 100.0,
-                    limit=float(limit_d),
-                    reset_at=None,
-                    unit="usd",
                 )
             )
             if spend / 100.0 >= float(limit_d):
@@ -3305,19 +3437,31 @@ class AntigravityUsageProbe(Probe):
             for bucket in buckets:
                 if not isinstance(bucket, dict):
                     continue
-                if bucket.get("disabled") is True:
-                    continue
+                disabled = bucket.get("disabled") is True
                 remaining = bucket.get("remaining_fraction")
-                if not isinstance(remaining, (int, float)) or isinstance(remaining, bool):
+                if not disabled and (not isinstance(remaining, (int, float)) or isinstance(remaining, bool)):
                     continue
-                used = max(0.0, min(100.0, round((1.0 - float(remaining)) * 100.0, 6)))
+                if disabled:
+                    # A disabled bucket is a real signal ("5h limit does not
+                    # apply — weekly hit"), not an absence of one. Journal it
+                    # under the same window key with null usage so it supersedes
+                    # the last live reading and derives `unknown` rather than
+                    # leaving a stale `available` ghost.
+                    used = None
+                    limit = None
+                    remaining_out = None
+                else:
+                    used = max(0.0, min(100.0, round((1.0 - float(remaining)) * 100.0, 6)))
+                    limit = 100.0
+                    remaining_out = round(100.0 - used, 3)
                 window_kind, duration = agy_window_shape(bucket.get("window"))
                 reset_at = _clean_reset_at(bucket.get("reset_time"))
                 facts = {
                     "used": used,
-                    "limit": 100.0,
-                    "remaining": round(100.0 - used, 3),
+                    "limit": limit,
+                    "remaining": remaining_out,
                     "reset_at": reset_at,
+                    "disabled": disabled or None,
                     "limit_kind": bucket.get("id") or bucket.get("name") or group_name,
                     "group": group_name,
                     "bucket": bucket.get("name") if isinstance(bucket.get("name"), str) else None,
@@ -3327,7 +3471,9 @@ class AntigravityUsageProbe(Probe):
                     "group_description": group.get("description")
                     if isinstance(group.get("description"), str)
                     else None,
-                    "remaining_fraction": float(remaining),
+                    "remaining_fraction": float(remaining)
+                    if isinstance(remaining, (int, float)) and not isinstance(remaining, bool)
+                    else None,
                 }
                 observations.append(
                     base_observation(
@@ -3361,6 +3507,164 @@ class AntigravityUsageProbe(Probe):
                 self.name,
             )
         ]
+
+
+LOCAL_COMPUTE_FACT_KEYS = (
+    "free_vram_bytes",
+    "total_vram_bytes",
+    "gpu_util",
+    "cpu_load",
+    "free_mem_bytes",
+    "total_mem_bytes",
+)
+MIB = 1024 * 1024
+
+
+def _local_number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 0:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def read_nvidia_smi(binary: str, timeout: float) -> dict:
+    """Sum free/total VRAM across GPUs, report peak utilization (percent)."""
+    completed = subprocess.run(
+        [binary, "--query-gpu=memory.free,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise ValueError(f"nvidia-smi exited {completed.returncode}: {completed.stderr.strip()[:200]}")
+    free = total = 0.0
+    util = None
+    gpus = 0
+    for line in completed.stdout.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 3:
+            continue
+        free_mib, total_mib, gpu_util = (_local_number(part) for part in parts[:3])
+        if free_mib is None or total_mib is None:
+            continue
+        gpus += 1
+        free += free_mib * MIB
+        total += total_mib * MIB
+        if gpu_util is not None:
+            util = gpu_util if util is None else max(util, gpu_util)
+    if not gpus:
+        raise ValueError("nvidia-smi reported no GPUs")
+    return {"free_vram_bytes": int(free), "total_vram_bytes": int(total), "gpu_util": util, "gpu_count": gpus}
+
+
+def read_meminfo(path: str = "/proc/meminfo") -> dict:
+    values = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            name, _, rest = line.partition(":")
+            fields = rest.split()
+            if fields and name in {"MemAvailable", "MemTotal"}:
+                values[name] = int(fields[0]) * 1024
+    return {"free_mem_bytes": values.get("MemAvailable"), "total_mem_bytes": values.get("MemTotal")}
+
+
+class LocalComputeProbe(Probe):
+    """Node-local GPU/CPU headroom as allocatable capacity (gh-157).
+
+    Emits one `local_compute` observation per cycle bound to the configured
+    seat and its `node`. Unmeasurable resources are null (cold-start honesty),
+    never zero or free. Declared floors (`min_free_vram_bytes`,
+    `min_free_mem_bytes`) — the footprint of the model the seat serves — ride
+    along in facts so derivation can mark the seat exhausted below them.
+    """
+
+    name = "local-compute-probe"
+    version = "0.1.0"
+    canary_unsupported_reason = "local compute is measured, not called; no functional canary"
+
+    def _nvidia_smi(self, options: dict) -> str | None:
+        explicit = options.get("nvidia_smi_bin")
+        if explicit:
+            path = Path(explicit).expanduser()
+            return str(path) if path.is_file() and os.access(path, os.X_OK) else None
+        return shutil.which("nvidia-smi")
+
+    def discover(self, options: dict) -> dict:
+        recorded = options.get("local_compute_recorded_response")
+        if recorded:
+            return {"available": Path(recorded).is_file(), "detail": "recorded response fixture"}
+        if not options.get("node"):
+            return {"available": False, "detail": "local compute seat must be bound to a node"}
+        meminfo = Path(options.get("meminfo_path") or "/proc/meminfo")
+        smi = self._nvidia_smi(options)
+        available = meminfo.is_file() or smi is not None
+        return {"available": available, "detail": f"nvidia_smi={smi or 'absent'} meminfo={meminfo.is_file()}"}
+
+    def _measure(self, options: dict) -> tuple[dict, str]:
+        recorded = options.get("local_compute_recorded_response")
+        if recorded:
+            payload = json.loads(Path(recorded).read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("recorded local compute response must be an object")
+            return payload, "recorded-response"
+        facts: dict = {}
+        methods = []
+        smi = self._nvidia_smi(options)
+        if smi:
+            try:
+                facts.update(read_nvidia_smi(smi, _float_option(options, "timeout", 10)))
+                methods.append("nvidia-smi")
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                log.warning("local-compute nvidia-smi unavailable: %s", exc)
+        try:
+            facts.update(read_meminfo(options.get("meminfo_path") or "/proc/meminfo"))
+            methods.append("meminfo")
+        except OSError as exc:
+            log.warning("local-compute meminfo unavailable: %s", exc)
+        try:
+            facts["cpu_load"] = os.getloadavg()[0]
+            facts["cpu_count"] = os.cpu_count()
+            methods.append("loadavg")
+        except OSError:
+            pass
+        return facts, "+".join(methods) or "none"
+
+    def collect(self, options: dict) -> ProbeResult:
+        started = time.monotonic()
+        try:
+            raw, method = self._measure(options)
+        except (OSError, ValueError) as exc:
+            return ProbeResult(
+                [failure_observation(options, self.name, "misconfigured", str(exc))],
+                "error",
+                "misconfigured",
+                str(exc),
+                elapsed_ms(started),
+            )
+        facts = {key: _local_number(raw.get(key)) for key in LOCAL_COMPUTE_FACT_KEYS}
+        for key in ("gpu_count", "cpu_count"):
+            if raw.get(key) is not None:
+                facts[key] = raw[key]
+        for key in ("min_free_vram_bytes", "min_free_mem_bytes"):
+            floor = _local_number(options.get(key, raw.get(key)))
+            if floor is not None:
+                facts[key] = floor
+        facts["reset_at"] = None
+        if all(facts[key] is None for key in ("free_vram_bytes", "free_mem_bytes")):
+            log.warning("local-compute probe measured no VRAM or memory headroom on node %s", options.get("node"))
+        observation = base_observation(
+            options,
+            {"type": "local_compute", "unit": "bytes", "window": None, "facts": facts},
+            "probe",
+            self.name,
+        )
+        return ProbeResult([observation], "ok", None, method, elapsed_ms(started))
 
 
 class AuthError(ValueError):

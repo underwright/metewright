@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/underwright/metewright/main/schemas/outcome.schema.json",
+  "title": "Metewright Outcome Report",
+  "description": "Factual reconciliation report against a demand/allocation: actual metered usage and terminal state, with the demand's join keys echoed unchanged. Outcome quality judgments (scores, ratings, verdicts) are consumer-side by design and are rejected fields here; terminal_state is a lifecycle fact, not a quality assessment.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "outcome_id",
+    "idempotency_key",
+    "consumer",
+    "allocation_id",
+    "terminal_state",
+    "reported_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "metewright.outcome.v1"
+    },
+    "outcome_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "consumer": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "demand_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The demand this outcome reconciles, when one was issued."
+    },
+    "allocation_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Metewright-issued allocation/lease id from POST /v1/pick. Foreign or self-invented ids are rejected at the service boundary."
+    },
+    "terminal_state": {
+      "enum": ["completed", "failed", "cancelled", "expired"]
+    },
+    "actual_usage": {
+      "type": "array",
+      "description": "Metered consumption facts. Zero is valid calibration evidence (a run that burned nothing).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["unit", "amount"],
+        "properties": {
+          "unit": { "enum": ["requests", "credits", "tokens", "usd"] },
+          "amount": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "join_keys": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Must echo the demand's join_keys unchanged (work/attempt/artifact/evaluation).",
+      "properties": {
+        "work_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "attempt_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "artifact_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "evaluation_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "reported_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

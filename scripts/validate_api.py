@@ -142,6 +142,23 @@ def openapi_contract_errors():
         errors.append("status contract missing latest_provenance")
     if '"disabled"' not in status_text:
         errors.append("status contract missing disabled seat state")
+    if '"credits"' not in status_text or "credits_expired" not in status_text:
+        errors.append("status contract missing distinct credit expiry/depletion state")
+    forecast_text = json.dumps(document.get("components", {}).get("schemas", {}).get("ForecastResponse", {}))
+    if "credit_evaporation" not in forecast_text or "credit_expiry" not in forecast_text:
+        errors.append("forecast contract missing credit evaporation inference or credit_expiry timeline event")
+    quotas_text = json.dumps(
+        document.get("paths", {})
+        .get("/v1/quotas", {})
+        .get("get", {})
+        .get("responses", {})
+        .get("200", {})
+        .get("content", {})
+        .get("application/json", {})
+        .get("schema", {})
+    )
+    if "expires_at" not in quotas_text or '"credit"' not in quotas_text:
+        errors.append("quotas contract missing distinct credit rows/expiry field")
     pick = document.get("components", {}).get("schemas", {}).get("PickRequest", {})
     requirement_properties = pick.get("properties", {}).get("requirements", {}).get("properties", {})
     for field in ["min_context_tokens", "model_tier", "features"]:
@@ -224,7 +241,7 @@ def main():
         )
         try:
             started = False
-            for _ in range(50):
+            for _ in range(150):
                 if server.poll() is not None:
                     break
                 try:

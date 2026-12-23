@@ -1,0 +1,153 @@
+{
+  "schema_version": "metewright.simulator-fixture.v1",
+  "name": "stale-attestation",
+  "description": "An operator attested alpha available at 09:00 with a 10:00 expiry. At 12:00 that attestation is stale and must not keep alpha routable; at 09:30 it was still fresh.",
+  "seed": 5189,
+  "config": {
+    "schema_version": "metewright.config.v1",
+    "seats": [
+      {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha",
+        "capabilities": {
+          "model_tier": "heavy"
+        }
+      },
+      {
+        "provider": "claude",
+        "account": "work",
+        "seat": "beta",
+        "capabilities": {
+          "model_tier": "heavy"
+        }
+      }
+    ]
+  },
+  "observations": [
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "stale-alpha-attest-0900",
+      "idempotency_key": "stale/alpha-attest-0900",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "manual",
+        "source": "operator-attestation"
+      },
+      "observed_at": "2026-12-19T09:00:00Z",
+      "stale_after": "2026-12-19T10:00:00Z",
+      "signal": {
+        "type": "seat_state",
+        "unit": null,
+        "window": null,
+        "facts": {
+          "state": "available",
+          "reset_at": null
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "stale-beta-1155",
+      "idempotency_key": "stale/beta-1155",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "beta",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:55:00Z",
+      "stale_after": "2026-12-19T13:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 20,
+          "limit": 100,
+          "reset_at": "2026-12-19T16:00:00Z"
+        }
+      }
+    }
+  ],
+  "trace": [
+    {
+      "id": "availability-alpha-0930",
+      "at": "2026-12-19T09:30:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha"
+      },
+      "depends_on": [
+        "claude/work/alpha"
+      ]
+    },
+    {
+      "id": "availability-alpha-1200",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha"
+      },
+      "depends_on": [
+        "claude/work/alpha"
+      ]
+    },
+    {
+      "id": "pick-heavy-1200",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "pick",
+      "args": {
+        "requirements": {
+          "model_tier": "heavy"
+        }
+      },
+      "depends_on": [
+        "claude/work/alpha",
+        "claude/work/beta"
+      ]
+    }
+  ],
+  "expected": {
+    "availability-alpha-0930": {
+      "state": "available",
+      "reset_at": null,
+      "fresh": true
+    },
+    "availability-alpha-1200": {
+      "fresh": false,
+      "reset_at": null,
+      "state": "unknown"
+    },
+    "pick-heavy-1200": {
+      "ranked": [
+        {
+          "identity": "claude/work/beta",
+          "state": "available"
+        },
+        {
+          "identity": "claude/work/alpha",
+          "state": "unknown"
+        }
+      ],
+      "excluded": {},
+      "allocation_id": null
+    }
+  }
+}

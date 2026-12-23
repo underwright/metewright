@@ -1,0 +1,20 @@
+{
+  "schema_version": "metewright.outcome.v1",
+  "outcome_id": "outcome-reserve-1",
+  "idempotency_key": "outcome/work-43-attempt-1",
+  "consumer": "underwright",
+  "demand_id": "demand-reserve-1",
+  "allocation_id": "alloc-example-0001",
+  "terminal_state": "completed",
+  "actual_usage": [
+    { "unit": "requests", "amount": 27 },
+    { "unit": "tokens", "amount": 184000 }
+  ],
+  "join_keys": {
+    "work_id": "work-43",
+    "attempt_id": "attempt-1",
+    "artifact_id": "art-188-plan",
+    "evaluation_id": "eval-9"
+  },
+  "reported_at": "2026-12-23T17:40:00Z"
+}

@@ -112,9 +112,18 @@ def main() -> int:
     )
     emitted = json.loads(proc.stdout) if proc.returncode == 0 else []
     conn = sqlite3.connect(db)
-    journaled = conn.execute(
-        "SELECT payload FROM observations WHERE json_extract(payload, '$.signal.type') = 'quota_forecast'"
-    ).fetchall()
+    obs_table = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+        " AND name LIKE '%observations' AND name NOT LIKE '%rollup%'"
+        " ORDER BY name LIMIT 1"
+    ).fetchone()
+    journaled = (
+        conn.execute(
+            f"SELECT payload FROM {obs_table[0]} WHERE json_extract(payload, '$.signal.type') = 'quota_forecast'"
+        ).fetchall()
+        if obs_table
+        else []
+    )
     conn.close()
     journaled_valid = journaled and not validate_observation(sanitize_observation(json.loads(journaled[0][0])))
     check(

@@ -109,6 +109,13 @@ effects through Muse environment variables and never read or persist credentials
 [`docs/muse-code-provider.md`](muse-code-provider.md) and validate with
 `python scripts/validate_muse.py`.
 
+### `local-compute-probe`
+
+Node-local GPU/CPU headroom probe (gh-157). It reads `nvidia-smi`, `/proc/meminfo`,
+and the load average, then emits one node-bound `local_compute` observation per
+cycle. Unmeasured resources stay `null`. See [`docs/local-compute.md`](local-compute.md)
+and validate with `python scripts/validate_local_compute.py`.
+
 ## Manual attestation
 
 `metewright attest` is the lowest-tier collector fallback. It creates a

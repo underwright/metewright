@@ -30,9 +30,13 @@ def dashboard_rows(store, config, now):
                 "identity": seat["identity"],
                 "label": identity_label(seat["identity"]),
                 "state": seat["state"],
+                "disabled": seat.get("disabled", False),
                 "reset_at": seat["reset_at"],
                 "windows": seat.get("windows", []),
-                "provenance": seat.get("latest_provenance") or seat["provenance"],
+                "credits": seat.get("credits", []),
+                "provenance": seat["provenance"]
+                if seat.get("disabled")
+                else (seat.get("latest_provenance") or seat["provenance"]),
                 "freshness": seat["freshness"],
                 "latest_observed_at": seat["latest_observed_at"],
                 "observation_count": seat["observation_count"],
@@ -113,6 +117,22 @@ def render_row(row, now):
             f"{html.escape(pct)}</span>"
             f'<span data-countdown="{window_reset}">{html.escape(_countdown(window.get("reset_at"), now))}</span></div>'
         )
+    for credit in (row.get("credits") or [])[:2]:
+        expiry = html.escape(str(credit.get("expires_at") or ""), quote=True)
+        pool = html.escape(str(credit.get("pool") or "credits"))
+        window_cells += (
+            f'<div><span class="muted">credit {pool} expires </span>'
+            f'<span data-countdown="{expiry}">{html.escape(_countdown(credit.get("expires_at"), now))}</span></div>'
+        )
+    if row.get("disabled"):
+        controls_lines = ['    <span class="muted">registry-disabled — open seat detail to re-enable</span>']
+    else:
+        controls_lines = [
+            f'    <input class="reset-input" type="datetime-local" aria-label="reset time for {provider} {seat}">',
+            '    <button type="button" class="attest" data-state="available">Available</button>',
+            '    <button type="button" class="attest" data-state="exhausted">Exhausted</button>',
+            '    <button type="button" class="attest danger" data-state="disabled">Disable</button>',
+        ]
     lines = [
         f'<tr class="seat-row state-{state_html} {row_class}">',
         f'  <td><a href="{seat_href}"><strong>{provider}</strong></a>'
@@ -126,10 +146,7 @@ def render_row(row, now):
         f"{projected}</div></td>",
         f'  <td>{last}<div class="muted">{evidence} signal(s), {quota_unit}</div></td>',
         f'  <td class="controls" data-provider="{provider}" data-account="{account}" data-seat="{seat}">',
-        f'    <input class="reset-input" type="datetime-local" aria-label="reset time for {provider} {seat}">',
-        '    <button type="button" class="attest" data-state="available">Available</button>',
-        '    <button type="button" class="attest" data-state="exhausted">Exhausted</button>',
-        '    <button type="button" class="attest danger" data-state="disabled">Disable</button>',
+        *controls_lines,
         "  </td>",
         "</tr>",
     ]

@@ -180,9 +180,7 @@ def validate_plan_billing(plan, path) -> list:
         if not parsed:
             errors.append(f"{path}.plan.billing.renews_at must be an ISO-8601 timestamp")
     seat_count = billing.get("seat_count")
-    if seat_count is not None and (
-        not isinstance(seat_count, int) or isinstance(seat_count, bool) or seat_count < 1
-    ):
+    if seat_count is not None and (not isinstance(seat_count, int) or isinstance(seat_count, bool) or seat_count < 1):
         errors.append(f"{path}.plan.billing.seat_count must be a positive integer")
     return errors
 
@@ -213,7 +211,7 @@ def _validate_probe_options(name, options, path):
     for key, value in options.items():
         if key not in allowed:
             raise ValueError(f"{path}.options.{key} is not supported for probe {name}")
-        if key in {"stale_seconds", "timeout"}:
+        if key in {"stale_seconds", "timeout", "min_free_vram_bytes", "min_free_mem_bytes"}:
             if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{path}.options.{key} must be a positive number")
         elif key == "canary":
@@ -261,6 +259,47 @@ def _validate_probes(seat, path):
                 not isinstance(probe[field], (int, float)) or isinstance(probe[field], bool) or probe[field] <= 0
             ):
                 raise ValueError(f"{probe_path}.{field} must be a positive number")
+
+
+def _validate_partyline(seat, path):
+    partyline = seat.get("partyline")
+    if partyline is None:
+        return
+    partyline_path = f"{path}.partyline"
+    if not isinstance(partyline, dict):
+        raise ValueError(f"{partyline_path} must be an object")
+    if "command" in partyline and (not isinstance(partyline["command"], str) or not partyline["command"].strip()):
+        raise ValueError(f"{partyline_path}.command must be a non-empty string")
+    args = partyline.get("unrestricted_args")
+    if args is not None and (not isinstance(args, list) or any(not isinstance(arg, str) or not arg for arg in args)):
+        raise ValueError(f"{partyline_path}.unrestricted_args must be a list of non-empty strings")
+
+
+def _validate_workloads(config):
+    workloads = config.get("workloads")
+    if workloads is None:
+        return
+    if not isinstance(workloads, dict):
+        raise ValueError("config workloads must be an object")
+    for name, requirements in workloads.items():
+        path = f"config.workloads.{name}"
+        if not isinstance(name, str) or not name:
+            raise ValueError("config workloads keys must be non-empty strings")
+        if not isinstance(requirements, dict):
+            raise ValueError(f"{path} must be an object")
+        unknown = sorted(set(requirements) - {"model_tier", "min_context_tokens", "features"})
+        if unknown:
+            raise ValueError(f"{path} unknown field(s): {', '.join(unknown)}")
+        if "model_tier" in requirements and requirements["model_tier"] not in {"light", "medium", "heavy"}:
+            raise ValueError(f"{path}.model_tier must be light, medium, or heavy")
+        if "min_context_tokens" in requirements:
+            value = requirements["min_context_tokens"]
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{path}.min_context_tokens must be a positive integer")
+        if "features" in requirements:
+            features = requirements["features"]
+            if not isinstance(features, list) or not all(isinstance(item, str) and item for item in features):
+                raise ValueError(f"{path}.features must be a list of non-empty strings")
 
 
 def _validate_alerts(alerts, path):
@@ -362,6 +401,7 @@ def _validate_config(config: dict) -> dict:
             if field in seat and (not isinstance(seat[field], str) or not seat[field]):
                 raise ValueError(f"config seats[{index}].{field} must be a non-empty string")
         _validate_probes(seat, f"config seats[{index}]")
+        _validate_partyline(seat, f"config seats[{index}]")
         for error in validate_plan_billing(seat.get("plan"), f"config seats[{index}]"):
             raise ValueError(error)
     matrix = config.get("capability_matrix", {})
@@ -384,6 +424,7 @@ def _validate_config(config: dict) -> dict:
     for index, seat in enumerate(seats):
         if "alerts" in seat:
             _validate_alerts(seat["alerts"], f"config seats[{index}].alerts")
+    _validate_workloads(config)
     _validate_service(config)
     _validate_retention(config)
     _validate_ship(config)
