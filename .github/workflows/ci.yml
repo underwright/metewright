@@ -118,6 +118,9 @@ jobs:
       - name: Run capability-fit validation harness
         run: python scripts/validate_capability_fit.py
 
+      - name: Run second-consumer validation harness
+        run: python scripts/validate_second_consumer.py
+
       - name: Run dashboard validation harness
         run: python scripts/validate_dashboard.py
 

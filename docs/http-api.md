@@ -212,7 +212,9 @@ Lease-requested picks are write operations. Active lease reservations are includ
 parallel workers do not overcommit the same remaining capacity. Expired leases stop reserving capacity
 automatically. Consumption reports are incremental factual capacity attribution keyed only by `allocation_id`;
 task quality and outcome attribution remain the orchestrator's job. The join contract and examples are in
-[`allocation-leases.md`](allocation-leases.md). Validate them with `python scripts/validate_allocation.py`.
+[`allocation-leases.md`](allocation-leases.md); the orchestrator-neutral consumer lifecycle and reference client are in
+[`consumer-integration.md`](consumer-integration.md). Validate them with `python scripts/validate_allocation.py` and
+`python scripts/validate_second_consumer.py`.
 
 ## Outcome-refined capability fit (foreign provenance)
 
