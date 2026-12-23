@@ -2,7 +2,8 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
-from metewright.derive import CAPACITY_SIGNAL_TYPES, observation_state
+from metewright.derive import CAPACITY_SIGNAL_TYPES, METERED_SIGNAL_TYPES, observation_state
+from metewright.evidence import metered_view
 from metewright.validation import validate_observation
 
 REPLAY_SCHEMA = "metewright.metrics-replay.v1"
@@ -178,6 +179,7 @@ def decision_freshness(events):
 
 
 def quota_window_key(observation):
+    observation = metered_view(observation) or observation
     identity = observation.get("identity", {})
     signal = observation.get("signal", {})
     facts = signal.get("facts", {})
@@ -191,6 +193,8 @@ def quota_window_key(observation):
         window.get("duration"),
         facts.get("limit_kind"),
         facts.get("model"),
+        signal.get("type"),
+        facts.get("label"),
         facts.get("reset_at"),
     )
 
@@ -199,16 +203,17 @@ def reset_window_utilization(observations, generated_at):
     facts = {"quota_observation_count": 0, "completed_window_count": 0}
     windows = defaultdict(list)
     for observation in observations:
-        if not isinstance(observation, dict) or observation.get("signal", {}).get("type") != "quota_usage":
+        if not isinstance(observation, dict) or observation.get("signal", {}).get("type") not in METERED_SIGNAL_TYPES:
             continue
-        signal_facts = observation["signal"].get("facts", {})
+        normalized = metered_view(observation)
+        signal_facts = normalized["signal"].get("facts", {})
         used = signal_facts.get("used")
         limit = signal_facts.get("limit")
         reset_at = signal_facts.get("reset_at")
         if not isinstance(used, (int, float)) or not isinstance(limit, (int, float)) or limit <= 0 or not reset_at:
             continue
         facts["quota_observation_count"] += 1
-        windows[quota_window_key(observation)].append(observation)
+        windows[quota_window_key(normalized)].append(normalized)
     completed = []
     for key, group in windows.items():
         reset_at = parse_time(key[-1], "observations.signal.facts.reset_at")
@@ -315,15 +320,19 @@ def compute_metrics(replay, *, deep_validate_observations=True):
 def _forecast_window_key(observation):
     signal = observation.get("signal") or {}
     window = signal.get("window") or {}
-    return (signal.get("unit"), window.get("kind"), window.get("duration"))
+    facts = signal.get("facts") or {}
+    key = (signal.get("unit"), window.get("kind"), window.get("duration"))
+    label = facts.get("label") if signal.get("type") in {"cost_budget", "quota_forecast"} else None
+    return (*key, label) if label is not None else key
 
 
 def _is_exhaustion_evidence(observation, window_key):
     """Whether an observation records seat exhaustion matching a forecast window."""
     signal = observation.get("signal") or {}
     signal_type = signal.get("type")
-    if signal_type == "quota_usage":
-        if _forecast_window_key(observation) != window_key:
+    if signal_type in METERED_SIGNAL_TYPES:
+        normalized = metered_view(observation)
+        if normalized is None or _forecast_window_key(normalized) != window_key:
             return False
     elif signal_type not in {"seat_state", "failure_observation"}:
         return False

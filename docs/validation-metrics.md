@@ -51,7 +51,7 @@ without manual exports:
 
 - **Forecast accuracy**: for uncensored forecast evaluations, correct observations are those whose absolute predicted/observed timestamp error is within `tolerance_seconds`; false alarms are incorrect. Results are grouped by low/medium/high confidence.
 - **Decision freshness**: fresh exported API/pick decisions divided by all exported decisions, including stale and unknown decisions in the denominator.
-- **Reset-window utilization**: for completed reset windows with numeric quota facts, the final pre-reset `used / limit`, averaged across completed windows.
+- **Reset-window utilization**: for completed reset windows with numeric metered-capacity facts, the final pre-reset `used / limit` (`spent / cap` for `cost_budget`), averaged across completed windows.
 - **Allocation calibration**: unmeasurable unless both allocation events and consumption reports are present. Once present, it reports allocation failure rate, avoided-failure rate, and mean consumption calibration error.
 
 ## Scaling and validation cost (gh-171)

@@ -17,9 +17,9 @@ from pathlib import Path
 
 from metewright.derive import (
     CAPACITY_SIGNAL_TYPES,
+    METERED_SIGNAL_TYPES,
     derive_state,
     format_time,
-    observation_state,
     parse_time,
     quota_windows_document,
     utc_now,
@@ -235,14 +235,7 @@ def _aggregate_quota(windows: list[dict], now):
     rank = {"exhausted": 3, "constrained": 2, "available": 1, "unknown": 0}
     best = None
     for window in fresh:
-        state, reset_at = observation_state(
-            {
-                "signal": {
-                    "type": "quota_usage",
-                    "facts": window["facts"],
-                }
-            }
-        )
+        state, reset_at = window["state"], window["reset_at"]
         if state in {"exhausted", "constrained"} and reset_at is not None:
             if parse_time(reset_at, "facts.reset_at") <= now:
                 state, reset_at = "available", None
@@ -256,7 +249,7 @@ def _aggregate_quota(windows: list[dict], now):
 
 
 def _derive(capacity_observations: list[dict], now):
-    non_quota = [obs for obs in capacity_observations if obs["signal"]["type"] != "quota_usage"]
+    non_quota = [obs for obs in capacity_observations if obs["signal"]["type"] not in METERED_SIGNAL_TYPES]
     base = (
         derive_state(non_quota, now)
         if non_quota

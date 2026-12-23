@@ -88,6 +88,9 @@ jobs:
       - name: Run prediction validation harness
         run: python scripts/validate_prediction.py
 
+      - name: Run cost-budget validation harness
+        run: python scripts/validate_cost_budget.py
+
       - name: Run capability validation harness
         run: python scripts/validate_capabilities.py
 

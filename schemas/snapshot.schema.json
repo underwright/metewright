@@ -141,7 +141,11 @@
         "properties": {
           "window_label": {
             "type": "string",
-            "description": "Human label: limit_kind, model, or window duration/kind."
+            "description": "Human label: limit_kind, model, budget currency, or window duration/kind."
+          },
+          "signal_type": {
+            "type": "string",
+            "description": "Metered signal type supplying this window when it is not quota_usage (cost_budget in v1)."
           },
           "unit": {
             "type": ["string", "null"]
@@ -335,6 +339,30 @@
                     "remaining": {"type": ["number", "null"], "minimum": 0},
                     "expires_at": {"type": ["string", "null"], "format": "date-time"},
                     "pool": {"type": ["string", "null"], "minLength": 1}
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "cost_budget"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "facts": {
+                  "type": "object",
+                  "required": ["spent", "cap", "reset_at"],
+                  "properties": {
+                    "spent": {"type": ["number", "null"], "minimum": 0},
+                    "cap": {"type": ["number", "null"], "minimum": 0},
+                    "reset_at": {"type": ["string", "null"], "format": "date-time"},
+                    "currency": {"type": "string", "pattern": "^[A-Za-z]{3}$"},
+                    "label": {"type": "string", "minLength": 1}
                   }
                 }
               }

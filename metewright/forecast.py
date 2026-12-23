@@ -1,14 +1,17 @@
-"""Burn-rate + time-to-exhaustion forecasting over journaled quota_usage series.
+"""Burn-rate + time-to-exhaustion forecasting over journaled metered-capacity series.
 
 Linear projection only (gh-63): least-squares slope over the current quota
 window's observations, projected exhaustion at used=100% (or used=limit for
-non-percent units). Reset boundaries are detected via facts.reset_at when
-present, or a >30pt usage drop between consecutive points.
+non-percent units). cost_budget series (gh-155) are projected the same way:
+spent/cap is the utilization, so exhaustion is time-to-cap. Reset boundaries
+are detected via facts.reset_at when present, or a >30pt usage drop between
+consecutive points.
 """
 
 import logging
 from datetime import datetime, timezone
 
+from metewright.evidence import METERED_SIGNAL_TYPES, metered_view
 from metewright.probes import base_observation
 
 log = logging.getLogger(__name__)
@@ -26,7 +29,10 @@ def _parse(ts: str) -> datetime | None:
 
 
 def _used_pct(observation: dict) -> float | None:
-    """Normalize a quota_usage observation to a 0-100+ utilization percent."""
+    """Normalize a metered observation to a 0-100+ utilization percent."""
+    observation = metered_view(observation) if observation.get("signal", {}).get("type") else None
+    if observation is None:
+        return None
     signal = observation.get("signal") or {}
     facts = signal.get("facts") or {}
     used = facts.get("used")
@@ -41,9 +47,12 @@ def _used_pct(observation: dict) -> float | None:
 
 
 def _window_key(observation: dict) -> tuple:
-    signal = observation.get("signal") or {}
+    signal = (metered_view(observation) or observation).get("signal") or {}
     window = signal.get("window") or {}
-    return (signal.get("unit"), window.get("kind"), window.get("duration"))
+    facts = signal.get("facts") or {}
+    key = (signal.get("unit"), window.get("kind"), window.get("duration"))
+    label = facts.get("label") if signal.get("type") in {"cost_budget", "quota_forecast"} else None
+    return (*key, label) if label is not None else key
 
 
 def _current_window_rows(rows: list[tuple[datetime, float, str | None]]) -> list[tuple[datetime, float, str | None]]:
@@ -67,7 +76,7 @@ def _current_window_rows(rows: list[tuple[datetime, float, str | None]]) -> list
 
 
 def compute_forecast(observations: list[dict], now: datetime | None = None) -> dict:
-    """Compute a burn-rate forecast for one (identity, window) quota_usage series."""
+    """Compute a burn-rate forecast for one (identity, window) metered-capacity series."""
     now = now or datetime.now(timezone.utc)
     rows = []
     for observation in observations:
@@ -75,7 +84,7 @@ def compute_forecast(observations: list[dict], now: datetime | None = None) -> d
         used_pct = _used_pct(observation)
         if observed_at is None or used_pct is None:
             continue
-        facts = (observation.get("signal") or {}).get("facts") or {}
+        facts = (metered_view(observation)["signal"]).get("facts") or {}
         rows.append((observed_at, used_pct, facts.get("reset_at")))
     rows.sort(key=lambda row: row[0])
     rows = _current_window_rows(rows)
@@ -144,12 +153,12 @@ def forecast_confidence(observations_used: int) -> str:
 
 
 def forecast_series(observations: list[dict]) -> list[dict]:
-    """Split an identity's quota_usage observations into per-window series."""
+    """Split an identity's metered (quota_usage / cost_budget) observations into per-window series."""
     series = {}
     for observation in observations:
-        if (observation.get("signal") or {}).get("type") != "quota_usage":
+        if (observation.get("signal") or {}).get("type") not in METERED_SIGNAL_TYPES:
             continue
-        series.setdefault(_window_key(observation), []).append(observation)
+        series.setdefault((observation["signal"]["type"], *_window_key(observation)), []).append(observation)
     return list(series.values())
 
 
@@ -158,14 +167,18 @@ def series_window_key(series: list[dict]) -> tuple:
 
 
 def forecast_observation(options: dict, window_key: tuple, result: dict) -> dict:
-    unit, kind, duration = window_key
+    unit, kind, duration = window_key[:3]
+    label = window_key[3] if len(window_key) > 3 else None
+    facts = {k: v for k, v in result.items()}
+    if label is not None:
+        facts["label"] = label
     return base_observation(
         options,
         {
             "type": "quota_forecast",
             "unit": unit,
             "window": {"kind": kind, "duration": duration} if kind else None,
-            "facts": {k: v for k, v in result.items()},
+            "facts": facts,
         },
         "inferred",
         "forecast",

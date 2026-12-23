@@ -2,6 +2,8 @@ import logging
 import time
 
 from metewright.derive import (
+    METERED_SIGNAL_TYPES,
+    capacity_reading,
     freshness_document,
     latest_capacity_signals,
     parse_time,
@@ -22,6 +24,11 @@ _SCAN_CACHE = ScanCache()
 def window_label(signal):
     window = signal.get("window") or {}
     facts = signal.get("facts", {})
+    if signal.get("type") == "cost_budget":
+        currency = facts.get("currency") or signal.get("unit") or ""
+        label = facts.get("label")
+        base = f"budget {str(currency).lower()}".strip()
+        return f"{base} · {label}" if label else base
     duration = window.get("duration") or window.get("kind") or "-"
     kind = facts.get("limit_kind") or facts.get("model")
     return f"{duration}/{kind}" if kind else str(duration)
@@ -223,35 +230,43 @@ def quotas_document(store, config: dict) -> dict:
         obs = store.observations_for_identity(ident["provider"], ident.get("account"), ident["seat"])
         scan = _SCAN_CACHE.scan_for((ident["provider"], ident.get("account"), ident["seat"]), obs)
         signals = latest_capacity_signals(obs, _scan=scan)
-        quotas = [s for s in signals if s["signal"]["type"] == "quota_usage"]
+        quotas = [s for s in signals if s["signal"]["type"] in METERED_SIGNAL_TYPES]
         freshness = seat.get("freshness", {})
         fresh = "fresh" if freshness.get("fresh") else ("stale" if freshness.get("stale") else "unknown")
         availability = seat.get("availability") or {}
         avail = availability.get("at") or availability.get("basis") or "-"
 
-        def window_key(unit, window, facts):
+        def window_key(signal_type, unit, window, facts):
             window = window or {}
             facts = facts or {}
             return (
+                signal_type,
                 unit,
                 window.get("kind"),
                 window.get("duration"),
                 facts.get("group"),
                 facts.get("limit_kind"),
                 facts.get("model"),
+                facts.get("label"),
             )
 
         window_states = {
-            window_key(window.get("unit"), window.get("window"), window.get("facts")): window.get("state")
+            window_key(
+                window.get("signal_type") or "quota_usage",
+                window.get("unit"),
+                window.get("window"),
+                window.get("facts"),
+            ): window.get("state")
             for window in seat.get("windows") or []
         }
 
         if quotas:
             for quota in quotas:
                 facts = quota["signal"].get("facts", {})
-                used = facts.get("used")
-                limit = facts.get("limit")
-                unit = quota["signal"].get("unit") or facts.get("unit") or ""
+                reading = capacity_reading(quota)
+                used = reading["used"]
+                limit = reading["limit"]
+                unit = reading["unit"] or facts.get("unit") or ""
                 pct = ""
                 if isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit:
                     remaining = facts.get("remaining")
@@ -266,9 +281,10 @@ def quotas_document(store, config: dict) -> dict:
                     {
                         "seat": label,
                         "type": "quota",
+                        **({"signal_type": "cost_budget"} if quota["signal"]["type"] == "cost_budget" else {}),
                         "state": seat.get("state"),
                         "signal_state": window_states.get(
-                            window_key(quota["signal"].get("unit"), quota["signal"].get("window"), facts),
+                            window_key(quota["signal"]["type"], reading["unit"], quota["signal"].get("window"), facts),
                             seat.get("state"),
                         ),
                         "window": window_label(quota["signal"]),

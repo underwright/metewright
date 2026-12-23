@@ -90,6 +90,53 @@ def test_scan_cache_extension_preserves_series_ordering():
     assert [item["signal"]["facts"]["used"] for item in series] == [10, 20, 30, 40]
 
 
+def test_scan_cache_cost_budget_extension_matches_fresh_scan():
+    def budget(index, ts, spent):
+        document = make_obs(index, ts, signal_type="seat_state")
+        document["signal"] = {
+            "type": "cost_budget",
+            "unit": "usd",
+            "window": {"kind": "billing_period", "duration": None},
+            "facts": {"spent": spent, "cap": 100.0, "reset_at": "2026-12-31T00:00:00Z", "currency": "USD"},
+        }
+        return document
+
+    cache = ScanCache()
+    key = ("p", None, "s")
+    rows = [budget(1, "2026-12-01T00:00:00Z", 10.0), budget(2, "2026-12-01T01:00:00Z", 20.0)]
+    cache.scan_for(key, rows)
+    rows = rows + [budget(3, "2026-12-01T02:00:00Z", 30.0)]
+    scan = cache.scan_for(key, rows)
+    assert_same_scan(scan, scan_observations(rows))
+    series = list(scan.quota_groups.values())[0]
+    assert [item["signal"]["facts"]["used"] for item in series] == [10.0, 20.0, 30.0]
+    assert series[-1]["signal"]["facts"]["spent"] == 30.0
+    assert series[-1]["signal"]["facts"]["cap"] == 100.0
+
+
+def test_scan_cache_cost_budget_labels_keep_series_distinct():
+    def budget(index, spent, label):
+        document = make_obs(index, "2026-12-01T00:00:00Z", signal_type="seat_state")
+        document["signal"] = {
+            "type": "cost_budget",
+            "unit": "usd",
+            "window": {"kind": "billing_period", "duration": None},
+            "facts": {
+                "spent": spent,
+                "cap": 100.0,
+                "reset_at": "2026-12-31T00:00:00Z",
+                "currency": "USD",
+                "label": label,
+            },
+        }
+        return document
+
+    scan = scan_observations([budget(1, 10.0, "team_cycle"), budget(2, 20.0, "org_cycle")])
+
+    assert len(scan.quota_groups) == 2
+    assert len(scan.latest_by_key) == 2
+
+
 def test_scan_cache_rebuilds_on_backfilled_mid_insert():
     cache = ScanCache()
     key = ("p", None, "s")

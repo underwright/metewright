@@ -2140,16 +2140,19 @@ def _seat_state_obs(options: dict, probe_name: str, state: str, reason: str, ext
 
 
 def _binding_reset(observations: list[dict]) -> str | None:
-    """Latest reset_at among quota windows reporting exhaustion — a seat is
+    """Latest reset_at among metered windows reporting exhaustion — a seat is
     only as usable as its last-recovering spent window. None when no spent
     window carries a reset."""
     resets = []
     for obs in observations:
         signal = obs.get("signal") or {}
-        if signal.get("type") != "quota_usage":
+        if signal.get("type") not in {"quota_usage", "cost_budget"}:
             continue
         facts = signal.get("facts") or {}
-        used, limit, remaining = facts.get("used"), facts.get("limit"), facts.get("remaining")
+        if signal.get("type") == "cost_budget":
+            used, limit, remaining = facts.get("spent"), facts.get("cap"), None
+        else:
+            used, limit, remaining = facts.get("used"), facts.get("limit"), facts.get("remaining")
         spent = (isinstance(remaining, (int, float)) and remaining <= 0) or (
             isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit > 0 and used >= limit
         )
@@ -2344,15 +2347,22 @@ class CursorUsageProbe(ApiQuotaCliProbe):
             if not isinstance(spend, (int, float)) or not isinstance(limit_d, (int, float)) or limit_d <= 0:
                 continue
             obs.append(
-                _quota_window_obs(
+                base_observation(
                     options,
+                    {
+                        "type": "cost_budget",
+                        "unit": "usd",
+                        "window": {"kind": "billing_period", "duration": "P1M"},
+                        "facts": {
+                            "spent": round(float(spend) / 100.0, 3),
+                            "cap": round(float(limit_d), 3),
+                            "currency": "USD",
+                            "reset_at": None,
+                            "label": "team_cycle_spend",
+                        },
+                    },
+                    "probe",
                     self.name,
-                    duration="P1M",
-                    limit_kind="cycle_spend",
-                    used=spend / 100.0,
-                    limit=float(limit_d),
-                    reset_at=None,
-                    unit="usd",
                 )
             )
             if spend / 100.0 >= float(limit_d):

@@ -467,7 +467,7 @@
                       },
                       "event": {
                         "type": "string",
-                        "description": "quota_window_reset and credit_expiry are facts; projected_quota_exhaustion is inference. Credit expiry means capacity evaporates, not that quota resets."
+                        "description": "quota_window_reset, budget_period_reset, and credit_expiry are facts; projected_quota_exhaustion and projected_budget_exhaustion are inference. Credit expiry means capacity evaporates, not that quota resets."
                       },
                       "type": {
                         "enum": [
@@ -1838,12 +1838,16 @@
                           },
                           "windows": {
                             "type": "array",
-                            "description": "Latest reading per quota window \u2014 every measured window surfaced, none collapsed into reset_at. Entries carry reset_at, per-window derived state, and a fresh flag; ordered by upcoming reset (soonest first, unknown last).",
+                            "description": "Latest reading per metered quota/budget window \u2014 every measured window surfaced, none collapsed into reset_at. Entries carry reset_at, per-window derived state, and a fresh flag; ordered by upcoming reset (soonest first, unknown last).",
                             "items": {
                               "type": "object",
                               "properties": {
                                 "window_label": {
                                   "type": "string"
+                                },
+                                "signal_type": {
+                                  "type": "string",
+                                  "description": "Metered signal type supplying this window when it is not quota_usage (cost_budget in v1)."
                                 },
                                 "unit": {
                                   "type": [
@@ -2704,6 +2708,10 @@
                           },
                           "window_label": {
                             "type": "string"
+                          },
+                          "signal_type": {
+                            "type": "string",
+                            "description": "Metered signal type supplying this series/window when it is not quota_usage (cost_budget in v1)."
                           },
                           "unit": {
                             "type": [
@@ -3637,7 +3645,11 @@
                               "credit",
                               "seat"
                             ],
-                            "description": "Row kind. Quota rows use reset_at; credit rows use expires_at and keep reset_at as '-'."
+                            "description": "Row kind. Quota rows (including metered budgets) use reset_at; credit rows use expires_at and keep reset_at as '-'."
+                          },
+                          "signal_type": {
+                            "type": "string",
+                            "description": "Metered signal type supplying this quota row when it is not quota_usage (cost_budget in v1)."
                           },
                           "signal_state": {
                             "type": [

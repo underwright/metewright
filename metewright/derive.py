@@ -6,6 +6,8 @@ from functools import lru_cache
 # circular import; existing importers from derive keep working.
 from metewright.evidence import CAPACITY_SIGNAL_TYPES as CAPACITY_SIGNAL_TYPES
 from metewright.evidence import CREDIT_SIGNAL_TYPE, capacity_signal_key, scan_observations
+from metewright.evidence import METERED_SIGNAL_TYPES as METERED_SIGNAL_TYPES
+from metewright.evidence import capacity_reading as capacity_reading
 from metewright.predict import analyze_burn_rate
 
 FAILURE_STATES = {
@@ -33,6 +35,7 @@ PROVENANCE_PRECEDENCE = {
 # lapsed/drained credit pool gates the seat even while a quota window still
 # shows headroom.
 CREDIT_GATE_STATES = {"expired", "exhausted"}
+CONSTRAINED_REMAINING_RATIO = 0.2
 # local_compute (gh-157): node-local GPU/CPU headroom as allocatable capacity.
 # A node is `exhausted` when a measured resource has no headroom (or less than
 # the declared `min_free_*` floor the bound model needs), `constrained` when
@@ -134,14 +137,14 @@ def observation_state(observation, now: datetime | None = None):
         # Credit expiry is not a window reset: never surface expires_at as reset_at.
         return credit_state(facts, now), None
     reset_at = facts.get("reset_at")
-    if signal["type"] == "quota_usage":
-        used = facts.get("used")
-        limit = facts.get("limit")
+    if signal["type"] in METERED_SIGNAL_TYPES:
+        reading = capacity_reading(observation)
+        used, limit, reset_at = reading["used"], reading["limit"], reading["reset_at"]
         if used is None or limit is None or limit <= 0:
             return "unknown", reset_at
         if used >= limit:
             return "exhausted", reset_at
-        if (limit - used) / limit <= 0.2:
+        if (limit - used) / limit <= CONSTRAINED_REMAINING_RATIO:
             return "constrained", reset_at
         return "available", reset_at
     if signal["type"] == "failure_observation":
@@ -216,6 +219,15 @@ def derive_state(observations, now: datetime, _scan=None):
             "selected": gate["observation"],
             "conflict": False,
         }
+    budget_constraint = _cost_budget_constraint(candidates)
+    if budget_constraint is not None and budget_constraint["state"] == "exhausted":
+        return {
+            "state": "exhausted",
+            "reset_at": budget_constraint["reset_at"],
+            "basis": budget_constraint["basis"],
+            "selected": budget_constraint["observation"],
+            "conflict": False,
+        }
     # An observation that resolves to `unknown` is absence of evidence — a
     # probe that couldn't measure (transient API failure, a status surface
     # with no quota view) must not mask fresh affirmative readings. Unknown
@@ -242,6 +254,11 @@ def derive_state(observations, now: datetime, _scan=None):
                 }
         strongest_candidates = _collapse_disagreement(strongest_candidates)
     selected = min(strongest_candidates, key=lambda item: _selection_key(item, now))
+    if (
+        budget_constraint is not None
+        and STATE_RESTRICTION[budget_constraint["state"]] < STATE_RESTRICTION[selected["state"]]
+    ):
+        selected = budget_constraint
     return {
         "state": selected["state"],
         "reset_at": selected["reset_at"],
@@ -249,6 +266,35 @@ def derive_state(observations, now: datetime, _scan=None):
         "selected": selected["observation"],
         "conflict": False,
     }
+
+
+def _cost_budget_constraint(candidates):
+    """Latest degraded cost_budget reading that constrains the whole seat/key.
+
+    Unlike grouped quota pools, a metered dollar cap is not alternative
+    capacity: while its newest fresh reading is degraded, every use of that
+    key is bounded by it even if a newer percent-quota reading has headroom.
+    Readings within one budget meter are reduced newest-first so an older
+    at-cap row cannot mask a newer post-reset/top-up reading.
+    """
+    by_meter = {}
+    for item in candidates:
+        if item["observation"]["signal"]["type"] != "cost_budget":
+            continue
+        key = capacity_signal_key(item["observation"]["signal"])
+        by_meter.setdefault(key, []).append(item)
+    latest = []
+    for items in by_meter.values():
+        rank = max((item["observed_at"], item["precedence"]) for item in items)
+        leaders = [item for item in items if (item["observed_at"], item["precedence"]) == rank]
+        # Equal-authority contradictory readings of the same meter are not
+        # affirmative constraint evidence; the normal conflict path decides.
+        if len({item["state"] for item in leaders}) == 1:
+            latest.append(leaders[0])
+    degraded = [item for item in latest if item["state"] in {"constrained", "exhausted"}]
+    if not degraded:
+        return None
+    return min(degraded, key=lambda item: (STATE_RESTRICTION[item["state"]], -item["observed_at"].timestamp()))
 
 
 def _credit_gate(candidates, now: datetime):
@@ -467,6 +513,11 @@ def window_label(signal) -> str:
     facts = signal.get("facts", {})
     window = signal.get("window") or {}
     base = str(facts.get("limit_kind") or facts.get("model") or window.get("duration") or window.get("kind") or "quota")
+    if signal.get("type") == "cost_budget":
+        currency = facts.get("currency") or signal.get("unit") or ""
+        label = facts.get("label")
+        base = f"budget {str(currency).lower()}".strip()
+        return f"{base} · {label}" if label else base
     group = facts.get("group")
     if group:
         return f"{group} · {facts.get('bucket') or base}"
@@ -488,27 +539,29 @@ def quota_windows_document(observations, now: datetime, _scan=None):
     for row in latest_rows(scan):
         observation = row.observation
         signal = row.signal
-        if signal["type"] != "quota_usage":
+        if signal["type"] not in METERED_SIGNAL_TYPES:
             continue
         observed_at = row.observed_at
         stale_after = row.stale_after
         facts = row.facts
-        used = facts.get("used")
-        limit = facts.get("limit")
-        remaining = limit - used if isinstance(used, (int, float)) and isinstance(limit, (int, float)) else None
+        reading = capacity_reading(observation)
+        used = reading["used"]
+        limit = reading["limit"]
+        remaining = limit - used if used is not None and limit is not None else None
         state, _ = observation_state(observation)
         entries.append(
             (
                 row.cap_key,
                 {
                     "window_label": window_label(signal),
-                    "unit": signal.get("unit"),
+                    **({"signal_type": signal["type"]} if signal["type"] != "quota_usage" else {}),
+                    "unit": reading["unit"],
                     "window": signal.get("window"),
                     "used": used,
                     "limit": limit,
                     "remaining": remaining,
                     "state": state,
-                    "reset_at": facts.get("reset_at"),
+                    "reset_at": reading["reset_at"],
                     "observed_at": observation["observed_at"],
                     "stale_after": observation["stale_after"],
                     "fresh": observed_at - now <= CLOCK_SKEW_TOLERANCE and now <= stale_after,

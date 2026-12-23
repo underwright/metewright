@@ -6,6 +6,8 @@ from datetime import timedelta
 from metewright.config import COMMON_PROBE_OPTION_KEYS, validate_plan_billing
 from metewright.derive import (
     CLOCK_SKEW_TOLERANCE,
+    METERED_SIGNAL_TYPES,
+    capacity_reading,
     derive_state,
     format_time,
     freshness_document,
@@ -201,10 +203,26 @@ def availability_response(store, config, provider, seat, account, now):
 
 
 def quota_observations(observations):
-    return [observation for observation in observations if observation["signal"]["type"] == "quota_usage"]
+    return [observation for observation in observations if observation["signal"]["type"] in METERED_SIGNAL_TYPES]
 
 
-def latest_fresh_quota(observations, now):
+def _currency_unit_matches(left, right):
+    if not isinstance(left, str) or not isinstance(right, str):
+        return False
+    if len(left) == len(right) == 3 and left.isalpha() and right.isalpha():
+        return left.lower() == right.lower()
+    return left == right
+
+
+def _unit_matches(reading, unit):
+    if reading is None or reading["unit"] is None or unit is None:
+        return False
+    if reading.get("signal_type") == "cost_budget":
+        return _currency_unit_matches(reading["unit"], unit)
+    return reading["unit"] == unit
+
+
+def latest_fresh_quota(observations, now, unit=None):
     candidates = []
     for observation in quota_observations(observations):
         stale_after = parse_time(observation["stale_after"], "stale_after")
@@ -212,6 +230,10 @@ def latest_fresh_quota(observations, now):
             candidates.append(observation)
     if not candidates:
         return None
+    if unit is not None:
+        matching = [item for item in candidates if _unit_matches(capacity_reading(item), unit)]
+        if matching:
+            candidates = matching
     return sorted(candidates, key=lambda observation: parse_time(observation["observed_at"], "observed_at"))[-1]
 
 
@@ -305,16 +327,22 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
         assumptions = []
         confidence = "low"
         if latest_quota is not None:
-            quota_facts = latest_quota["signal"]["facts"]
-            used = quota_facts.get("used")
-            limit = quota_facts.get("limit")
-            reset_at = quota_facts.get("reset_at")
+            reading = capacity_reading(latest_quota)
+            used = reading["used"]
+            limit = reading["limit"]
+            reset_at = reading["reset_at"]
             remaining = limit - used if used is not None and limit is not None else None
+            budget = latest_quota["signal"]["type"] == "cost_budget"
             facts["usage"] = {
+                **(
+                    {"signal_type": latest_quota["signal"]["type"]}
+                    if latest_quota["signal"]["type"] != "quota_usage"
+                    else {}
+                ),
                 "used": used,
                 "limit": limit,
                 "remaining": remaining,
-                "unit": latest_quota["signal"].get("unit"),
+                "unit": reading["unit"],
                 "reset_at": reset_at,
                 "observed_at": latest_quota["observed_at"],
                 "stale_after": latest_quota["stale_after"],
@@ -323,7 +351,13 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
             if reset_at is not None:
                 reset_time = parse_time(reset_at, "facts.reset_at")
                 if now <= reset_time <= horizon_end:
-                    timeline.append({"at": reset_at, "event": "quota_window_reset", "type": "fact"})
+                    timeline.append(
+                        {
+                            "at": reset_at,
+                            "event": "budget_period_reset" if budget else "quota_window_reset",
+                            "type": "fact",
+                        }
+                    )
             analysis = analyze_burn_rate(seat_observations, now, effective_window)
             assumptions.extend(analysis["assumptions"])
             confidence = analysis["confidence"]
@@ -334,7 +368,11 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
                 projected_exhausted_at = prediction["exhausted_at"]
                 if parse_time(projected_exhausted_at, "projected_exhausted_at") <= horizon_end:
                     timeline.append(
-                        {"at": projected_exhausted_at, "event": "projected_quota_exhaustion", "type": "inference"}
+                        {
+                            "at": projected_exhausted_at,
+                            "event": "projected_budget_exhaustion" if budget else "projected_quota_exhaustion",
+                            "type": "inference",
+                        }
                     )
         else:
             assumptions.append("no fresh quota usage evidence")
@@ -686,12 +724,17 @@ def capability_exclusions(capabilities, requirements):
     return reasons
 
 
-def reservation_summary(reservations, cost):
+def reservation_summary(reservations, cost, currency_units=False):
     quantified = 0.0
     unquantified = 0
     for lease in reservations:
         lease_cost = lease.get("estimated_cost")
-        if cost is None or lease_cost is None or lease_cost["unit"] != cost["unit"]:
+        lease_unit = lease_cost.get("unit") if lease_cost is not None else None
+        if currency_units:
+            units_match = _currency_unit_matches(lease_unit, cost["unit"] if cost else None)
+        else:
+            units_match = cost is not None and lease_unit == cost["unit"]
+        if cost is None or lease_cost is None or not units_match:
             unquantified += 1
         else:
             quantified += lease_cost["amount"]
@@ -731,18 +774,22 @@ def pick_document(store, config, request, now):
         # fresh local_compute signal observed on a requested node counts.
         compute_reasons, compute = compute_exclusions(seat_observations, requirements, now, requested_nodes)
         reasons.extend(compute_reasons)
-        latest_quota = latest_fresh_quota(seat_observations, now)
+        cost = request.get("estimated_cost")
+        latest_quota = latest_fresh_quota(seat_observations, now, cost["unit"] if cost else None)
+        latest_reading = capacity_reading(latest_quota) if latest_quota is not None else None
         remaining = None
         cost_fit = "unknown"
-        cost = request.get("estimated_cost")
         reservations = store.active_lease_reservations(provider, account, seat, now)
-        reservation = reservation_summary(reservations, cost)
+        reservation = reservation_summary(
+            reservations,
+            cost,
+            currency_units=latest_reading is not None and latest_reading.get("signal_type") == "cost_budget",
+        )
         available_capacity = None
-        if latest_quota is not None and cost is not None:
-            facts = latest_quota["signal"]["facts"]
-            unit = latest_quota["signal"].get("unit")
-            if facts.get("used") is not None and facts.get("limit") is not None and unit == cost["unit"]:
-                remaining = facts["limit"] - facts["used"]
+        if latest_reading is not None and cost is not None:
+            used, limit = latest_reading["used"], latest_reading["limit"]
+            if used is not None and limit is not None and _unit_matches(latest_reading, cost["unit"]):
+                remaining = limit - used
                 available_capacity = max(0.0, remaining - reservation["quantified"])
                 if reservation["unquantified"]:
                     cost_fit = "unknown"
@@ -771,11 +818,11 @@ def pick_document(store, config, request, now):
             continue
         state_score = {"available": 0.7, "constrained": 0.4, "unknown": 0.2, "disabled": 0.0}[derived["state"]]
         remaining_score = 0.0
-        if latest_quota is not None:
-            facts = latest_quota["signal"]["facts"]
-            if facts.get("limit") and facts.get("used") is not None:
-                ratio_base = available_capacity if available_capacity is not None else facts["limit"] - facts["used"]
-                remaining_ratio = ratio_base / facts["limit"]
+        if latest_reading is not None:
+            used, limit = latest_reading["used"], latest_reading["limit"]
+            if limit and used is not None:
+                ratio_base = available_capacity if available_capacity is not None else limit - used
+                remaining_ratio = ratio_base / limit
                 remaining_score = 0.2 * max(0.0, min(1.0, remaining_ratio))
         freshness_score = 0.1 if freshness["fresh"] else 0.0
         fit = reported_fit_summary(seat_observations, now)
@@ -805,6 +852,7 @@ def pick_document(store, config, request, now):
                     "active_lease_count": len(reservations),
                     "unquantified_active_lease_count": reservation["unquantified"],
                     "capacity_unit": cost["unit"] if cost else None,
+                    "capacity_signal": latest_quota["signal"]["type"] if latest_quota is not None else None,
                     "compute": compute,
                 },
                 "inference": {

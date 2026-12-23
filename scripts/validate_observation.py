@@ -61,6 +61,7 @@ def main():
     positive = [
         OBSERVATIONS_DIR / "valid-quota-usage.json",
         OBSERVATIONS_DIR / "valid-credit-balance.json",
+        OBSERVATIONS_DIR / "valid-cost-budget.json",
         *sorted((OBSERVATIONS_DIR / "taxonomy").glob("*.json")),
     ]
     for path in positive:
@@ -72,6 +73,7 @@ def main():
         OBSERVATIONS_DIR / "invalid-failure-class.json",
         OBSERVATIONS_DIR / "invalid-stale-before-observed.json",
         OBSERVATIONS_DIR / "invalid-credit-missing-remaining.json",
+        OBSERVATIONS_DIR / "invalid-cost-budget-negative-cap.json",
     ]
     for path in negative:
         errors = validate_document(load_json(path), schema)

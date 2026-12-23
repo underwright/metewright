@@ -23,8 +23,61 @@ import threading
 from datetime import datetime, timezone
 from functools import lru_cache
 
-CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state", "credit_balance", "local_compute"}
+METERED_SIGNAL_TYPES = {"quota_usage", "cost_budget"}
+CAPACITY_SIGNAL_TYPES = {
+    "quota_usage",
+    "cost_budget",
+    "failure_observation",
+    "seat_state",
+    "credit_balance",
+    "local_compute",
+}
 CREDIT_SIGNAL_TYPE = "credit_balance"
+
+
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def capacity_reading(observation):
+    """Normalize a metered capacity signal to used/limit/reset_at/unit."""
+    signal = observation["signal"]
+    facts = signal.get("facts") or {}
+    if signal["type"] == "quota_usage":
+        return {
+            "used": _number(facts.get("used")),
+            "limit": _number(facts.get("limit")),
+            "reset_at": facts.get("reset_at"),
+            "unit": signal.get("unit"),
+            "signal_type": "quota_usage",
+        }
+    if signal["type"] == "cost_budget":
+        currency = facts.get("currency") or signal.get("unit")
+        return {
+            "used": _number(facts.get("spent")),
+            "limit": _number(facts.get("cap")),
+            "reset_at": facts.get("reset_at"),
+            "unit": currency.lower() if isinstance(currency, str) else currency,
+            "signal_type": "cost_budget",
+        }
+    return None
+
+
+def metered_view(observation):
+    """Project cost_budget onto the quota_usage shape used by burn-rate math."""
+    signal = observation["signal"]
+    if signal["type"] == "quota_usage":
+        return observation
+    reading = capacity_reading(observation)
+    if reading is None:
+        return None
+    facts = {
+        **(signal.get("facts") or {}),
+        "used": reading["used"],
+        "limit": reading["limit"],
+        "reset_at": reading["reset_at"],
+    }
+    return {**observation, "signal": {**signal, "unit": reading["unit"], "facts": facts}}
 
 
 def capacity_signal_key(signal):
@@ -32,6 +85,10 @@ def capacity_signal_key(signal):
     facts = signal.get("facts", {})
     if signal["type"] == "quota_usage":
         window_identity = (facts.get("limit_kind"), facts.get("model"))
+    elif signal["type"] == "cost_budget":
+        currency = facts.get("currency") or signal.get("unit")
+        currency = currency.lower() if isinstance(currency, str) else None
+        return (signal["type"], currency, window.get("kind"), window.get("duration"), facts.get("label"), None)
     elif signal["type"] == CREDIT_SIGNAL_TYPE:
         # Credit grants are not quota windows; do not let a producer's
         # null/unknown/billing_period window representation split one pool.
@@ -42,7 +99,7 @@ def capacity_signal_key(signal):
 
 
 def quota_signal_key(signal):
-    """Series key for burn-rate grouping of quota_usage rows.
+    """Window-shaped series key for burn-rate grouping of metered rows.
 
     Single source of truth for the grouping predict.grouped_quota applies;
     lives here so the scan can bucket rows without importing predict.
@@ -56,6 +113,13 @@ def quota_signal_key(signal):
         facts.get("limit_kind"),
         facts.get("model"),
     )
+
+
+def metered_series_key(signal):
+    key = quota_signal_key(signal)
+    if signal["type"] == "cost_budget":
+        return (signal["type"], *key, (signal.get("facts") or {}).get("label"))
+    return key
 
 
 @lru_cache(maxsize=262144)
@@ -86,6 +150,7 @@ class Row:
         "signal",
         "facts",
         "cap_key",
+        "metered_observation",
         "quota_series_key",
         "quota_numeric",
         "reset_at",
@@ -106,12 +171,15 @@ class Row:
         self.signal = signal
         self.facts = facts
         self.cap_key = capacity_signal_key(signal) if self.is_capacity else None
-        if signal_type == "quota_usage":
-            self.quota_series_key = quota_signal_key(signal)
-            self.quota_numeric = isinstance(facts.get("used"), (int, float)) and isinstance(
-                facts.get("limit"), (int, float)
+        self.metered_observation = metered_view(observation) if signal_type in METERED_SIGNAL_TYPES else None
+        if self.metered_observation is not None:
+            metered_signal = self.metered_observation["signal"]
+            metered_facts = metered_signal.get("facts", {})
+            self.quota_series_key = metered_series_key(metered_signal)
+            self.quota_numeric = isinstance(metered_facts.get("used"), (int, float)) and isinstance(
+                metered_facts.get("limit"), (int, float)
             )
-            reset_at = facts.get("reset_at")
+            reset_at = metered_facts.get("reset_at")
             self.reset_at = _parse_iso_cached(reset_at) if reset_at else None
         else:
             self.quota_series_key = None
@@ -154,7 +222,7 @@ class Scan:
     def __init__(self, rows):
         self.rows = rows
         self.capacity_rows = [row for row in rows if row.is_capacity]
-        self.quota_rows = [row for row in rows if row.type == "quota_usage"]
+        self.quota_rows = [row for row in rows if row.type in METERED_SIGNAL_TYPES]
         latest = {}
         for row in self.capacity_rows:
             incumbent = latest.get(row.cap_key)
@@ -170,7 +238,7 @@ class Scan:
             # Rows arrive in journal order, which is not sorted per series;
             # the stable sort keys are the same timestamps the consumers used.
             members.sort(key=lambda row: row.observed_at)
-            self.quota_groups[key] = tuple(member.observation for member in members)
+            self.quota_groups[key] = tuple(member.metered_observation for member in members)
         self.reset_times = {row.reset_at for row in self.quota_rows if row.reset_at is not None}
         state = {}
         for row in rows:
@@ -194,7 +262,7 @@ class Scan:
         scan = Scan.__new__(Scan)
         scan.rows = self.rows + new_rows
         scan.capacity_rows = self.capacity_rows + [row for row in new_rows if row.is_capacity]
-        scan.quota_rows = self.quota_rows + [row for row in new_rows if row.type == "quota_usage"]
+        scan.quota_rows = self.quota_rows + [row for row in new_rows if row.type in METERED_SIGNAL_TYPES]
         latest = dict(self.latest_by_key)
         groups = {key: list(members) for key, members in self.quota_groups.items()}
         reset_times = set(self.reset_times)
@@ -204,9 +272,9 @@ class Scan:
                 incumbent = latest.get(row.cap_key)
                 if incumbent is None or row.observed_at >= incumbent.observed_at:
                     latest[row.cap_key] = row
-            if row.type == "quota_usage":
+            if row.type in METERED_SIGNAL_TYPES:
                 if row.quota_numeric:
-                    groups.setdefault(row.quota_series_key, []).append(row.observation)
+                    groups.setdefault(row.quota_series_key, []).append(row.metered_observation)
                 if row.reset_at is not None:
                     reset_times.add(row.reset_at)
             _topology_fold(state, row)

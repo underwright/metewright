@@ -20,7 +20,7 @@ from metewright.alerts import resolve_alerts
 from metewright.api import availability_response, pick_document, resolve_identity_key
 from metewright.collection import configured_collections, run_collection_task
 from metewright.config import load_config, normalize_probe_config
-from metewright.derive import format_time, utc_now
+from metewright.derive import capacity_reading, format_time, utc_now
 from metewright.ingest import ingest_validated
 from metewright.mcp import serve_mcp
 from metewright.metrics import compute_metrics, replay_from_journal
@@ -103,6 +103,7 @@ def _history_readings(store, provider=None, account=None, seat=None, signal_type
             if upper is not None and captured > upper:
                 continue
         facts = signal.get("facts", {})
+        reading = capacity_reading(observation)
         readings.append(
             {
                 "sequence": entry["sequence"],
@@ -116,12 +117,12 @@ def _history_readings(store, provider=None, account=None, seat=None, signal_type
                     "seat": identity.get("seat"),
                 },
                 "provenance": observation.get("provenance"),
-                "unit": signal.get("unit"),
+                "unit": reading["unit"] if reading is not None else signal.get("unit"),
                 "window": signal.get("window"),
                 "window_label": window_label(signal),
-                "used": facts.get("used"),
-                "limit": facts.get("limit"),
-                "reset_at": facts.get("reset_at"),
+                "used": reading["used"] if reading is not None else facts.get("used"),
+                "limit": reading["limit"] if reading is not None else facts.get("limit"),
+                "reset_at": reading["reset_at"] if reading is not None else facts.get("reset_at"),
                 "facts": facts,
             }
         )
@@ -312,6 +313,21 @@ def build_parser():
     )
     attest_parser.add_argument("--stale-seconds", type=int, default=3600)
     attest_parser.add_argument("--reason", default="operator attestation")
+
+    budget_parser = subparsers.add_parser(
+        "attest-budget",
+        help="record a manual cost_budget attestation (metered key spend vs its cap; capacity, not billing)",
+    )
+    add_common_arguments(budget_parser)
+    budget_parser.add_argument("--provider", required=True)
+    budget_parser.add_argument("--account")
+    budget_parser.add_argument("--seat", required=True)
+    budget_parser.add_argument("--spent", type=float, help="spend to date this period; omit when unknown")
+    budget_parser.add_argument("--cap", type=float, help="budget cap for the period; omit when unknown")
+    budget_parser.add_argument("--currency", default="usd", help="ISO-4217 currency (default usd)")
+    budget_parser.add_argument("--reset-at", help="budget period end (RFC 3339)")
+    budget_parser.add_argument("--stale-seconds", type=int, default=3600)
+    budget_parser.add_argument("--reason", default="operator budget attestation")
 
     prune_parser = subparsers.add_parser(
         "prune", help="apply retention policy: roll up old quota series, delete expired rows"
@@ -898,6 +914,35 @@ def run(argv=None) -> int:
             outcome = ingest_validated(store, observation)
             print_json(outcome)
             return 0 if outcome["accepted"] else 2
+        if args.command == "attest-budget":
+            options = {
+                "provider": args.provider,
+                "account": args.account,
+                "seat": args.seat,
+                "node": None,
+                "harness": None,
+                "stale_seconds": args.stale_seconds,
+            }
+            observation = base_observation(
+                options,
+                {
+                    "type": "cost_budget",
+                    "unit": args.currency.lower(),
+                    "window": {"kind": "billing_period", "duration": None},
+                    "facts": {
+                        "spent": args.spent,
+                        "cap": args.cap,
+                        "reset_at": args.reset_at,
+                        "currency": args.currency.upper(),
+                        "reason": args.reason,
+                    },
+                },
+                "manual",
+                "operator-cli",
+            )
+            outcome = ingest_validated(store, observation)
+            print_json(outcome)
+            return 0 if outcome["accepted"] else 2
         if args.command == "ingest":
             try:
                 raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
@@ -958,7 +1003,17 @@ def run(argv=None) -> int:
                             "provider": provider,
                             "account": account,
                             "seat": seat,
-                            "window": {"unit": key[0], "kind": key[1], "duration": key[2]},
+                            **(
+                                {"signal_type": series[0]["signal"]["type"]}
+                                if series[0]["signal"]["type"] != "quota_usage"
+                                else {}
+                            ),
+                            "window": {
+                                "unit": key[0],
+                                "kind": key[1],
+                                "duration": key[2],
+                                **({"label": key[3]} if len(key) > 3 else {}),
+                            },
                             **result,
                         }
                     )
