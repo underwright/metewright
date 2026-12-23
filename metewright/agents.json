@@ -435,7 +435,8 @@
         {
           "name": "muse_recorded_response"
         }
-      ]
+      ],
+      "example_config": "examples/config/agents/muse.json"
     },
     {
       "provider": "opencode",
@@ -539,6 +540,33 @@
         }
       ],
       "example_config": "examples/config/agents/qoder.json"
+    },
+    {
+      "provider": "local",
+      "probe": "local-compute-probe",
+      "probe_class": "LocalComputeProbe",
+      "harness": "local",
+      "binaries": [],
+      "option_keys": [
+        "local_compute_recorded_response",
+        "meminfo_path",
+        "min_free_mem_bytes",
+        "min_free_vram_bytes",
+        "nvidia_smi_bin",
+        "recorded_response"
+      ],
+      "option_aliases": {
+        "recorded_response": "local_compute_recorded_response"
+      },
+      "cli_flags": [
+        {
+          "name": "local_compute_recorded_response"
+        },
+        {
+          "name": "nvidia_smi_bin"
+        }
+      ],
+      "example_config": "examples/config/agents/local-compute.json"
     }
   ]
 }

@@ -1,0 +1,18 @@
+{
+  "schema_version": "metewright.demand.v1",
+  "demand_id": "demand-quote-1",
+  "idempotency_key": "quote/work-42-attempt-2",
+  "consumer": "omnigent",
+  "issued_at": "2026-12-23T17:05:00Z",
+  "labels": { "workload": "review", "stage": "design-review" },
+  "join_keys": { "work_id": "work-42", "attempt_id": "attempt-2", "artifact_id": "art-77" },
+  "requirements": {
+    "model_tier": "medium",
+    "min_context_tokens": 64000,
+    "features": ["chat", "code-review"],
+    "effort": { "unit": "credits", "amount": 12 },
+    "latency": { "max_queue_seconds": 120, "interactive": true },
+    "policy": { "exclude_unknown": true, "max_cost": { "unit": "credits", "amount": 20 } }
+  },
+  "reservation": { "requested": false }
+}

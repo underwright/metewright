@@ -122,26 +122,14 @@
       ]
     },
     {
-      "provider": "kilo",
+      "provider": "muse",
       "account": "default",
       "seat": "primary",
       "node": "local",
-      "harness": "kilo",
+      "harness": "muse",
       "probes": [
         {
-          "name": "kilo-usage-probe"
-        }
-      ]
-    },
-    {
-      "provider": "perplexity",
-      "account": "default",
-      "seat": "primary",
-      "node": "local",
-      "harness": "pplx",
-      "probes": [
-        {
-          "name": "perplexity-usage-probe"
+          "name": "muse-usage-probe"
         }
       ]
     }

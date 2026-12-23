@@ -128,6 +128,12 @@ On a 429 with only `retry-after`, an at-ceiling `requests` reading
 values are never guessed. The Copilot and Devin probes attach rate readings
 on 429 today; other probes adopt the helper as their transports expose
 headers. Readings are advisory only: Metewright never throttles traffic.
+### `local-compute-probe`
+
+Node-local GPU/CPU headroom probe (gh-157). It reads `nvidia-smi`, `/proc/meminfo`,
+and the load average, then emits one node-bound `local_compute` observation per
+cycle. Unmeasured resources stay `null`. See [`docs/local-compute.md`](local-compute.md)
+and validate with `python scripts/validate_local_compute.py`.
 
 ## Manual attestation
 

@@ -18,9 +18,9 @@ def main():
     configs = sorted((ROOT / "examples" / "config").glob("*.json")) + sorted(
         (ROOT / "examples" / "config" / "agents").glob("*.json")
     )
-    from metewright.registry import expected_example_agents
+    from metewright.registry import expected_example_configs
 
-    expected_agents = expected_example_agents()
+    expected_configs = expected_example_configs()
     seen = set()
     for path in configs:
         name = path.relative_to(ROOT)
@@ -34,13 +34,12 @@ def main():
         valid = config.get("schema_version") == "metewright.config.v1" and isinstance(config.get("seats"), list)
         failures += not report(f"positive: {name} is a valid metewright config", valid)
         if path.parent.name == "agents":
-            provider = config["seats"][0]["provider"]
-            seen.add(provider)
+            seen.add(str(path.relative_to(ROOT)))
 
     failures += not report(
-        "positive: per-agent configs cover all AI agents from underwright install-ai-agents.sh",
-        seen == expected_agents,
-        f"seen={sorted(seen)}",
+        "positive: every registry agent declaring example_config has a valid example file",
+        seen == expected_configs,
+        f"missing={sorted(expected_configs - seen)} extra={sorted(seen - expected_configs)}",
     )
 
     # negative: invalid secret-bearing config is rejected

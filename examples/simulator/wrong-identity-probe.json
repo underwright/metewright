@@ -1,0 +1,157 @@
+{
+  "schema_version": "metewright.simulator-fixture.v1",
+  "name": "wrong-identity-probe",
+  "description": "The probe plane is signed into a different account. Its evidence must not gate or unlock the configured claude/work/alpha seat; it only describes claude/personal/alpha.",
+  "seed": 3189,
+  "config": {
+    "schema_version": "metewright.config.v1",
+    "seats": [
+      {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha",
+        "capabilities": {
+          "model_tier": "heavy"
+        }
+      },
+      {
+        "provider": "claude",
+        "account": "work",
+        "seat": "beta",
+        "capabilities": {
+          "model_tier": "heavy"
+        }
+      }
+    ]
+  },
+  "observations": [
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "wrong-identity-alpha-1155",
+      "idempotency_key": "wrong/identity-alpha-1155",
+      "identity": {
+        "provider": "claude",
+        "account": "personal",
+        "seat": "alpha",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:55:00Z",
+      "stale_after": "2026-12-19T13:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 0,
+          "limit": 100,
+          "reset_at": "2026-12-19T16:00:00Z"
+        }
+      }
+    },
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "wrong-identity-beta-1155",
+      "idempotency_key": "wrong/identity-beta-1155",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "beta",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:55:00Z",
+      "stale_after": "2026-12-19T13:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 20,
+          "limit": 100,
+          "reset_at": "2026-12-19T16:00:00Z"
+        }
+      }
+    }
+  ],
+  "trace": [
+    {
+      "id": "availability-alpha-configured",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha"
+      },
+      "depends_on": [
+        "claude/work/alpha"
+      ]
+    },
+    {
+      "id": "availability-alpha-personal",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "personal",
+        "seat": "alpha"
+      },
+      "depends_on": [
+        "claude/personal/alpha"
+      ]
+    },
+    {
+      "id": "pick-heavy",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "pick",
+      "args": {
+        "requirements": {
+          "model_tier": "heavy"
+        }
+      },
+      "depends_on": [
+        "claude/work/alpha",
+        "claude/work/beta"
+      ]
+    }
+  ],
+  "expected": {
+    "availability-alpha-configured": {
+      "state": "unknown",
+      "reset_at": null,
+      "fresh": false
+    },
+    "availability-alpha-personal": {
+      "state": "available",
+      "reset_at": "2026-12-19T16:00:00Z",
+      "fresh": true
+    },
+    "pick-heavy": {
+      "ranked": [
+        {
+          "identity": "claude/work/beta",
+          "state": "available"
+        },
+        {
+          "identity": "claude/work/alpha",
+          "state": "unknown"
+        }
+      ],
+      "excluded": {},
+      "allocation_id": null
+    }
+  }
+}

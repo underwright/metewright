@@ -30,16 +30,19 @@ availability.
 | Current quota windows | `metewright quotas` | `GET /v1/quotas` | `current_quotas()` |
 | Collect on demand | `metewright collect`, `metewright monitor` | `POST /v1/collect` (write) | `collect_now(probe?)` |
 | Seat-state transition alerts | config `alerts` block (opt-in; `sinks`, `webhook`, `transitions`, `cooldown_seconds`) — fires on `expired`/`exhausted`/`disabled` and `recovered` (alert state → `available` or `constrained`); see `docs/alerts.md` | emissions journaled as `alert_emit` → `GET /v1/history`, shipped fleets included | — |
-| Forecast burn / time-to-exhaustion | `metewright forecast` | `GET /v1/forecast?horizon=24h` | `quota_forecast(horizon)` |
+| Forecast burn / time-to-exhaustion + credit evaporation | `metewright forecast` | `GET /v1/forecast?horizon=24h` | `quota_forecast(horizon)` |
+| Success metrics (accuracy, freshness, utilization, calibration) | `metewright metrics [--db|--replay]` | `GET /v1/metrics` | — |
 | Usage history / series | `metewright history` | `GET /v1/history`, `GET /v1/seats/{p}/{s}/series` | `seat_series(...)` |
 | Point-in-time fleet snapshots | — | `GET /v1/snapshots?at=` | `fleet_snapshots(...)` |
 | Register/update a seat | edit config `seats[]` | `PUT /v1/seats`, `GET /v1/seats/{p}/{s}` | `register_seat(...)` |
 | Cost/billing metadata (declared) | `seats[].plan.billing` = `amount`/`currency`/`period`/`renews_at`/`seat_count` | `plan.billing` via `PUT /v1/seats`; rollup at `GET /v1/status` → `fleet.cost` (monthlyized + next billing events) | `register_seat(..., plan={...})` |
 | Disable/decommission a seat | — | `DELETE /v1/seats/{p}/{s}` (write) | `disable_seat(...)` |
-| Manual attestation | `metewright attest` | `POST /v1/observations` | `report_quota_observation(...)` |
+| Metered dollar-cap capacity (`cost_budget`) | `metewright attest-budget --spent --cap --currency --reset-at` | `POST /v1/observations`; drives derive, `GET /v1/quotas`, seat series, `POST /v1/pick` `estimated_cost` in `usd`, and `GET /v1/forecast` | `report_quota_observation(...)` |
+| Manual attestation (seat state or credit balance) | `metewright attest` | `POST /v1/observations` | `report_quota_observation(...)` |
 | Annotate an observation | — | `POST /v1/observations/annotate` | `annotate_observation(...)` |
-| Advisory pre-flight seat pick | — | `POST /v1/pick` | `pick_capacity(...)` |
+| Advisory pre-flight seat pick | `metewright pick [--providers a,b] [--workload design|build|validate|review] [--model-tier T] [--json]`; `--command` prints the picked seat's `partyline.command + unrestricted_args` launch string | `POST /v1/pick` | `pick_capacity(...)` |
 | Allocation leases | — | `GET /v1/allocations/{id}`, `POST .../release`, `POST .../consumption` | — |
+| Report orchestrator fit/outcome (foreign provenance; ranking only) | — | `POST /v1/allocations/{id}/fit`; surfaced in `/v1/pick` `inference.reported_fit` and `GET /v1/seats/{p}/{s}` `reported_fit` | — |
 | Launch readiness (`harness@node` list) | `metewright agents-status` | `POST /v1/agents/status` | `agents_status(required)` |
 | Read/replace operator config | edit file | `GET /v1/config`, `PUT /v1/config` (write) | — |
 | Ship journal to central endpoint | `metewright ship` | — | — |
@@ -92,6 +95,7 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | File | Covers |
 | --- | --- |
 | `prd.md` | product requirements, scope/non-scope |
+| `competitive-analysis-and-roadmap.md` | competitive landscape, product vision, prioritized roadmap (Dec 2026 strategy paper) |
 | `operator-quickstart.md` | install/upgrade/configure, support boundary |
 | `observation-contract.md` | `metewright.observation.v1` schema + journal semantics |
 | `http-api.md` | every `/v1` route, auth, caching, error envelope |
@@ -101,7 +105,9 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | `quota-collection-research.md` | why the probe set looks the way it does |
 | `codex-provider.md`, `copilot-provider.md`, `muse-code-provider.md` | provider-specific probe notes |
 | `alerts.md` | seat-state transition alerts: classes, config, sinks, payload, retry |
+| `local-compute.md` | `local_compute` signal, node-bound local-model seats, `min_vram_bytes` pick |
 | `allocation-leases.md` | pick/lease lifecycle + consumption attribution |
+| `consumer-integration.md` | orchestrator-neutral consumer contract (pick → lease → consumption/fit → release); reference client `examples/consumers/` |
 | `validation-metrics.md` | derivation/prediction validation methodology |
 | `reset-time-extraction.md` | quota-window reset parsing |
 | `security-privacy-baseline.md` | loopback default, auth split, sanitization |

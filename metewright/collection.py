@@ -16,15 +16,23 @@ from metewright.ingest import ingest_validated
 from metewright.probes import PROBES, ProbeResult, base_observation, failure_observation, health_observation
 from metewright.registry import AGENT_BY_PROBE
 from metewright.security import redact_text
-from metewright.service import quotas_document
+from metewright.service import disabled_seat_keys, quotas_document
 from metewright.telemetry import init_telemetry, span_status
 
 log = logging.getLogger(__name__)
 
 
-def configured_collections(config: dict) -> list[dict]:
+def configured_collections(config: dict, store=None) -> list[dict]:
+    """Probe tasks for every configured seat.
+
+    When `store` is given, seats disabled in the seat registry (PUT/DELETE
+    /v1/seats) are skipped so a dashboard disable actually stops collection.
+    """
+    disabled = disabled_seat_keys(store) if store is not None else set()
     tasks = []
     for seat in config.get("seats", []):
+        if (seat["provider"], seat.get("account"), seat["seat"]) in disabled:
+            continue
         for probe in seat.get("probes", []):
             options = {
                 "provider": seat["provider"],
@@ -172,7 +180,7 @@ def collect_now(store, config: dict, probe_name: str | None = None) -> dict:
     """
     if probe_name is not None and probe_name not in PROBES:
         raise ValueError(f"unknown probe: {probe_name}")
-    tasks = configured_collections(config)
+    tasks = configured_collections(config, store)
     if probe_name is not None:
         tasks = [task for task in tasks if task["probe"] == probe_name]
     if not tasks:
@@ -193,9 +201,17 @@ def collect_now(store, config: dict, probe_name: str | None = None) -> dict:
         errors,
         duration_ms,
     )
+    forecasts_emitted = 0
+    try:
+        from metewright.forecast import emit_forecast_observations
+
+        forecasts_emitted = emit_forecast_observations(store)
+    except Exception as exc:  # noqa: BLE001 - forecast emit must not fail collection
+        log.warning("forecast emission failed: %s", exc)
     return {
         "schema_version": "metewright.collect.v1",
         "generated_at": format_time(utc_now()),
         "collections": collections,
+        "forecasts_emitted": forecasts_emitted,
         "quotas": quotas_document(store, config),
     }

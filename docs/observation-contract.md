@@ -25,10 +25,69 @@ Every v1 observation must include:
 - `observed_at` and `stale_after`: when the fact was true at the source and
   when it stops supporting fresh current-state decisions.
 - `signal.type/unit/window/facts`: one normalized signal with structured
-  unknowns represented as null. The initial types are `quota_usage`,
-  `failure_observation`, `seat_state`, `collector_health`, and `rate_limit`.
+  unknowns represented as null. The v1 types are `quota_usage`,
+  `failure_observation`, `seat_state`, `collector_health`, `credit_balance`,
+  `rate_limit` (RPM/TPM ceilings, gh-153), and `cost_budget` (gh-155), the
+  metered-dollar-cap capacity class.
+
+### `cost_budget` — money as capacity
+
+A metered API key with a dollar cap is capacity: the question Metewright
+answers is "how much budget is left before the cap", not "what did we spend".
+`facts` carries `spent` (spend to date this period), `cap` (ceiling), and
+`reset_at` (period end), all nullable for explicit unknowns, plus an optional
+ISO-4217 `currency` (default: `signal.unit`, e.g. `usd`). Currency is compared
+case-insensitively. Optional `facts.label` distinguishes independent budget
+meters on the same seat/key (for example a team cycle cap and an organization
+cap); each labeled meter keeps its own newest reading and degraded meters gate
+independently. The signal is **not** a billing surface: no invoices, no
+per-task cost attribution (allocation consumption reports already cover
+task-level usage). Declared static pricing stays in `seats[].plan.billing`.
+
+Collectors: any probe that reads a provider billing/usage API or a fleet
+gateway's metering may emit it. The Cursor probe's Team Admin spend path emits
+`cost_budget` for the per-user cycle spend limit when an admin key is
+configured. The manual fallback is
+`metewright attest-budget --provider P --seat S --spent 14.2 --cap 50 --currency usd --reset-at <period end>`
+(or `POST /v1/observations` / MCP `report_quota_observation`). Validate with
+`python scripts/validate_cost_budget.py`.
 
 The canonical schema is [`../schemas/observation.schema.json`](../schemas/observation.schema.json).
+
+## `credit_balance` signals
+
+`credit_balance` is the factual signal for use-it-or-lose-it subscription or
+promotional credits. Its facts are:
+
+- `remaining` (required, number or explicit null): unspent balance.
+- `expires_at` (optional timestamp or explicit null): when unspent balance
+  evaporates.
+- `pool` (optional): provider/operator label distinguishing independent grants
+  or wallets. In v1 each emitted pool is treated as an independently required
+  credit dimension: if its newest fresh reading expires or drains, that pool
+  gates the seat. Producers whose multiple grants are interchangeable should
+  aggregate them before emission instead of splitting one fungible balance.
+
+`signal.unit` is constrained to `credits` or `usd`. Emitters use
+`window.kind=unknown` (or `billing_period` when the provider frames the grant
+that way); the window never supplies recovery semantics. A null window is
+still schema-tolerated for providers that do not model credit grants as any
+kind of period, but it does not split a credit pool.
+
+Credit expiry is **not** a quota-window reset. `expires_at` is the time
+capacity disappears; `reset_at` on `quota_usage` is the time window capacity
+returns. They are surfaced in separate fields because treating evaporation as
+recovery would invert operator intent. A past `expires_at` derives `expired`;
+a non-positive `remaining` derives `exhausted`; missing or unknown expiry
+derives `unknown` rather than assumed rollover. Independent pools retain
+independent latest readings.
+
+The forecast surface treats credit burn as advisory inference: it reports
+time-to-expiry, the observed burn rate within the current grant, projected
+spend before expiry, and projected unspent-credit evaporation. It never
+invents a burn rate from one reading and never assumes renewal or rollover.
+
+Validator: [`../scripts/validate_credit_expiry.py`](../scripts/validate_credit_expiry.py).
 
 ## Failure taxonomy
 
@@ -101,15 +160,25 @@ The v1 derivation rules are intentionally simple and auditable:
    - `quota_usage`: `exhausted` when `used >= limit`; `constrained` when at
      most 20% remains; otherwise `available`; `unknown` when values are null
      or the limit is non-positive.
+   - `cost_budget`: same rule with `used = spent`, `limit = cap` — `spent >= cap`
+     is `exhausted`, at most 20% of the cap left is `constrained`, unknown
+     spend or cap stays `unknown`. A budget meter bounds every use of its
+     seat/key: the newest fresh degraded reading constrains the seat even when
+     a newer percent-quota reading has headroom, while a newer reading for the
+     same meter supersedes an older at-cap reading.
    - `failure_observation`: use the taxonomy table above.
+   - `credit_balance`: `expired` when `expires_at` has passed, `exhausted`
+     when `remaining` is non-positive, `available` when positive balance has
+     future expiry, and `unknown` when expiry/balance evidence is missing.
    - `seat_state`: use the attested state directly; `disabled` is an operator-supplied operational removal state.
    - `rate_limit`: excluded here and applied afterwards as a `constrained`
      floor (see the rate-limit capacity class section above).
    - Unknown future signal types derive `unknown` rather than failing closed.
-4. A `constrained` or `exhausted` candidate stops constraining current state
-   after its `facts.reset_at` has passed. Passing reset does **not** prove the
-   seat is available; with no fresher positive evidence the result is
-   `unknown`.
+4. A `constrained` or `exhausted` quota candidate stops constraining current
+   state after its `facts.reset_at` has passed. Passing reset does **not**
+   prove the seat is available; with no fresher positive evidence the result
+   is `unknown`. Credit expiry is exempt from this reset recovery: evaporation
+   is terminal unless newer credit evidence appears.
 5. Among remaining candidates, the newest `observed_at` wins.
 6. If multiple observations share that newest timestamp, provenance precedence
    is: `official-api` > `probe` > `manual` > `observed-failure` > `inferred`.

@@ -1,0 +1,113 @@
+{
+  "schema_version": "metewright.simulator-fixture.v1",
+  "name": "exhausted-seat",
+  "description": "One heavy seat with its 5h window fully spent. Refused while the window is open; once the reset passes and the evidence goes stale it is unknown, not available.",
+  "seed": 2189,
+  "config": {
+    "schema_version": "metewright.config.v1",
+    "seats": [
+      {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha",
+        "capabilities": {
+          "model_tier": "heavy"
+        }
+      }
+    ]
+  },
+  "observations": [
+    {
+      "schema_version": "metewright.observation.v1",
+      "observation_id": "exhausted-alpha-1155",
+      "idempotency_key": "exhausted/alpha-1155",
+      "identity": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha",
+        "observer": null
+      },
+      "provenance": {
+        "kind": "probe",
+        "source": "claude-code-usage-probe"
+      },
+      "observed_at": "2026-12-19T11:55:00Z",
+      "stale_after": "2026-12-19T13:00:00Z",
+      "signal": {
+        "type": "quota_usage",
+        "unit": "requests",
+        "window": {
+          "kind": "rolling",
+          "duration": "PT5H"
+        },
+        "facts": {
+          "used": 100,
+          "limit": 100,
+          "reset_at": "2026-12-19T13:00:00Z"
+        }
+      }
+    }
+  ],
+  "trace": [
+    {
+      "id": "availability-alpha",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha"
+      },
+      "depends_on": [
+        "claude/work/alpha"
+      ]
+    },
+    {
+      "id": "pick-heavy",
+      "at": "2026-12-19T12:00:00Z",
+      "op": "pick",
+      "args": {
+        "requirements": {
+          "model_tier": "heavy"
+        }
+      },
+      "depends_on": [
+        "claude/work/alpha"
+      ]
+    },
+    {
+      "id": "availability-alpha-after-reset",
+      "at": "2026-12-19T13:30:00Z",
+      "op": "availability",
+      "args": {
+        "provider": "claude",
+        "account": "work",
+        "seat": "alpha"
+      },
+      "depends_on": [
+        "claude/work/alpha"
+      ]
+    }
+  ],
+  "expected": {
+    "availability-alpha": {
+      "state": "exhausted",
+      "reset_at": "2026-12-19T13:00:00Z",
+      "fresh": true
+    },
+    "pick-heavy": {
+      "ranked": [],
+      "excluded": {
+        "claude/work/alpha": [
+          "state_exhausted"
+        ]
+      },
+      "allocation_id": null
+    },
+    "availability-alpha-after-reset": {
+      "fresh": false,
+      "reset_at": null,
+      "state": "unknown"
+    }
+  }
+}

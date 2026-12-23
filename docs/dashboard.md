@@ -8,7 +8,9 @@ Each provider/account/seat row shows:
 
 - availability state (`available`, `constrained`, `exhausted`, `expired`, `disabled`, or `unknown`);
 - freshness/staleness, with stale rows visually de-emphasized;
-- countdown to reset plus the factual reset timestamp when known;
+- countdown to quota reset plus the factual reset timestamp when known, alongside separate
+  use-it-or-lose-it credit expiry countdowns labeled `credit <pool> expires` (expiry is capacity
+  evaporation, not reset/recovery);
 - latest observation time and provenance badge;
 - deterministic burn rate and predicted exhaustion, explicitly labeled as inference;
 - manual attestation controls for `available`, `exhausted`, and `disabled`, with an optional reset time.
@@ -38,14 +40,17 @@ summary reports `filtered: X/Y` seats.
 
 Registers seat identities (`PUT /v1/seats` with provider/account/seat plus optional capabilities and plan
 JSON) so they appear in status and pick even before observations exist, and soft-disables seats
-(`DELETE /v1/seats/{provider}/{seat}`).
+(`DELETE /v1/seats/{provider}/{seat}`). Disabled seats remain visible in the fleet/manage inventory as
+`disabled` rather than vanishing; they are excluded only from active-capacity pick/forecast surfaces.
 
 ### Seat detail
 
 Per-seat view: usage-series charts for each quota window with reset markers, the derived facts panel,
 editable capabilities/plan, the full observation history — each reading summarized (state, used/limit,
 reset, reason) with an expandable raw-JSON detail — and operator annotations
-(`POST /v1/observations/annotate`).
+(`POST /v1/observations/annotate`). The management button toggles with registry state: disabling pauses
+collection/allocation while keeping the seat visible, and re-enable issues `PUT /v1/seats` with
+`disabled: false` so a bound seat resumes on a later collector cycle.
 
 ## Fleet filtering and trend controls
 
@@ -67,7 +72,9 @@ The first page load is server-rendered when the service has no authentication co
 ## Managing seats, probes, and config
 
 The **Manage seats** view registers seat identities (`PUT /v1/seats`) and soft-disables them
-(`DELETE /v1/seats/{provider}/{seat}`). A **Probe bindings** panel edits each seat's `probes[]`
+(`DELETE /v1/seats/{provider}/{seat}`). Seat-write responses surface the API's collection-readiness
+note when a seat is disabled or has no probe bindings, so registration cannot look like active
+collection when nothing will be probed. A **Probe bindings** panel edits each seat's `probes[]`
 array through `PUT /v1/config`: probe names validate client-side against `GET /v1/probes` and the whole
 document validates server-side against `metewright.config.v1` (unknown probes, non-allowlisted options,
 and secret-like keys are refused and the file is left untouched). Seats listed union registry +
@@ -75,7 +82,8 @@ and secret-like keys are refused and the file is left untouched). Seats listed u
 
 Writes persist atomically to the config file (previous file kept as `.bak`, temp+rename) and apply to
 the running server's in-memory config immediately for `seats`/`probes`/`capability_matrix`/`alerts`/
-`service.auth`; the response and UI flag `restart_required_for` sections (`store`, `ship`, `retention`,
+`service.auth`; the collector re-reads the file and uses the new bindings on its next cycle. The
+response and UI flag `restart_required_for` sections (`store`, `ship`, `retention`,
 bind/security `service.*`). A collapsed *raw config* editor exposes the full document for those
 restart-gated sections. Config writes require write authorization when tokens are configured.
 
@@ -87,10 +95,11 @@ The Content-Security-Policy is restrictive: no external scripts, styles, frames,
 
 ## Manual attestation semantics
 
-Controls create schema-valid `seat_state` observations with `manual` provenance and a one-hour staleness window. They are evidence, not permanent overrides. Newer or stronger evidence can supersede them under the normal deterministic derivation rules. `disabled` means the operator has intentionally removed the seat from allocation consideration until fresher evidence supersedes that attestation or the attestation expires. Marking a seat `available` is the re-enable path.
+Controls create schema-valid `seat_state` observations with `manual` provenance and a one-hour staleness window. They are evidence, not permanent overrides. Newer or stronger evidence can supersede them under the normal deterministic derivation rules. A manual `disabled` attestation means the operator has intentionally removed the seat from allocation consideration until fresher evidence supersedes that attestation or the attestation expires; marking it `available` is the evidence-level re-enable path. Registry-disabled seats are different lifecycle state: their rows hide these attestation controls and must be re-enabled from seat detail, because fresh observations alone do not clear the registry flag.
 
 Validate rendering, fixture state coverage, stale/unknown handling, inference labeling, manual attestation round-trips, malformed-input rejection, CSP/dependency constraints, and authenticated-shell behavior with:
 
 ```bash
 python scripts/validate_dashboard.py
+python scripts/validate_credit_expiry.py   # credit expiry facts/inference surfaced distinctly (gh-154)
 ```

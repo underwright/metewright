@@ -12,6 +12,12 @@ Stdout must stay pure JSON in every case.
 The unhandled-exception path (500 + traceback log) is unit-covered by
 tests/test_server_telemetry.py — it cannot be triggered from outside the
 process.
+
+Request log lines are emitted server-side *after* the response bytes reach
+the client, so each serve leg settles briefly before terminate() — otherwise
+SIGTERM can land in the microseconds between the client reading the response
+and the server flushing its post-response INFO/DEBUG lines (~10% flake rate
+measured without the settle on a loaded host).
 """
 
 import json
@@ -26,6 +32,9 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Settle window letting the server flush post-response log lines before SIGTERM.
+LOG_SETTLE_SECONDS = 0.5
 
 
 def report(name, ok, detail=""):
@@ -174,6 +183,7 @@ def main() -> int:
             if started:
                 urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/status", timeout=5)
                 urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/forecast", timeout=5)
+                time.sleep(LOG_SETTLE_SECONDS)
         finally:
             server.terminate()
             _, serve_err = server.communicate(timeout=10)
@@ -212,6 +222,7 @@ def main() -> int:
                     break
                 try:
                     urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/status", timeout=2)
+                    time.sleep(LOG_SETTLE_SECONDS)
                     break
                 except OSError:
                     time.sleep(0.1)
