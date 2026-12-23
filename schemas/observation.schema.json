@@ -108,7 +108,7 @@
         "type": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]*$",
-          "description": "Signal type. quota_usage, failure_observation, seat_state, collector_health, credit_balance, rate_limit (RPM/TPM ceilings, gh-153), cost_budget, local_compute, and capability_signal (foreign-provenance fit, gh-158) are v1 types; future capacity classes reuse this envelope."
+          "description": "Signal type. quota_usage, failure_observation, seat_state, collector_health, credit_balance, rate_limit (RPM/TPM ceilings, gh-153), concurrency (parallel-session ceilings, gh-156), cost_budget, local_compute, and capability_signal (foreign-provenance fit, gh-158) are v1 types; future capacity classes reuse this envelope."
         },
         "unit": {
           "type": ["string", "null"],
@@ -482,6 +482,33 @@
                       "string",
                       "null"
                     ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "concurrency"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "facts": {
+                "type": "object",
+                "required": ["active", "limit"],
+                "properties": {
+                  "active": {
+                    "type": ["number", "null"],
+                    "minimum": 0
+                  },
+                  "limit": {
+                    "type": ["number", "null"],
+                    "minimum": 0
                   }
                 }
               }

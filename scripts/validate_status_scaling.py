@@ -62,9 +62,11 @@ FIXED_NOW = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
 # golden (6f577e6e…) exactly, so no other derivation semantics moved.
 # Regenerated again for gh-153, which deliberately adds per-seat `rate_limit`
 # (and snapshot `rate_limits`) to the status document; stripping the
-# rate_limit/rate_limits/rate_limited keys from the current document
-# reproduces the gh-182 golden (59889540…) exactly.
-GOLDEN_DIGEST = "ebd6ddd1f54aece15ca8a0eb66e6a12af01857eec002c6ba308e2f507e3021a1"
+# rate_limit/rate_limits/rate_limited keys from that document reproduced the
+# gh-182 golden (59889540…) exactly. Regenerated again for gh-156, which adds
+# per-seat `concurrency`/`constraint`/`quota_state`; stripping those keys
+# reproduces the gh-153 golden (ebd6ddd1…) exactly.
+GOLDEN_DIGEST = "8c6067f591a08d7e7b1cfc2c5650f4bab5000dbe0c1075b0d7ba241f8a1d7de8"
 
 FIXTURE_START = datetime(2026, 10, 17, 0, 0, 0, tzinfo=timezone.utc)
 OBSERVATION_INTERVAL_MINUTES = 5

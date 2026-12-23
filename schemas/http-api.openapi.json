@@ -225,7 +225,8 @@
                   "type": "number"
                 },
                 "facts": {
-                  "type": "object"
+                  "type": "object",
+                  "description": "Factual inputs. Includes session_headroom/session_limit/session_active (null when concurrency is unknown) and quota_state alongside capacity and freshness facts."
                 },
                 "inference": {
                   "type": "object"
@@ -1822,6 +1823,33 @@
                               "expired",
                               "disabled",
                               "unknown"
+                            ]
+                          },
+                          "quota_state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ],
+                            "description": "State from quota/failure/seat_state evidence alone, before the concurrency floor."
+                          },
+                          "constraint": {
+                            "enum": [
+                              "concurrency",
+                              null
+                            ],
+                            "description": "Capacity class that lowered state below quota_state (\"concurrency\" = session ceiling full); null when quota evidence alone decides."
+                          },
+                          "concurrency": {
+                            "type": "object",
+                            "description": "Parallel-session ceiling: known, active, limit, session_headroom, full, provenance, observed_at, stale_after. known=false with null headroom when evidence is stale or absent.",
+                            "required": [
+                              "known",
+                              "session_headroom",
+                              "full"
                             ]
                           },
                           "disabled": {

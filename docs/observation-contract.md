@@ -191,6 +191,37 @@ The v1 derivation rules are intentionally simple and auditable:
    the re-enable path. A newer or stronger observation can supersede
    it under the same deterministic rules.
 
+## Concurrency capacity class (parallel-session ceilings)
+
+Seats can cap concurrent agent sessions independently of quota. A
+`concurrency` signal reports that ceiling:
+
+```json
+{"type": "concurrency", "unit": "concurrency", "window": null,
+ "facts": {"active": 3, "limit": 3}}
+```
+
+`window` is `null` or `{"kind": "per_request", "duration": null}`. Sources,
+in any combination:
+
+- provider-reported session caps, where a probe can see them;
+- observed contention failures — attest them as a `concurrency` signal with
+  `observed-failure` provenance and `active == limit`;
+- the lease-derived fallback — a seat declaring
+  `seats[].capabilities.max_concurrency` gets a synthetic signal
+  (`inferred`, source `metewright-allocations`) from its live allocation
+  lease count, with no provider support needed.
+
+Derivation keeps the classes distinct. `concurrency` never takes part in
+quota derivation, so free session slots cannot fabricate quota availability.
+When the tightest fresh source has `active >= limit`, a seat whose quota
+derives `available` is floored to `constrained`. The snapshot then reports
+`constraint: "concurrency"`, `quota_state: "available"` and
+`availability.basis: "session_ceiling"`. A quota-exhausted seat stays
+`exhausted` with `constraint: null`. Stale or absent concurrency evidence
+gives `concurrency.known: false` and a null `session_headroom`, never
+invented headroom. Validate with `python scripts/validate_concurrency_class.py`.
+
 The executable contract is [`../scripts/validate_observation.py`](../scripts/validate_observation.py).
 It validates positive and negative schema fixtures, then checks derivation
 fixtures covering conflict resolution, stale data, reset recovery, and manual

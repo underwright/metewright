@@ -194,6 +194,10 @@ def _validate_capabilities(capabilities, path):
             raise ValueError(f"{path}.context_tokens must be a positive integer")
     if "model_tier" in capabilities and capabilities["model_tier"] not in {"light", "medium", "heavy"}:
         raise ValueError(f"{path}.model_tier must be light, medium, or heavy")
+    if "max_concurrency" in capabilities:
+        value = capabilities["max_concurrency"]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{path}.max_concurrency must be a positive integer")
     if "features" in capabilities:
         features = capabilities["features"]
         if not isinstance(features, list) or not all(isinstance(item, str) and item for item in features):
