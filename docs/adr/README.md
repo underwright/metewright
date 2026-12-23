@@ -15,6 +15,7 @@ This directory memorializes Metewright's guiding principles and significant tech
 |---|---|---|
 | [0001](0001-engineering-principles-and-storage-contract.md) | Accepted | Engineering principles and storage contract |
 | [0002](0002-dor-dod-review-gates.md) | Accepted | DoR/DoD review gates give design principles teeth |
+| [0003](0003-build-adopt-competitor-spike.md) | Proposed | Build, adopt or compose: competitor spike decision |
 
 ## Enforcement
 

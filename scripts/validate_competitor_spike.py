@@ -192,9 +192,7 @@ def build_observations(fixture: dict) -> list[dict]:
     # S1: the same entitlement reported again from a second device with identical numbers.
     first = entitlement_index(fixture)["m1-e1"]
     for window in first["windows"]:
-        observations.append(
-            _observation(first, window, observer={"node": "desktop", "harness": "codex-cli"})
-        )
+        observations.append(_observation(first, window, observer={"node": "desktop", "harness": "codex-cli"}))
     return observations
 
 
@@ -203,8 +201,7 @@ def build_config(fixture: dict, entitlements: list[dict] | None = None) -> dict:
     return {
         "schema_version": "metewright.config.v1",
         "seats": [
-            {"provider": e["provider"], "account": e["account"], "seat": e["seat"], "capabilities": {}}
-            for e in chosen
+            {"provider": e["provider"], "account": e["account"], "seat": e["seat"], "capabilities": {}} for e in chosen
         ],
     }
 
@@ -242,7 +239,9 @@ def simulator_fixture(fixture: dict) -> dict:
                 "depends_on": [],
             }
         )
-    trace.append({"id": "forecast-24h", "at": AS_OF, "op": "forecast", "args": {"horizon_seconds": 86400}, "depends_on": []})
+    trace.append(
+        {"id": "forecast-24h", "at": AS_OF, "op": "forecast", "args": {"horizon_seconds": 86400}, "depends_on": []}
+    )
     trace.append({"id": "pick-factory", "at": AS_OF, "op": "pick", "args": {"requirements": {}}, "depends_on": []})
     return {
         "schema_version": "metewright.simulator-fixture.v1",
@@ -295,12 +294,16 @@ def measure_replay(fixture: dict, document: dict) -> dict[str, dict]:
         "availability": state_of("S1"),
     }
     observed["S2"] = state_of("S2")
-    forecast_rows = [item for item in steps["forecast-24h"]["seats"] if item["identity"]["seat"] == index["m4-e1"]["seat"]]
+    forecast_rows = [
+        item for item in steps["forecast-24h"]["seats"] if item["identity"]["seat"] == index["m4-e1"]["seat"]
+    ]
     inference = forecast_rows[0]["inference"] if forecast_rows else {}
     observed["S4"] = {
         **state_of("S4"),
         "forecast_confidence": inference.get("confidence"),
-        "exhaustion_projections": sum(1 for row in forecast_rows if row["inference"].get("projected_exhausted_at") is not None),
+        "exhaustion_projections": sum(
+            1 for row in forecast_rows if row["inference"].get("projected_exhausted_at") is not None
+        ),
     }
     observed["S5"] = state_of("S5")
     return observed
@@ -382,7 +385,11 @@ def run_cli_pick(workdir: Path, fixture: dict) -> dict:
         valid_json = False
     rows = []
     if document:
-        rows = [item for item in document.get("candidates", []) if item.get("identity", {}).get("seat") == entitlement["seat"]]
+        rows = [
+            item
+            for item in document.get("candidates", [])
+            if item.get("identity", {}).get("seat") == entitlement["seat"]
+        ]
     return {
         "exit_code": completed.returncode,
         "valid_json": valid_json,
@@ -553,7 +560,13 @@ def render_matrix(metewright: dict[str, dict], rivals: dict[str, dict]) -> str:
             f"| {pin['label']} | {pin['repo']} | `{pin['sha'][:12]}` | {pin['license']} | "
             f"{evidence['runtime']}; {evidence['install']} |"
         )
-    lines += ["", "## Scenario matrix", "", "| Scenario | Dimension | Invariant | Metewright | Team AI Quota | AgentCompass-Router | open-agent-router |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    lines += [
+        "",
+        "## Scenario matrix",
+        "",
+        "| Scenario | Dimension | Invariant | Metewright | Team AI Quota | AgentCompass-Router | open-agent-router |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
     for scenario_id, dimension, invariant in SCENARIOS:
         row = [scenario_id, dimension, invariant]
         row.append(_cell_text(metewright[scenario_id]["status"], metewright[scenario_id]["evidence"]))
@@ -640,9 +653,19 @@ def positive_cases(fixture: dict, regenerated: str, metewright_run: dict) -> Non
 
     for scenario_id in ["S1", "S2", "S4", "S5"]:
         cell = metewright_run["metewright"][scenario_id]
-        record(f"positive: Metewright {scenario_id} invariant holds", cell["status"] == "executed-pass", cell["evidence"])
-    record("positive: Metewright S3 concurrent grants stay within capacity", metewright_run["metewright"]["S3"]["status"] == "executed-pass", metewright_run["metewright"]["S3"]["evidence"])
-    record("positive: Metewright S6 standalone pick runs offline", metewright_run["metewright"]["S6"]["status"] == "executed-pass", metewright_run["metewright"]["S6"]["evidence"])
+        record(
+            f"positive: Metewright {scenario_id} invariant holds", cell["status"] == "executed-pass", cell["evidence"]
+        )
+    record(
+        "positive: Metewright S3 concurrent grants stay within capacity",
+        metewright_run["metewright"]["S3"]["status"] == "executed-pass",
+        metewright_run["metewright"]["S3"]["evidence"],
+    )
+    record(
+        "positive: Metewright S6 standalone pick runs offline",
+        metewright_run["metewright"]["S6"]["status"] == "executed-pass",
+        metewright_run["metewright"]["S6"]["evidence"],
+    )
 
     again = canonical_json(replay(simulator_fixture(fixture)))
     record("positive: Metewright replay is byte-identical across runs", canonical_json(document) == again)
@@ -652,47 +675,89 @@ def positive_cases(fixture: dict, regenerated: str, metewright_run: dict) -> Non
     record("positive: rival evidence is pinned and well-formed", not rival_errors, "; ".join(rival_errors[:4]))
 
     committed = MATRIX_PATH.read_text(encoding="utf-8") if MATRIX_PATH.exists() else ""
-    record("positive: committed comparison matrix matches regeneration", regenerated == committed, "run with --write-matrix")
+    record(
+        "positive: committed comparison matrix matches regeneration",
+        regenerated == committed,
+        "run with --write-matrix",
+    )
 
     adr = ADR_PATH.read_text(encoding="utf-8") if ADR_PATH.exists() else ""
     decision_errors = adr_errors(adr)
-    record("positive: ADR covers the five dimensions and every feeding roadmap item", not decision_errors, "; ".join(decision_errors[:4]))
+    record(
+        "positive: ADR covers the five dimensions and every feeding roadmap item",
+        not decision_errors,
+        "; ".join(decision_errors[:4]),
+    )
 
 
-def negative_cases(fixture: dict, observed: dict, s3: dict, s6: dict, rivals: dict[str, dict], adr: str, matrix_text: str) -> None:
+def negative_cases(
+    fixture: dict, observed: dict, s3: dict, s6: dict, rivals: dict[str, dict], adr: str, matrix_text: str
+) -> None:
     stale_reported_available = copy.deepcopy(observed["S5"])
     stale_reported_available["state"] = "available"
     stale_reported_available["fresh"] = True
     reason = check_s5(stale_reported_available)
-    record("negative: stale seat reported as available is rejected", reason is not None, "checker accepted a stale seat as available")
+    record(
+        "negative: stale seat reported as available is rejected",
+        reason is not None,
+        "checker accepted a stale seat as available",
+    )
 
     over_granted = dict(s3, granted=6, refused=2)
     reason = check_s3(over_granted)
-    record("negative: lease over-grant (6 of 8 for 100 units at 20 each) is rejected", reason is not None, "checker accepted an over-grant")
+    record(
+        "negative: lease over-grant (6 of 8 for 100 units at 20 each) is rejected",
+        reason is not None,
+        "checker accepted an over-grant",
+    )
 
     hidden_forecast = copy.deepcopy(observed["S4"])
     hidden_forecast["exhaustion_projections"] = 1
-    record("negative: exact forecast without usage numbers is rejected", check_s4(hidden_forecast) is not None, "checker accepted a projection")
+    record(
+        "negative: exact forecast without usage numbers is rejected",
+        check_s4(hidden_forecast) is not None,
+        "checker accepted a projection",
+    )
 
     cell = copy.deepcopy(rivals["team-ai-quota"]["scenarios"]["S3"])
     cell["status"] = "not-representable"
     cell["observed"] = {"score": 0}
     cell_problems = rival_cell_errors("team-ai-quota", "S3", cell)
-    record("negative: numeric zero for a scenario the rival cannot represent is rejected", bool(cell_problems), "numeric cell accepted")
+    record(
+        "negative: numeric zero for a scenario the rival cannot represent is rejected",
+        bool(cell_problems),
+        "numeric cell accepted",
+    )
 
     scored = copy.deepcopy(rivals["open-agent-router"]["scenarios"]["S2"])
     scored["score"] = 0.0
-    record("negative: score field on a rival cell is rejected", bool(rival_cell_errors("open-agent-router", "S2", scored)), "score field accepted")
+    record(
+        "negative: score field on a rival cell is rejected",
+        bool(rival_cell_errors("open-agent-router", "S2", scored)),
+        "score field accepted",
+    )
 
     poisoned = copy.deepcopy(fixture)
     poisoned["entitlements"][0]["account"] = "sk-ant-" + "A" * 24
-    record("negative: credential-shaped string in the fixture is refused", bool(validate_fixture(simulator_fixture(poisoned))), "fixture accepted")
+    record(
+        "negative: credential-shaped string in the fixture is refused",
+        bool(validate_fixture(simulator_fixture(poisoned))),
+        "fixture accepted",
+    )
 
     drifted = copy.deepcopy(rivals["agentcompass-router"])
     drifted["sha"] = "0" * 40
-    record("negative: a drifted rival pin is rejected", bool(rival_evidence_errors("agentcompass-router", drifted)), "drifted pin accepted")
+    record(
+        "negative: a drifted rival pin is rejected",
+        bool(rival_evidence_errors("agentcompass-router", drifted)),
+        "drifted pin accepted",
+    )
 
-    record("negative: ADR missing a feeding roadmap decision is rejected", bool(adr_errors(adr.replace("#207", "#2070"))), "ADR without #207 accepted")
+    record(
+        "negative: ADR missing a feeding roadmap decision is rejected",
+        bool(adr_errors(adr.replace("#207", "#2070"))),
+        "ADR without #207 accepted",
+    )
 
     edited = matrix_text.replace("**executed-pass**", "**executed-fail**", 1)
     record("negative: hand-edited matrix fails the regeneration check", edited != matrix_text, "edit was not detected")
