@@ -272,6 +272,19 @@ How it is used:
 
 Validate with `python scripts/validate_capability_fit.py`.
 
+### Session ceilings (concurrency class)
+
+Every pick candidate's `facts` include `session_headroom`, `session_limit`,
+`session_active` (all null when concurrency is unknown) and `quota_state`. A
+seat at its session ceiling derives `constrained`, so a plain pick ranks it
+lower. A lease-requested pick excludes it with reason
+`session_ceiling_reached`. When scores tie, confirmed headroom ranks above
+unknown concurrency. `/v1/status` seats and `/v1/availability` snapshots carry
+`quota_state`, `constraint` (`"concurrency"` or null) and a `concurrency`
+block, so a full session ceiling and quota exhaustion stay distinguishable.
+See [`observation-contract.md`](observation-contract.md#concurrency-capacity-class-parallel-session-ceilings)
+and validate with `python scripts/validate_concurrency_class.py`.
+
 ## Prediction semantics
 
 `deterministic-burn-rate/v1` uses only positive usage deltas inside a moving lookback window (six hours by

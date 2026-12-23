@@ -50,7 +50,8 @@ Capacity accounting is conservative:
 
 - active quantified leases reserve their estimated amount in the same unit;
 - unquantified or unit-incompatible leases make a seat unsafe for additional lease issuance;
-- a lease request without an estimated cost is exclusive for that seat because the required reservation cannot be quantified;
+- a lease request without an estimated cost is exclusive for that seat because the required reservation cannot be quantified — unless the seat declares `capabilities.max_concurrency`, in which case cost-less leases each take one session slot;
+- a seat whose active lease count has reached `capabilities.max_concurrency` refuses new leases inside the issuing transaction (`session ceiling reached`) and is excluded from lease-requested picks with `session_ceiling_reached`; a provider-reported full ceiling (`concurrency` signal, `active >= limit`) is excluded the same way;
 - if no candidate can be leased, the response has `lease.status: unavailable` and `allocation_id: null`.
 
 ## Expiry and release

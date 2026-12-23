@@ -27,6 +27,37 @@ class LeaseUnavailableError(ValueError):
     pass
 
 
+def _check_lease_admission(active, estimated_cost, remaining_capacity, max_concurrency):
+    """Raise LeaseUnavailableError when a new lease would double-book the seat.
+
+    Runs inside the issuing transaction against the seat's live allocations.
+    A declared session ceiling (`max_concurrency`) is checked first: a full
+    seat refuses regardless of quota. With a ceiling, cost-less leases count
+    session slots rather than being exclusive; quantified leases still go
+    through the cost reservation checks.
+    """
+    if max_concurrency is not None and len(active) >= max_concurrency:
+        raise LeaseUnavailableError(f"session ceiling reached ({len(active)}/{max_concurrency} active leases)")
+    estimated_unit = estimated_cost.get("unit") if estimated_cost else None
+    if estimated_cost is None and max_concurrency is not None:
+        return
+    unquantified = [
+        lease
+        for lease in active
+        if lease["estimated_cost"] is None
+        or estimated_cost is None
+        or lease["estimated_cost"]["unit"] != estimated_unit
+    ]
+    if unquantified:
+        raise LeaseUnavailableError("seat already has an active unquantified or unit-incompatible lease")
+    if estimated_cost is not None:
+        reserved = sum(lease["estimated_cost"]["amount"] for lease in active)
+        if remaining_capacity is None:
+            raise LeaseUnavailableError("remaining capacity is unknown; cannot issue a quantified lease safely")
+        if reserved + estimated_cost["amount"] > remaining_capacity:
+            raise LeaseUnavailableError("active leases already reserve the remaining capacity")
+
+
 def _synchronized_method(method):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
@@ -115,6 +146,7 @@ class Store(ABC):
         now,
         remaining_capacity: float | None,
         consumer: str | None = None,
+        max_concurrency: int | None = None,
     ) -> dict:
         raise NotImplementedError
 
@@ -1066,6 +1098,7 @@ class SqliteStore(Store):
         now,
         remaining_capacity: float | None,
         consumer: str | None = None,
+        max_concurrency: int | None = None,
     ) -> dict:
         allocation_id = "alloc-" + uuid.uuid4().hex[:24]
         issued_at = _format_time(now)
@@ -1083,22 +1116,9 @@ class SqliteStore(Store):
                 """,
                 (provider, seat, account, issued_at),
             ).fetchall()
-            active = [_lease_row(row) for row in rows]
-            unquantified = [
-                lease
-                for lease in active
-                if lease["estimated_cost"] is None
-                or estimated_cost is None
-                or lease["estimated_cost"]["unit"] != estimated_unit
-            ]
-            if unquantified:
-                raise LeaseUnavailableError("seat already has an active unquantified or unit-incompatible lease")
-            if estimated_cost is not None:
-                reserved = sum(lease["estimated_cost"]["amount"] for lease in active)
-                if remaining_capacity is None:
-                    raise LeaseUnavailableError("remaining capacity is unknown; cannot issue a quantified lease safely")
-                if reserved + estimated_amount > remaining_capacity:
-                    raise LeaseUnavailableError("active leases already reserve the remaining capacity")
+            _check_lease_admission(
+                [_lease_row(row) for row in rows], estimated_cost, remaining_capacity, max_concurrency
+            )
             self.connection.execute(
                 f"""
                 INSERT INTO {self._t("allocations")} (
@@ -1551,6 +1571,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         now,
         remaining_capacity: float | None,
         consumer: str | None = None,
+        max_concurrency: int | None = None,
     ) -> dict:
         allocation_id = "alloc-" + uuid.uuid4().hex[:24]
         issued_at = _format_time(now)
@@ -1564,22 +1585,9 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                   AND released_at IS NULL AND expires_at > %s FOR UPDATE""",
                 (provider, seat, account, account, issued_at),
             ).fetchall()
-            active = [_lease_row(row) for row in rows]
-            unquantified = [
-                lease
-                for lease in active
-                if lease["estimated_cost"] is None
-                or estimated_cost is None
-                or lease["estimated_cost"]["unit"] != estimated_unit
-            ]
-            if unquantified:
-                raise LeaseUnavailableError("seat already has an active unquantified or unit-incompatible lease")
-            if estimated_cost is not None:
-                reserved = sum(lease["estimated_cost"]["amount"] for lease in active)
-                if remaining_capacity is None:
-                    raise LeaseUnavailableError("remaining capacity is unknown; cannot issue a quantified lease safely")
-                if reserved + estimated_amount > remaining_capacity:
-                    raise LeaseUnavailableError("active leases already reserve the remaining capacity")
+            _check_lease_admission(
+                [_lease_row(row) for row in rows], estimated_cost, remaining_capacity, max_concurrency
+            )
             self._exec(
                 f"""INSERT INTO {self._t("allocations")} (
                     allocation_id, provider, account, seat, harness,

@@ -333,6 +333,30 @@
         }
       }
     },
+    "concurrency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["known", "active", "limit", "session_headroom", "full", "provenance", "observed_at", "stale_after"],
+      "description": "Parallel-session ceiling (capacity class 4). Sources: fresh provider/attested `concurrency` signals or the lease-derived fallback (capabilities.max_concurrency + active allocation leases). Tightest headroom wins; stale or absent evidence is known=false with null headroom — never fabricated.",
+      "properties": {
+        "known": { "type": "boolean" },
+        "active": { "type": ["number", "null"] },
+        "limit": { "type": ["number", "null"] },
+        "session_headroom": { "type": ["number", "null"], "description": "max(0, limit - active); null when unknown." },
+        "full": { "type": "boolean", "description": "active >= limit." },
+        "provenance": { "oneOf": [{ "$ref": "#/$defs/provenance" }, { "type": "null" }] },
+        "observed_at": { "type": ["string", "null"], "format": "date-time" },
+        "stale_after": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "constraint": {
+      "enum": ["concurrency", null],
+      "description": "Capacity class that lowered state.value below quota_state; null when quota evidence alone determines the state."
+    },
+    "quota_state": {
+      "enum": ["available", "constrained", "exhausted", "expired", "disabled", "unknown"],
+      "description": "Seat state before the concurrency floor (quota/failure/seat_state/rate-limit derivation). Differs from state.value only when constraint is set."
+    },
     "credits": {
       "type": "array",
       "description": "Latest reading per credit pool. expires_at is when unspent credit capacity disappears; it is deliberately separate from quota reset_at, which is when window capacity returns.",
@@ -512,8 +536,8 @@
           "description": "Time the seat is expected to return to `available`, or null when the basis carries no time (manual_reauth / insufficient_evidence)."
         },
         "basis": {
-          "enum": ["currently_available", "window_reset", "credits_reset", "credits_expired", "credits_depleted", "manual_reauth", "insufficient_evidence"],
-          "description": "How 'at' was derived: usable now; provider-published window reset; credits failure recoverable at window reset; use-it-or-lose-it credits expired or depleted with no automatic return; needs manual re-auth/top-up; or no published reset exists."
+          "enum": ["currently_available", "window_reset", "credits_reset", "credits_expired", "credits_depleted", "manual_reauth", "insufficient_evidence", "session_ceiling"],
+          "description": "How 'at' was derived: usable now; provider-published window reset; credits failure recoverable at window reset; use-it-or-lose-it credits expired or depleted with no automatic return; needs manual re-auth/top-up; no published reset exists; or quota is usable but every parallel-session slot is taken (session_ceiling — frees when a session/lease ends, no published time)."
         }
       }
     },
