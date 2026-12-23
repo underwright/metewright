@@ -1,0 +1,13 @@
+{
+  "schema_version": "metewright.demand.v1",
+  "demand_id": "demand-local-1",
+  "idempotency_key": "local/work-44-attempt-3",
+  "consumer": "local-library-consumer",
+  "issued_at": "2026-12-23T17:15:00Z",
+  "join_keys": { "work_id": "work-44", "attempt_id": "attempt-3" },
+  "requirements": {
+    "model_tier": "medium",
+    "effort": { "unit": "tokens", "amount": 50000 },
+    "locality": { "allowed_nodes": ["node-a"] }
+  }
+}

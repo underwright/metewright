@@ -244,3 +244,6 @@ jobs:
 
       - name: Run simulator replay validation harness
         run: python scripts/validate/simulator_replay.py
+
+      - name: Run demand-contract validation harness
+        run: python scripts/validate/demand_contract.py

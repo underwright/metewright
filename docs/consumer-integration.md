@@ -10,7 +10,9 @@ convention (`uw-alloc:*`, `seat_states`, `seat_quota_windows`, and
 
 Lease mechanics, capacity accounting, and expiry are specified in
 [`allocation-leases.md`](allocation-leases.md); this doc is the consumer's
-view of the whole lifecycle.
+view of the whole lifecycle. The versioned demand/outcome documents behind
+this lifecycle (provider-neutral requirements, join keys, reconciliation)
+are specified in [`demand-contract.md`](demand-contract.md).
 
 ## Roles and boundary
 
