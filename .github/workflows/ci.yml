@@ -241,3 +241,6 @@ jobs:
 
       - name: Run pick-command validation harness
         run: python scripts/validate_pick_command.py
+
+      - name: Run simulator replay validation harness
+        run: python scripts/validate/simulator_replay.py

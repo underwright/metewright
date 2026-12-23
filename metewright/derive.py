@@ -252,7 +252,7 @@ def derive_state(observations, now: datetime, _scan=None):
                     "selected": None,
                     "conflict": True,
                 }
-        strongest_candidates = _collapse_disagreement(strongest_candidates)
+        strongest_candidates = _collapse_disagreement(strongest_candidates, now)
     selected = min(strongest_candidates, key=lambda item: _selection_key(item, now))
     if (
         budget_constraint is not None
@@ -439,7 +439,7 @@ def _restriction(item):
     return (STATE_RESTRICTION.get(item["state"], STATE_RESTRICTION["unknown"]), item["basis"])
 
 
-def _collapse_disagreement(candidates):
+def _collapse_disagreement(candidates, now: datetime):
     """Pick one representative candidate when equally-strong evidence disagrees.
 
     quota_usage signals under distinct `facts.group` names are independent
@@ -471,15 +471,11 @@ def _collapse_disagreement(candidates):
             rep = min(degraded, key=_restriction)
         else:
             merged = best
-            rep = min((w for w in winners if w["state"] == best), key=_selection_key_wrap)
+            rep = min((w for w in winners if w["state"] == best), key=lambda item: _selection_key(item, now))
     else:
         merged, rep = "unknown", winners[0]
     pseudo = {**rep, "state": merged}
     return [min(rest + [pseudo], key=_restriction)]
-
-
-def _selection_key_wrap(item):
-    return _selection_key(item, utc_now())
 
 
 def _selection_key(item, now: datetime):
@@ -684,11 +680,22 @@ def topology_for(observations, _scan=None):
     return [dict(entry) for entry in scan.topology]
 
 
+def _signal_is_fresh(signal, now: datetime) -> bool:
+    # Same rule derive_state applies before it lets an observation count.
+    return (
+        now <= parse_time(signal["stale_after"], "signal.stale_after")
+        and parse_time(signal["observed_at"], "signal.observed_at") - now <= CLOCK_SKEW_TOLERANCE
+    )
+
+
 def freshness_document(snapshot, now: datetime):
-    stale_after = parse_time(snapshot["stale_after"], "snapshot.stale_after")
     observed_at = parse_time(snapshot["observed_at"], "snapshot.observed_at")
     evidence_count = len(snapshot["signals"])
-    fresh = evidence_count > 0 and now <= stale_after
+    # Stale signals stay in the snapshot for visibility, so the answer is fresh
+    # only when a signal is fresh right now. The snapshot's stale_after cannot
+    # carry this: with no fresh signal it falls back to `now`, and `now <= now`
+    # would read as fresh.
+    fresh = any(_signal_is_fresh(signal, now) for signal in snapshot["signals"])
     return {
         "fresh": fresh,
         "stale": not fresh,
