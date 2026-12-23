@@ -184,6 +184,27 @@ def validate_plan_billing(plan, path) -> list:
         not isinstance(seat_count, int) or isinstance(seat_count, bool) or seat_count < 1
     ):
         errors.append(f"{path}.plan.billing.seat_count must be a positive integer")
+    credit_expires_at = billing.get("credit_expires_at")
+    if credit_expires_at is not None:
+        parsed = False
+        if isinstance(credit_expires_at, str):
+            try:
+                datetime.fromisoformat(credit_expires_at.replace("Z", "+00:00"))
+                parsed = True
+            except ValueError:
+                parsed = False
+        if not parsed:
+            errors.append(f"{path}.plan.billing.credit_expires_at must be an ISO-8601 timestamp")
+    credit_amount = billing.get("credit_amount")
+    if credit_amount is not None and (
+        not isinstance(credit_amount, (int, float)) or isinstance(credit_amount, bool) or credit_amount < 0
+    ):
+        errors.append(f"{path}.plan.billing.credit_amount must be a non-negative number")
+    credit_currency = billing.get("credit_currency")
+    if credit_currency is not None and (
+        not isinstance(credit_currency, str) or not re.fullmatch(r"[A-Za-z]{3}", credit_currency)
+    ):
+        errors.append(f"{path}.plan.billing.credit_currency must be a 3-letter ISO-4217 code")
     return errors
 
 

@@ -20,7 +20,7 @@ PROVENANCE_PRECEDENCE = {
     "observed-failure": 2,
     "inferred": 1,
 }
-CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state"}
+CAPACITY_SIGNAL_TYPES = {"quota_usage", "failure_observation", "seat_state", "budget_usage", "rate_usage"}
 # A seat is only as usable as its most restrictive quota window: when
 # same-freshness evidence disagrees (e.g. a probe reporting a 5h window at
 # 0% and a weekly window at 100%), the seat derives to the most restrictive
@@ -65,6 +65,19 @@ def observation_state(observation):
     reset_at = facts.get("reset_at")
     if signal["type"] == "quota_usage":
         used = facts.get("used")
+        limit = facts.get("limit")
+        if used is None or limit is None or limit <= 0:
+            return "unknown", reset_at
+        if used >= limit:
+            return "exhausted", reset_at
+        if (limit - used) / limit <= 0.2:
+            return "constrained", reset_at
+        return "available", reset_at
+    if signal["type"] in {"budget_usage", "rate_usage"}:
+        # Gateway-reported budget/rate telemetry (see metewright.gateway).
+        # Metewright records this as capacity evidence; the gateway remains
+        # the enforcement authority (no provider-side enforcement promised).
+        used = facts.get("spent") if facts.get("spent") is not None else facts.get("used")
         limit = facts.get("limit")
         if used is None or limit is None or limit <= 0:
             return "unknown", reset_at
