@@ -94,6 +94,7 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | File | Covers |
 | --- | --- |
 | `prd.md` | product requirements, scope/non-scope |
+| `competitive-analysis-and-roadmap.md` | competitive landscape, product vision, prioritized roadmap (Dec 2026 strategy paper) |
 | `operator-quickstart.md` | install/upgrade/configure, support boundary |
 | `observation-contract.md` | `metewright.observation.v1` schema + journal semantics |
 | `http-api.md` | every `/v1` route, auth, caching, error envelope |
