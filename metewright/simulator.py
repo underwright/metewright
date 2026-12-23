@@ -31,7 +31,9 @@ from metewright.validation import validate_observation
 FIXTURE_SCHEMA_VERSION = "metewright.simulator-fixture.v1"
 REPLAY_SCHEMA_VERSION = "metewright.simulator-replay.v1"
 OPS = ("availability", "pick", "forecast")
-FIXTURE_KEYS = frozenset({"schema_version", "name", "description", "seed", "config", "observations", "trace", "expected"})
+FIXTURE_KEYS = frozenset(
+    {"schema_version", "name", "description", "seed", "config", "observations", "trace", "expected"}
+)
 STEP_KEYS = frozenset({"id", "at", "op", "args", "depends_on"})
 
 
@@ -78,7 +80,11 @@ def _config_errors(config) -> list[str]:
     if not isinstance(seats, list):
         return ["config.seats must be a list"]
     for index, seat in enumerate(seats):
-        if not isinstance(seat, dict) or not isinstance(seat.get("provider"), str) or not isinstance(seat.get("seat"), str):
+        if (
+            not isinstance(seat, dict)
+            or not isinstance(seat.get("provider"), str)
+            or not isinstance(seat.get("seat"), str)
+        ):
             errors.append(f"config.seats[{index}]: provider and seat are required strings")
     return errors
 
@@ -194,7 +200,9 @@ def project_decision(op: str, output: dict):
     if op == "pick":
         ranked = [
             {
-                "identity": identity_label(item["identity"]["provider"], item["identity"]["account"], item["identity"]["seat"]),
+                "identity": identity_label(
+                    item["identity"]["provider"], item["identity"]["account"], item["identity"]["seat"]
+                ),
                 "state": item["facts"]["state"],
             }
             for item in output["candidates"]
