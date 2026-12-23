@@ -32,6 +32,12 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `harness@node` agents mapped to `(provider, account, seat)`. Returns `metewright.agents-status.v1`
   with per-agent status, `launchable`, reasons, freshness/provenance, reset, and every quota window.
   Missing/stale/conflicting/exhausted evidence is explicit and non-launchable.
+- `GET /v1/calibration` — the configured forecast calibration artifact
+  (`metewright.calibration.v1`): measured prediction error by horizon and
+  provider, pinned to the forecast model version, plus the configured
+  `floor_mape` (404 `calibration_unavailable` when unconfigured — see
+  `docs/forecast-calibration.md`). When configured, forecast inference also
+  carries `advisory_only` + a per-seat `calibration` verdict.
 - `GET /v1/forecast?horizon=24h&window=6h` — facts and `deterministic-burn-rate/v1` inference separated for every
   configured/observed seat, including reset/projected-exhaustion timeline events and burn-rate-per-hour inference.
   Credit pools add factual `credit_expiry` timeline events and advisory `inference.credit_evaporation`

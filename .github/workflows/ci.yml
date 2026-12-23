@@ -257,3 +257,6 @@ jobs:
 
       - name: Run consumer conformance validation harness
         run: python scripts/validate/consumer_conformance.py
+
+      - name: Run forecast calibration validation harness
+        run: python scripts/validate/forecast_calibration.py
