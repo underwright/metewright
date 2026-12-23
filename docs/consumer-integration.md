@@ -31,6 +31,15 @@ higher. Rich quality evidence, prompts, scores beyond the optional scalar
 `fit`, and judgments stay on the consumer side. Unknown report fields are
 rejected (422), not silently dropped.
 
+**Degraded mode.** If Metewright is unreachable or its probe plane is down
+(`POST /v1/pick` answers 5xx, e.g. `503 probe_plane_unavailable`), fall back to
+your own local policy. Do not read that as exhaustion. The local run has no
+Metewright identity, so launch it with no `lease.identity` and no
+`allocation_id`, and do not report consumption or fit against an invented id.
+"Unavailable" is only a claim the consumer may act on when fresh evidence says
+no capacity exists. Conformance to this rule is checked by
+[`consumer-conformance.md`](consumer-conformance.md).
+
 ## Auth
 
 All lifecycle calls take `Authorization: Bearer <token>`. `POST /v1/pick`
@@ -173,3 +182,12 @@ orchestrator, unknown outcome status, invalid fit, and negative amounts are
 rejected 422; a consumer without the write token cannot take a lease (401);
 rejected reports don't change the allocation or fit journal. Live mode
 leaves one released allocation in the target journal.
+
+### Conformance kit (for your own integration)
+
+Consumers outside this repo can run the same seam checks in their own CI:
+`python -m metewright.conformance --consumer your_adapter.py:Factory`. The
+kit runs ten clauses against an in-process fake Metewright and prints a
+per-clause verdict. Clause list, adapter contract, and report format are in
+[`consumer-conformance.md`](consumer-conformance.md). Validator:
+`python scripts/validate/consumer_conformance.py`.
