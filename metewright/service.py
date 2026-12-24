@@ -6,6 +6,7 @@ from metewright.derive import (
     capacity_reading,
     freshness_document,
     latest_capacity_signals,
+    lease_concurrency_observation,
     parse_time,
     rate_limit_summary,
     snapshot_document,
@@ -59,6 +60,9 @@ def seat_config_map(store, config: dict) -> dict:
             "disabled": False,
             "source": "config",
         }
+        if seat.get("fair_share") is not None:
+            # gh-161: config-only, opt-in fair-share policy for pooled seats.
+            merged[key]["fair_share"] = seat["fair_share"]
     for key, row in seat_registry_map(store).items():
         base = merged.get(key, {"provider": key[0], "account": key[1], "seat": key[2]})
         merged[key] = {
@@ -71,6 +75,29 @@ def seat_config_map(store, config: dict) -> dict:
             "updated_at": row["updated_at"],
         }
     return merged
+
+
+def max_concurrency_for(seat_config) -> int | None:
+    capabilities = (seat_config or {}).get("capabilities")
+    if not isinstance(capabilities, dict):
+        return None
+    value = capabilities.get("max_concurrency")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def seat_concurrency_fallback(store, seat_config, key, now):
+    """Lease-derived `concurrency` signal: configured ceiling + live allocations.
+
+    None when the seat declares no `capabilities.max_concurrency` — absence of
+    a ceiling never fabricates session headroom.
+    """
+    limit = max_concurrency_for(seat_config)
+    if limit is None:
+        return None
+    active = len(store.active_lease_reservations(key[0], key[1], key[2], now))
+    return lease_concurrency_observation(key, limit, active, now)
 
 
 def disabled_seat_keys(store) -> set:
@@ -139,6 +166,12 @@ def _compute_entry(snapshot: dict, now) -> dict | None:
     }
 
 
+def _seat_consumers(store, seat_config, key, now):
+    from metewright.api import seat_consumers_document  # api imports this module
+
+    return seat_consumers_document(store, seat_config, key, now)
+
+
 def status_document(store, config: dict) -> dict:
     started = time.monotonic()
     observed = store.seat_observations()
@@ -155,13 +188,15 @@ def status_document(store, config: dict) -> dict:
         observed_info = observed.get(key, {"observation_count": 0, "latest_observed_at": None})
         observations = store.observations_for_identity(provider, account, seat)
         scan = _SCAN_CACHE.scan_for(key, observations)
-        snapshot = snapshot_document(key, observations, now, _scan=scan)
+        seat_config = seat_configs.get(key, {})
+        snapshot = snapshot_document(
+            key, observations, now, seat_concurrency_fallback(store, seat_config, key, now), _scan=scan
+        )
         latest_observation = None
         if scan.capacity_rows:
             # max ties go to the first row in journal order, as before; the
             # scan's pre-parsed timestamps are the same values.
             latest_observation = max(scan.capacity_rows, key=lambda row: row.observed_at).observation
-        seat_config = seat_configs.get(key, {})
         registry_disabled = bool(seat_config.get("disabled"))
         state_value = snapshot["state"]["value"]
         state_provenance = snapshot["state"]["provenance"]
@@ -174,27 +209,33 @@ def status_document(store, config: dict) -> dict:
                 "detail": "operator disabled this seat; collection and allocation are paused",
             }
             availability = {"at": None, "basis": "operator_disabled"}
-        seats.append(
-            {
-                "identity": {"provider": provider, "account": account, "seat": seat},
-                "state": state_value,
-                "reset_at": snapshot["reset_at"]["value"],
-                "windows": snapshot["windows"],
-                "rate_limit": rate_limit_summary(observations, now),
-                "credits": snapshot["credits"],
-                "availability": availability,
-                "capabilities": seat_config.get("capabilities"),
-                "plan": seat_config.get("plan"),
-                "disabled": registry_disabled,
-                "source": seat_config.get("source", "observed"),
-                "provenance": state_provenance,
-                "latest_provenance": latest_observation["provenance"] if latest_observation else None,
-                "freshness": freshness_document(snapshot, now),
-                "observation_count": observed_info["observation_count"],
-                "latest_observed_at": observed_info["latest_observed_at"],
-                "compute": _compute_entry(snapshot, now),
-            }
-        )
+        seat_entry = {
+            "identity": {"provider": provider, "account": account, "seat": seat},
+            "state": state_value,
+            "quota_state": snapshot["quota_state"],
+            "constraint": snapshot["constraint"],
+            "concurrency": snapshot["concurrency"],
+            "reset_at": snapshot["reset_at"]["value"],
+            "windows": snapshot["windows"],
+            "rate_limit": rate_limit_summary(observations, now),
+            "credits": snapshot["credits"],
+            "availability": availability,
+            "capabilities": seat_config.get("capabilities"),
+            "plan": seat_config.get("plan"),
+            "disabled": registry_disabled,
+            "source": seat_config.get("source", "observed"),
+            "provenance": state_provenance,
+            "latest_provenance": latest_observation["provenance"] if latest_observation else None,
+            "freshness": freshness_document(snapshot, now),
+            "observation_count": observed_info["observation_count"],
+            "latest_observed_at": observed_info["latest_observed_at"],
+            "compute": _compute_entry(snapshot, now),
+        }
+        # gh-161: per-consumer breakdown only for shared seats with config or attributed leases.
+        consumers = _seat_consumers(store, seat_config, key, now)
+        if consumers is not None:
+            seat_entry["consumers"] = consumers
+        seats.append(seat_entry)
     document = {
         "schema_version": "metewright.status.v1",
         "generated_at": utc_now(),

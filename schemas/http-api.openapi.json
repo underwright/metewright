@@ -225,7 +225,8 @@
                   "type": "number"
                 },
                 "facts": {
-                  "type": "object"
+                  "type": "object",
+                  "description": "Factual inputs. Includes session_headroom/session_limit/session_active (null when concurrency is unknown) and quota_state alongside capacity and freshness facts."
                 },
                 "inference": {
                   "type": "object"
@@ -448,6 +449,47 @@
                       "items": {
                         "type": "object"
                       }
+                    },
+                    "advisory_only": {
+                      "type": "boolean",
+                      "description": "gh-190: true when forecast calibration is below the configured quality floor (or stale/absent). Present only when forecast.calibration_path is configured."
+                    },
+                    "calibration": {
+                      "type": "object",
+                      "description": "Per-provider calibration verdict: status, advisory_only, mape, model, floor_mape, n. Present only when configured.",
+                      "properties": {
+                        "status": {
+                          "enum": [
+                            "calibrated",
+                            "below_floor",
+                            "stale_model",
+                            "no_samples",
+                            "unavailable"
+                          ]
+                        },
+                        "advisory_only": {
+                          "type": "boolean"
+                        },
+                        "mape": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "model": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "floor_mape": {
+                          "type": "number"
+                        },
+                        "n": {
+                          "type": "integer"
+                        }
+                      },
+                      "additionalProperties": true
                     }
                   }
                 },
@@ -1560,6 +1602,28 @@
         }
       }
     },
+    "/v1/calibration": {
+      "get": {
+        "operationId": "getCalibration",
+        "summary": "Forecast calibration artifact: measured burn-rate prediction error by horizon/provider, pinned to the model version (gh-190). 404 when no forecast.calibration_path is configured.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Calibration artifact (metewright.calibration.v1) plus the configured floor_mape."
+          },
+          "404": {
+            "description": "calibration_unavailable: no artifact configured or file missing."
+          },
+          "500": {
+            "description": "calibration_invalid: configured artifact failed validation."
+          }
+        }
+      }
+    },
     "/v1/pick": {
       "post": {
         "operationId": "pickSeat",
@@ -1822,6 +1886,33 @@
                               "expired",
                               "disabled",
                               "unknown"
+                            ]
+                          },
+                          "quota_state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ],
+                            "description": "State from quota/failure/seat_state evidence alone, before the concurrency floor."
+                          },
+                          "constraint": {
+                            "enum": [
+                              "concurrency",
+                              null
+                            ],
+                            "description": "Capacity class that lowered state below quota_state (\"concurrency\" = session ceiling full); null when quota evidence alone decides."
+                          },
+                          "concurrency": {
+                            "type": "object",
+                            "description": "Parallel-session ceiling: known, active, limit, session_headroom, full, provenance, observed_at, stale_after. known=false with null headroom when evidence is stale or absent.",
+                            "required": [
+                              "known",
+                              "session_headroom",
+                              "full"
                             ]
                           },
                           "disabled": {

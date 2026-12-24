@@ -18,6 +18,7 @@ from metewright.agents import (
 )
 from metewright.alerts import resolve_alerts
 from metewright.api import availability_response, pick_document, resolve_identity_key
+from metewright.calibration import backtest, validate_calibration_artifact
 from metewright.collection import configured_collections, run_collection_task
 from metewright.config import load_config, normalize_probe_config
 from metewright.derive import capacity_reading, format_time, utc_now
@@ -207,6 +208,15 @@ def build_parser():
     )
     add_common_arguments(metrics_parser)
     metrics_parser.add_argument("--replay", help="metewright.metrics-replay.v1 JSON file")
+
+    calibrate_parser = subparsers.add_parser(
+        "calibrate", help="backtest forecast burn-rate predictions over the journal (gh-190)"
+    )
+    add_common_arguments(calibrate_parser)
+    calibrate_parser.add_argument("--out", help="write the calibration artifact JSON to this path")
+    calibrate_parser.add_argument(
+        "--floor-mape", type=float, default=0.35, help="quality floor recorded in the artifact"
+    )
 
     mcp_parser = subparsers.add_parser("mcp", help="serve the MCP tool surface")
     add_common_arguments(mcp_parser)
@@ -555,6 +565,18 @@ def run(argv=None) -> int:
             return 0
         if args.command == "journal":
             print_json(store.journal())
+            return 0
+        if args.command == "calibrate":
+            artifact = backtest(
+                [entry["observation"] for entry in store.journal()], utc_now(), floor_mape=args.floor_mape
+            )
+            errors = validate_calibration_artifact(artifact)
+            if errors:
+                print(f"FAIL calibrate: artifact invalid: {errors}", file=sys.stderr)
+                return 2
+            if args.out:
+                Path(args.out).write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+            print_json(artifact)
             return 0
         if args.command == "metrics":
             if args.replay:

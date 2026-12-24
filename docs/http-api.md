@@ -32,6 +32,12 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `harness@node` agents mapped to `(provider, account, seat)`. Returns `metewright.agents-status.v1`
   with per-agent status, `launchable`, reasons, freshness/provenance, reset, and every quota window.
   Missing/stale/conflicting/exhausted evidence is explicit and non-launchable.
+- `GET /v1/calibration` — the configured forecast calibration artifact
+  (`metewright.calibration.v1`): measured prediction error by horizon and
+  provider, pinned to the forecast model version, plus the configured
+  `floor_mape` (404 `calibration_unavailable` when unconfigured — see
+  `docs/forecast-calibration.md`). When configured, forecast inference also
+  carries `advisory_only` + a per-seat `calibration` verdict.
 - `GET /v1/forecast?horizon=24h&window=6h` — facts and `deterministic-burn-rate/v1` inference separated for every
   configured/observed seat, including reset/projected-exhaustion timeline events and burn-rate-per-hour inference.
   Credit pools add factual `credit_expiry` timeline events and advisory `inference.credit_evaporation`
@@ -271,6 +277,19 @@ How it is used:
   five fresh signals and their per-signal provenance) as separate blocks.
 
 Validate with `python scripts/validate_capability_fit.py`.
+
+### Session ceilings (concurrency class)
+
+Every pick candidate's `facts` include `session_headroom`, `session_limit`,
+`session_active` (all null when concurrency is unknown) and `quota_state`. A
+seat at its session ceiling derives `constrained`, so a plain pick ranks it
+lower. A lease-requested pick excludes it with reason
+`session_ceiling_reached`. When scores tie, confirmed headroom ranks above
+unknown concurrency. `/v1/status` seats and `/v1/availability` snapshots carry
+`quota_state`, `constraint` (`"concurrency"` or null) and a `concurrency`
+block, so a full session ceiling and quota exhaustion stay distinguishable.
+See [`observation-contract.md`](observation-contract.md#concurrency-capacity-class-parallel-session-ceilings)
+and validate with `python scripts/validate_concurrency_class.py`.
 
 ## Prediction semantics
 

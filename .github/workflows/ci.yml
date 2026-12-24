@@ -120,6 +120,11 @@ jobs:
       - name: Run allocation validation harness
         run: python scripts/validate_allocation.py
 
+      - name: Run concurrency capacity class validation harness
+        run: python scripts/validate_concurrency_class.py
+
+      - name: Run fairness validation harness
+        run: python scripts/validate_fairness.py
       - name: Run capability-fit validation harness
         run: python scripts/validate_capability_fit.py
 
@@ -252,3 +257,6 @@ jobs:
 
       - name: Run consumer conformance validation harness
         run: python scripts/validate/consumer_conformance.py
+
+      - name: Run forecast calibration validation harness
+        run: python scripts/validate/forecast_calibration.py

@@ -3,6 +3,7 @@ import math
 import re
 from datetime import timedelta
 
+from metewright.calibration import DEFAULT_FLOOR_MAPE, calibration_status, load_calibration_artifact
 from metewright.config import COMMON_PROBE_OPTION_KEYS, validate_plan_billing
 from metewright.derive import (
     CLOCK_SKEW_TOLERANCE,
@@ -12,16 +13,18 @@ from metewright.derive import (
     format_time,
     freshness_document,
     group_observations,
+    lease_concurrency_observation,
     parse_time,
     rate_limit_summary,
     snapshot_document,
 )
+from metewright.fairness import assess_consumer, consumer_breakdown, pacing_document, validate_consumer
 from metewright.forecast import credit_forecast
 from metewright.predict import WINDOW as BURN_WINDOW
 from metewright.predict import analyze_burn_rate
 from metewright.registry import AGENTS
-from metewright.service import seat_config_map
-from metewright.store import LeaseUnavailableError
+from metewright.service import max_concurrency_for, seat_concurrency_fallback, seat_config_map
+from metewright.store import ANY_ACCOUNT, LeaseUnavailableError
 
 MODEL_TIERS = {"light": 1, "medium": 2, "heavy": 3}
 # gh-157: pick requirement -> local_compute fact it is checked against.
@@ -194,7 +197,8 @@ def disable_seat(store, config, provider, seat, account):
 
 def availability_response(store, config, provider, seat, account, now):
     key = (provider, account, seat)
-    snapshot = snapshot_document(key, store.observations_for_identity(provider, account, seat), now)
+    fallback = seat_concurrency_fallback(store, seat_config_map(store, config).get(key), key, now)
+    snapshot = snapshot_document(key, store.observations_for_identity(provider, account, seat), now, fallback)
     return {
         "schema_version": "metewright.availability.v1",
         "generated_at": format_time(now),
@@ -292,10 +296,46 @@ def compute_exclusions(observations, requirements, now, nodes=None):
     return reasons, compute
 
 
+def _calibration_forecast_config(config):
+    """(artifact, floor_mape) when the operator configured forecast calibration.
+
+    Unconfigured forecasts stay byte-identical to the pre-gh-190 shape; the
+    quality floor only annotates once an operator opts in with a
+    `forecast: {calibration_path, floor_mape}` config section.
+    """
+    section = config.get("forecast") if isinstance(config, dict) else None
+    if not isinstance(section, dict) or not section.get("calibration_path"):
+        return None, DEFAULT_FLOOR_MAPE
+    artifact, _errors = load_calibration_artifact(section["calibration_path"])
+    floor = section.get("floor_mape")
+    return artifact, floor if isinstance(floor, (int, float)) else DEFAULT_FLOOR_MAPE
+
+
+def calibration_response(config):
+    """GET /v1/calibration document: the configured artifact, or an honest absence."""
+    artifact, floor = _calibration_forecast_config(config)
+    section = config.get("forecast") if isinstance(config, dict) else None
+    if not isinstance(section, dict) or not section.get("calibration_path"):
+        return 404, {"error": "calibration_unavailable", "detail": "no forecast.calibration_path configured"}
+    _artifact, errors = load_calibration_artifact(section["calibration_path"])
+    if errors:
+        return 500, {"error": "calibration_invalid", "detail": errors}
+    if artifact is None:
+        return 404, {"error": "calibration_unavailable", "detail": "calibration artifact file not found"}
+    return 200, {**artifact, "floor_mape": floor}
+
+
 def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
+    calibration_artifact, calibration_floor = _calibration_forecast_config(config)
+    calibration_configured = (
+        isinstance(config, dict)
+        and isinstance(config.get("forecast"), dict)
+        and bool(config["forecast"].get("calibration_path"))
+    )
     observations = journal_observations(store)
     grouped = group_observations(observations)
     horizon_end = now + timedelta(seconds=horizon_seconds)
+    seat_configs = seat_config_map(store, config)
     seats = []
     for key in all_identity_keys(store, config):
         provider, account, seat = key
@@ -398,6 +438,23 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
                     {"at": expires_at, "event": "credit_expiry", "type": "fact", "pool": credit.get("pool")}
                 )
         timeline.sort(key=lambda item: parse_time(item["at"], "timeline.at"))
+        seat_calibration = (
+            calibration_status(calibration_artifact, provider, calibration_floor) if calibration_configured else None
+        )
+        if seat_calibration is not None and seat_calibration["advisory_only"]:
+            assumptions.append(f"forecast calibration {seat_calibration['status']} for this provider — advisory only")
+        fair_share_block = seat_configs.get(key, {}).get("fair_share")
+        pacing = pacing_document(
+            latest_quota,
+            now,
+            burn_rate_per_hour=burn_rate_per_hour,
+            block=fair_share_block,
+            allocations=(
+                store.allocation_documents(now, provider=provider, account=account, seat=seat)
+                if fair_share_block is not None
+                else None
+            ),
+        )
         seats.append(
             {
                 "identity": {"provider": provider, "account": account, "seat": seat},
@@ -410,6 +467,12 @@ def forecast_document(store, config, horizon_seconds, now, window_seconds=None):
                     "window_seconds": inference_window_seconds,
                     "assumptions": assumptions,
                     "credit_evaporation": credit_rows,
+                    "pacing": pacing,
+                    **(
+                        {"advisory_only": seat_calibration["advisory_only"], "calibration": seat_calibration}
+                        if seat_calibration is not None
+                        else {}
+                    ),
                 },
                 "timeline": timeline,
             }
@@ -426,10 +489,12 @@ def validate_pick_request(document):
     errors = []
     if not isinstance(document, dict):
         return ["request root must be an object"]
-    allowed_root = {"estimated_cost", "requirements", "constraints", "lease"}
+    allowed_root = {"estimated_cost", "requirements", "constraints", "lease", "consumer"}
     unknown_root = sorted(set(document) - allowed_root)
     if unknown_root:
         errors.append("unknown request field(s): " + ",".join(unknown_root))
+    if "consumer" in document:
+        errors.extend(validate_consumer(document["consumer"], "consumer"))
     cost = document.get("estimated_cost")
     if cost is not None:
         if not isinstance(cost, dict):
@@ -490,7 +555,7 @@ def validate_pick_request(document):
     if not isinstance(constraints, dict):
         errors.append("constraints must be an object")
     else:
-        unknown_constraints = sorted(set(constraints) - {"providers", "exclude_unknown", "nodes"})
+        unknown_constraints = sorted(set(constraints) - {"providers", "exclude_unknown", "nodes", "enforce_fair_share"})
         if unknown_constraints:
             errors.append("unknown constraints field(s): " + ",".join(unknown_constraints))
         if "providers" in constraints:
@@ -501,6 +566,8 @@ def validate_pick_request(document):
                 errors.append("constraints.providers must not contain duplicates")
         if "exclude_unknown" in constraints and not isinstance(constraints["exclude_unknown"], bool):
             errors.append("constraints.exclude_unknown must be a boolean")
+        if "enforce_fair_share" in constraints and not isinstance(constraints["enforce_fair_share"], bool):
+            errors.append("constraints.enforce_fair_share must be a boolean")
         if "nodes" in constraints:
             nodes = constraints["nodes"]
             if not isinstance(nodes, list) or not nodes or not all(isinstance(item, str) and item for item in nodes):
@@ -756,11 +823,13 @@ def pick_document(store, config, request, now):
     requirements = request.get("requirements", {})
     constraints = request.get("constraints", {})
     lease_request = request.get("lease")
+    consumer = request.get("consumer")
     providers = set(constraints.get("providers", []))
     requested_nodes = set(constraints.get("nodes", []))
     candidates = []
     excluded = []
-    for seat_config in seat_config_map(store, config).values():
+    seat_configs = seat_config_map(store, config)
+    for seat_config in seat_configs.values():
         if seat_config.get("disabled"):
             continue
         key = (seat_config["provider"], seat_config.get("account"), seat_config["seat"])
@@ -772,8 +841,16 @@ def pick_document(store, config, request, now):
         capabilities = seat_capabilities(seat_config)
         reasons = capability_exclusions(capabilities, requirements)
         seat_observations = grouped.get(key, [])
-        derived = derive_state(seat_observations, now)
-        snapshot = snapshot_document(key, seat_observations, now)
+        reservations = store.active_lease_reservations(provider, account, seat, now)
+        max_concurrency = max_concurrency_for(seat_config)
+        fallback = (
+            lease_concurrency_observation(key, max_concurrency, len(reservations), now)
+            if max_concurrency is not None
+            else None
+        )
+        snapshot = snapshot_document(key, seat_observations, now, fallback)
+        derived = {**derive_state(seat_observations, now), "state": snapshot["state"]["value"]}
+        concurrency = snapshot["concurrency"]
         freshness = freshness_document(snapshot, now)
         attested_nodes = sorted({item["node"] for item in snapshot["identity"]["topology"]})
         topology_match = bool(requested_nodes & set(attested_nodes))
@@ -788,7 +865,6 @@ def pick_document(store, config, request, now):
         latest_reading = capacity_reading(latest_quota) if latest_quota is not None else None
         remaining = None
         cost_fit = "unknown"
-        reservations = store.active_lease_reservations(provider, account, seat, now)
         reservation = reservation_summary(
             reservations,
             cost,
@@ -808,12 +884,29 @@ def pick_document(store, config, request, now):
                     cost_fit = "sufficient" if available_capacity >= cost["amount"] else "insufficient"
                     if cost_fit == "insufficient":
                         reasons.append("estimated_cost_exceeds_remaining_capacity")
-        if cost is None and lease_request and reservations:
+        if lease_request and concurrency["full"]:
+            reasons.append("session_ceiling_reached")
+        elif cost is None and lease_request and reservations and max_concurrency is None:
+            # Without a declared session ceiling an unquantified lease stays
+            # exclusive; with one, session slots are the reserved resource.
             reasons.append("active_lease_reservation")
         if derived["state"] in {"exhausted", "expired", "disabled"}:
             reasons.append("state_" + derived["state"])
         if constraints.get("exclude_unknown") and derived["state"] == "unknown":
             reasons.append("state_unknown_excluded_by_constraint")
+        # gh-161: opt-in fair share — only seats with a fair_share block, only for named consumers.
+        fair_share = None
+        if consumer is not None and seat_config.get("fair_share") is not None:
+            fair_share = assess_consumer(
+                seat_config["fair_share"],
+                consumer,
+                store.allocation_documents(now, provider=provider, account=account, seat=seat),
+                latest_quota,
+                now,
+                cost["unit"] if cost else None,
+            )
+            if fair_share["status"] == "share_consumed" and constraints.get("enforce_fair_share"):
+                reasons.append("fair_share_consumed")
         if reasons:
             entry = {"identity": identity, "reasons": reasons}
             # For capacity-driven exclusions, surface when the seat recovers —
@@ -849,63 +942,83 @@ def pick_document(store, config, request, now):
             if freshness["fresh"]
             else "low"
         )
-        candidates.append(
-            {
-                "identity": identity,
-                "score": score,
-                "facts": {
-                    "state": derived["state"],
-                    "freshness": freshness,
-                    "capabilities": {
-                        "context_tokens": capabilities.get("context_tokens"),
-                        "model_tier": capabilities.get("model_tier"),
-                        "features": sorted(capabilities.get("features", [])),
-                    },
-                    "topology_nodes": attested_nodes,
-                    "remaining_capacity": remaining,
-                    "reserved_capacity": reservation["quantified"] if cost else None,
-                    "active_lease_count": len(reservations),
-                    "unquantified_active_lease_count": reservation["unquantified"],
-                    "capacity_unit": cost["unit"] if cost else None,
-                    "rate_limit": {
-                        "status": rate["status"],
-                        "remaining_ratio": rate["remaining_ratio"],
-                        "reset_at": rate["reset_at"],
-                        "windows": rate["windows"],
-                    },
-                    "capacity_signal": latest_quota["signal"]["type"] if latest_quota is not None else None,
-                    "compute": compute,
+        candidate = {
+            "identity": identity,
+            "score": score,
+            "facts": {
+                "state": derived["state"],
+                "freshness": freshness,
+                "capabilities": {
+                    "context_tokens": capabilities.get("context_tokens"),
+                    "model_tier": capabilities.get("model_tier"),
+                    "features": sorted(capabilities.get("features", [])),
                 },
-                "inference": {
-                    "advisory": True,
-                    "confidence": confidence,
-                    "model": "capability-freshness-v1",
-                    "available_capacity": available_capacity,
-                    "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit]
-                    + (["topology_node_attested"] if topology_match else [])
-                    + ["rate_limit_" + rate["status"]]
-                    + (
-                        ["reported_fit_" + ("positive" if fit["rank_adjustment"] > 0 else "negative")]
-                        if fit["rank_adjustment"]
-                        else []
+                "topology_nodes": attested_nodes,
+                "remaining_capacity": remaining,
+                "reserved_capacity": reservation["quantified"] if cost else None,
+                "active_lease_count": len(reservations),
+                "unquantified_active_lease_count": reservation["unquantified"],
+                "quota_state": snapshot["quota_state"],
+                "session_headroom": concurrency["session_headroom"],
+                "session_limit": concurrency["limit"],
+                "session_active": concurrency["active"],
+                "capacity_unit": cost["unit"] if cost else None,
+                "rate_limit": {
+                    "status": rate["status"],
+                    "remaining_ratio": rate["remaining_ratio"],
+                    "reset_at": rate["reset_at"],
+                    "windows": rate["windows"],
+                },
+                "capacity_signal": latest_quota["signal"]["type"] if latest_quota is not None else None,
+                "compute": compute,
+            },
+            "inference": {
+                "advisory": True,
+                "confidence": confidence,
+                "model": "capability-freshness-v1",
+                "available_capacity": available_capacity,
+                "reasons": ["capability_fit", "state_" + derived["state"], "cost_fit_" + cost_fit]
+                + (["topology_node_attested"] if topology_match else [])
+                + (["session_ceiling_reached"] if concurrency["full"] else [])
+                + ["rate_limit_" + rate["status"]]
+                + (
+                    ["reported_fit_" + ("positive" if fit["rank_adjustment"] > 0 else "negative")]
+                    if fit["rank_adjustment"]
+                    else []
+                )
+                + (["compute_fit"] if any(field in requirements for field in COMPUTE_REQUIREMENTS) else []),
+                "reported_fit": {
+                    key: fit[key]
+                    for key in (
+                        "model",
+                        "provenance",
+                        "fit_score",
+                        "rank_adjustment",
+                        "sample_count",
+                        "stale_count",
                     )
-                    + (["compute_fit"] if any(field in requirements for field in COMPUTE_REQUIREMENTS) else []),
-                    "reported_fit": {
-                        key: fit[key]
-                        for key in (
-                            "model",
-                            "provenance",
-                            "fit_score",
-                            "rank_adjustment",
-                            "sample_count",
-                            "stale_count",
-                        )
-                    },
                 },
-                "partyline": seat_config.get("partyline"),
-            }
+            },
+            "partyline": seat_config.get("partyline"),
+        }
+        if fair_share is not None:
+            candidate["fair_share"] = fair_share
+            if fair_share["status"] == "share_consumed":
+                candidate["inference"]["reasons"].append("fair_share_consumed_deranked")
+        candidates.append(candidate)
+    # Seats where the requesting consumer has used its share sort after every
+    # other candidate; without fair-share config the key is identical to before.
+    # Equal scores: confirmed session headroom beats unknown concurrency (more
+    # headroom first); unknown never outranks a confirmed free slot.
+    candidates.sort(
+        key=lambda item: (
+            1 if item.get("fair_share", {}).get("status") == "share_consumed" else 0,
+            -item["score"],
+            -(item["facts"]["session_headroom"] if item["facts"]["session_headroom"] is not None else -1),
+            item["identity"]["provider"],
+            item["identity"]["seat"],
         )
-    candidates.sort(key=lambda item: (-item["score"], item["identity"]["provider"], item["identity"]["seat"]))
+    )
     for rank, candidate in enumerate(candidates, start=1):
         candidate["rank"] = rank
     response = {
@@ -930,6 +1043,10 @@ def pick_document(store, config, request, now):
                     lease_request.get("ttl_seconds", 300),
                     now,
                     candidate["facts"]["remaining_capacity"],
+                    consumer=consumer,
+                    max_concurrency=max_concurrency_for(
+                        seat_configs.get((identity["provider"], identity.get("account"), identity["seat"]))
+                    ),
                 )
             except LeaseUnavailableError as exc:
                 lease_errors.append(f"{identity['provider']}/{identity['seat']}: {exc}")
@@ -947,6 +1064,43 @@ def pick_document(store, config, request, now):
             lease_result["schema_version"] = "metewright.lease.v1"
         response["lease"] = lease_result
     return response
+
+
+def allocations_document(store, now, provider=None, account=None, seat=None, consumer=None, status=None) -> dict:
+    """GET /v1/allocations: leases + consumption, filterable by seat, consumer, and lease status.
+
+    An omitted ``account`` query parameter does not filter on account."""
+    allocations = store.allocation_documents(
+        now,
+        provider=provider,
+        account=ANY_ACCOUNT if account is None else account,
+        seat=seat,
+        consumer=consumer,
+    )
+    if status is not None:
+        allocations = [item for item in allocations if item["lease"]["status"] == status]
+    return {
+        "schema_version": "metewright.allocations.v1",
+        "generated_at": format_time(now),
+        "filters": {
+            "provider": provider,
+            "account": account,
+            "seat": seat,
+            "consumer": consumer,
+            "status": status,
+        },
+        "allocations": allocations,
+    }
+
+
+def seat_consumers_document(store, seat_config, key, now):
+    """Per-consumer consumption breakdown for a shared seat, or None when no config/attribution exists."""
+    provider, account, seat = key
+    allocations = store.allocation_documents(now, provider=provider, account=account, seat=seat)
+    if seat_config.get("fair_share") is None and not allocations:
+        return None
+    latest_quota = latest_fresh_quota(store.observations_for_identity(provider, account, seat), now)
+    return consumer_breakdown(seat_config.get("fair_share"), allocations, latest_quota, now)
 
 
 def probes_document() -> dict:

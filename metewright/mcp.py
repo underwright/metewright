@@ -266,12 +266,16 @@ def create_mcp_server(store, config, http: bool = False) -> MCPServer:
         requirements: dict[str, Any],
         estimated_cost: dict[str, Any] | None = None,
         constraints: dict[str, Any] | None = None,
+        consumer: str | None = None,
     ) -> dict[str, Any]:
         request: dict[str, Any] = {"requirements": requirements}
         if estimated_cost is not None:
             request["estimated_cost"] = estimated_cost
         if constraints is not None:
             request["constraints"] = constraints
+        if consumer is not None:
+            # gh-161: fair-share de-ranking for seats with a fair_share config block.
+            request["consumer"] = consumer
         errors = validate_pick_request(request)
         if errors:
             raise ToolError("invalid pick request: " + "; ".join(errors))

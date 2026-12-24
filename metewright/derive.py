@@ -49,6 +49,12 @@ LOCAL_COMPUTE_RESOURCES = (
     ("free_mem_bytes", "total_mem_bytes", "min_free_mem_bytes"),
 )
 
+# Concurrency (parallel-session ceilings, vision #13 class 4) is a separate
+# capacity class: it never participates in quota derivation, so session
+# headroom can never fabricate quota availability. A full session ceiling
+# only floors an otherwise-`available` seat at `constrained`; the quota-only
+# state stays visible as `quota_state` and the ceiling as `concurrency`.
+CONCURRENCY_SIGNAL_TYPE = "concurrency"
 # RPM/TPM ceilings (gh-153) are a capacity class distinct from quota windows:
 # a seat can hold subscription quota and still be unusable right now because
 # it sits at its rate ceiling. `rate_limit` signals do NOT compete with quota
@@ -598,6 +604,109 @@ def _selection_key(item, now: datetime):
     )
 
 
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def concurrency_signals(observations, now: datetime):
+    """Fresh `concurrency` observations, latest per (unit, window, source)."""
+    latest = {}
+    for observation in observations:
+        signal = observation["signal"]
+        if signal["type"] != CONCURRENCY_SIGNAL_TYPE:
+            continue
+        observed_at = parse_time(observation["observed_at"], "observed_at")
+        stale_after = parse_time(observation["stale_after"], "stale_after")
+        if observed_at - now > CLOCK_SKEW_TOLERANCE or now > stale_after:
+            continue
+        key = (signal.get("unit"), (signal.get("window") or {}).get("kind"), observation["provenance"].get("source"))
+        if key not in latest or observed_at >= parse_time(latest[key]["observed_at"], "observed_at"):
+            latest[key] = observation
+    return list(latest.values())
+
+
+def lease_concurrency_observation(identity, max_concurrency, active_leases: int, now: datetime):
+    """Derived-from-lease-count fallback: configured ceiling + live allocations.
+
+    Produces the same `concurrency` signal a provider would report, so the
+    seat derives identically with no provider probe support. Valid only at
+    `now` (stale_after == observed_at) because lease counts change per call.
+    """
+    limit = _number(max_concurrency)
+    if limit is None or limit < 0:
+        return None
+    provider, account, seat = identity
+    stamp = format_time(now)
+    return {
+        "observation_id": None,
+        "identity": {"provider": provider, "account": account, "seat": seat},
+        "observed_at": stamp,
+        "stale_after": stamp,
+        "provenance": {
+            "kind": "inferred",
+            "source": "metewright-allocations",
+            "detail": "seats[].capabilities.max_concurrency + active allocation leases",
+        },
+        "signal": {
+            "type": CONCURRENCY_SIGNAL_TYPE,
+            "unit": "concurrency",
+            "window": None,
+            "facts": {"active": active_leases, "limit": limit},
+        },
+    }
+
+
+def concurrency_document(observations, now: datetime, derived_observation=None):
+    """Session-ceiling view for one seat.
+
+    Sources (all fresh): provider-reported/attested `concurrency` signals and
+    the optional lease-derived fallback. When several sources quantify the
+    ceiling, the tightest headroom wins. Stale or absent evidence yields
+    `known: false` with null headroom — never fabricated headroom.
+    """
+    sources = concurrency_signals(observations, now)
+    if derived_observation is not None:
+        sources.append(derived_observation)
+    quantified = []
+    for observation in sources:
+        facts = observation["signal"].get("facts", {})
+        active, limit = _number(facts.get("active")), _number(facts.get("limit"))
+        if active is None or limit is None:
+            continue
+        quantified.append((limit - active, observation, active, limit))
+    if not quantified:
+        return {
+            "known": False,
+            "active": None,
+            "limit": None,
+            "session_headroom": None,
+            "full": False,
+            "provenance": None,
+            "observed_at": None,
+            "stale_after": None,
+        }
+    headroom, observation, active, limit = min(
+        quantified, key=lambda item: (item[0], -PROVENANCE_PRECEDENCE.get(item[1]["provenance"]["kind"], 0))
+    )
+    return {
+        "known": True,
+        "active": active,
+        "limit": limit,
+        "session_headroom": max(0, headroom),
+        "full": active >= limit,
+        "provenance": observation["provenance"],
+        "observed_at": observation["observed_at"],
+        "stale_after": observation["stale_after"],
+    }
+
+
+def apply_concurrency_floor(state: str, concurrency) -> str:
+    """Sessions full ≠ quota gone: floor an `available` seat at `constrained`."""
+    if concurrency and concurrency.get("full") and state == "available":
+        return "constrained"
+    return state
+
+
 def window_label(signal) -> str:
     facts = signal.get("facts", {})
     window = signal.get("window") or {}
@@ -812,9 +921,11 @@ def inference_provenance(detail):
     return {"kind": "inferred", "source": "metewright-derivation", "detail": detail}
 
 
-def snapshot_document(identity, observations, now: datetime, _scan=None):
+def snapshot_document(identity, observations, now: datetime, concurrency_fallback=None, _scan=None):
     scan = _scan if _scan is not None else scan_observations(observations)
     derived = derive_state(observations, now, _scan=scan)
+    concurrency = concurrency_document(observations, now, concurrency_fallback)
+    seat_state = apply_concurrency_floor(derived["state"], concurrency)
     signals = []
     for row in latest_rows(scan):
         observation = row.observation
@@ -850,6 +961,14 @@ def snapshot_document(identity, observations, now: datetime, _scan=None):
         if (stale_after := parse_time(item["stale_after"], "stale_after")) > now
         and parse_time(item["observed_at"], "observed_at") - now <= CLOCK_SKEW_TOLERANCE
     ]
+    if seat_state != derived["state"]:
+        # The session ceiling, not quota, is what constrains the seat now.
+        state_provenance = concurrency["provenance"]
+        state_observed_at = concurrency["observed_at"]
+        state_stale_after = concurrency["stale_after"]
+        availability = {"at": None, "basis": "session_ceiling"}
+    else:
+        availability = availability_projection(observations, now, _scan=scan)
     provider, account, seat = identity
     return {
         "schema_version": "metewright.snapshot.v1",
@@ -860,7 +979,7 @@ def snapshot_document(identity, observations, now: datetime, _scan=None):
             "topology": topology_for(observations, _scan=scan),
         },
         "state": {
-            "value": derived["state"],
+            "value": seat_state,
             "provenance": state_provenance,
             "observed_at": state_observed_at,
             "stale_after": state_stale_after,
@@ -873,11 +992,14 @@ def snapshot_document(identity, observations, now: datetime, _scan=None):
             "observed_at": state_observed_at,
             "stale_after": state_stale_after,
         },
+        "quota_state": derived["state"],
+        "constraint": "concurrency" if seat_state != derived["state"] else None,
+        "concurrency": concurrency,
         "windows": quota_windows_document(observations, now, _scan=scan),
         "credits": credit_pools_document(observations, now, _scan=scan),
         "rate_limits": rate_limit_windows_document(observations, now),
         "signals": signals,
-        "availability": availability_projection(observations, now, _scan=scan),
+        "availability": availability,
         "prediction": analyze_burn_rate(observations, now, _scan=scan)["prediction"],
         "observed_at": format_time(max(observed_times)) if observed_times else format_time(now),
         "stale_after": format_time(min(fresh_signal_stale_times)) if fresh_signal_stale_times else format_time(now),
