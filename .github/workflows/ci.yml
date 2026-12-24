@@ -260,3 +260,6 @@ jobs:
 
       - name: Run forecast calibration validation harness
         run: python scripts/validate/forecast_calibration.py
+
+      - name: Run competitor spike validation harness
+        run: python scripts/validate_competitor_spike.py
