@@ -1,0 +1,12 @@
+# team-ai-quota @ 70d14a869d7021897fac7bcd449601411683cfa3 (MIT)
+# command: npm test   (in a clean clone of the pinned commit; Node v24.18.0)
+# exit: 0 (captured with: npm test; echo $?)
+ℹ tests 171
+ℹ suites 0
+ℹ pass 168
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 3
+ℹ todo 0
+Ran 190 tests in 15.977s
+OK

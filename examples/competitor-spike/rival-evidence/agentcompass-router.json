@@ -1,0 +1,60 @@
+{
+  "rival": "agentcompass-router",
+  "repo": "akiiwa-games/AgentCompass-Router",
+  "sha": "fd5932cd08777fa9f7d75ece5e72676dd736cda5",
+  "license": "MIT",
+  "runtime": "Python >=3.11 (pyproject.toml:11; classifiers 3.11-3.13); optional extras venice, tray, dev; tzdata dependency on Windows only (pyproject.toml:22)",
+  "install": "uv tool install from the git URL (README.md:92); Windows installer from GitHub Releases (README.md:83); README has no pip or PyPI install line",
+  "commands": [
+    {
+      "cmd": "agentcompass plan --input s6-task.json --dry-run  (task file: examples/competitor-spike/rival-evidence/inputs/agentcompass-s6-task.json; agentcompass 0.7.26 from the pinned checkout; HOME and ROUTER_STATE_DIR in a temp dir; no provider credentials)",
+      "exit": 2,
+      "log": "examples/competitor-spike/rival-evidence/logs/agentcompass-plan-s6.txt",
+      "summary": "stage plan, source deterministic_allocator, decision.action none: no eligible bundle; the run did not name a seat and was not an offline pass"
+    }
+  ],
+  "scenarios": {
+    "S1": {
+      "status": "not-representable",
+      "evidence": "Usage input is one local cache keyed by account name (agentcompass/cli.py:100-108) with no device or observer field, so two reports cannot be told apart.",
+      "citations": ["agentcompass/cli.py:100-108", "skills/agent-compass/scripts/usage_reading.py:339", "skills/agent-compass/scripts/usage_collector.py:152"],
+      "observed": {}
+    },
+    "S2": {
+      "status": "source-only",
+      "evidence": "A known window within its safety margin (default 5%) blocks launch, so 96 percent used on 7d gates the seat (skills/agent-compass/scripts/quota_pools.py:486-489).",
+      "citations": ["skills/agent-compass/scripts/quota_pools.py:466-489", "skills/agent-compass/scripts/candidate_eval.py:718-719", "skills/agent-compass/scripts/allocator.py:98-99"],
+      "observed": {}
+    },
+    "S3": {
+      "status": "not-representable",
+      "evidence": "The only size input is expected_hours with no unit or grant field, so 8 x 20-unit grants cannot be stated (skills/agent-compass/scripts/task_intake.py:596-598).",
+      "citations": ["skills/agent-compass/scripts/task_intake.py:596-598", "skills/agent-compass/scripts/roll.py:108-110", "skills/agent-compass/scripts/dispatch_registry.py:397-407"],
+      "observed": {}
+    },
+    "S4": {
+      "status": "source-only",
+      "evidence": "No reading means unknown: allocator returns no schedule and the seat is excluded as capacity_unknown (skills/agent-compass/scripts/allocator.py:98-99).",
+      "citations": ["skills/agent-compass/scripts/allocator.py:98-99", "skills/agent-compass/scripts/candidate_eval.py:753", "skills/agent-compass/scripts/candidate_eval.py:958", "skills/agent-compass/scripts/quota_pools.py:704"],
+      "observed": {}
+    },
+    "S5": {
+      "status": "source-only",
+      "evidence": "Stale readings are priced from the last good reading with a note, never withheld (skills/agent-compass/scripts/candidate_eval.py:907-920).",
+      "citations": ["skills/agent-compass/scripts/candidate_eval.py:907-920", "skills/agent-compass/scripts/quota_pools.py:261-263", "skills/agent-compass/scripts/dispatch_registry.py:609-610"],
+      "observed": {}
+    },
+    "S6": {
+      "status": "source-only",
+      "evidence": "The s6 run had no credentials and made no collection, but live model lists default on (skills/agent-compass/scripts/live_models.py:212-218); offline is unproven.",
+      "citations": ["skills/agent-compass/scripts/live_models.py:212-218", "skills/agent-compass/scripts/scorer_client.py:1048-1049", "agentcompass/cli.py:31"],
+      "observed": {}
+    },
+    "S7": {
+      "status": "unsupported",
+      "evidence": "No member or requester identity exists; reservations key only on quota source and window (skills/agent-compass/scripts/quota_pools.py:70-82).",
+      "citations": ["skills/agent-compass/scripts/quota_pools.py:70-82", "skills/agent-compass/scripts/accounts_override.py:292-294", "skills/agent-compass/scripts/task_intake.py:168"],
+      "observed": {}
+    }
+  }
+}

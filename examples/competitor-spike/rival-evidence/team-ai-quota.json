@@ -1,0 +1,60 @@
+{
+  "rival": "team-ai-quota",
+  "repo": "braitoli/team-ai-quota",
+  "sha": "70d14a869d7021897fac7bcd449601411683cfa3",
+  "license": "MIT",
+  "runtime": "Node.js 22+ (node:sqlite built in, README.md:164); Cloudflare Workers or Docker also documented; no database server",
+  "install": "npm install (package.json declares no dependencies); Docker image also documented (README.md:409-410); standalone SQLite engine",
+  "commands": [
+    {
+      "cmd": "npm test  (node --test test/*.test.js cli/test/*.test.mjs && npm run test:client)",
+      "exit": 0,
+      "log": "examples/competitor-spike/rival-evidence/logs/team-ai-quota-npm-test.txt",
+      "summary": "node --test: 171 tests, 168 pass, 0 fail, 3 skipped; test:client: Ran 190 tests, OK"
+    }
+  ],
+  "scenarios": {
+    "S1": {
+      "status": "source-only",
+      "evidence": "Two machines reporting one email share a single state row keyed by account key, so totals count it once; machines live in a side table.",
+      "citations": ["src/analytics.js:74-76", "src/analytics.js:2467-2471", "src/analytics.js:2289", "src/analytics.js:1722-1723", "docs/api.md:121"],
+      "observed": {}
+    },
+    "S2": {
+      "status": "source-only",
+      "evidence": "A weekly limit at or above 95 sets weekly_capped, which forces free_now to 0 and drops the row from routing and totals whatever the 5h window says.",
+      "citations": ["src/analytics.js:848", "src/analytics.js:1139", "src/analytics.js:1038", "src/analytics.js:1521-1523", "src/analytics.js:2621", "src/analytics.js:1721-1723", "docs/api.md:108", "docs/api.md:175", "test/analytics.test.js:656"],
+      "observed": {}
+    },
+    "S3": {
+      "status": "not-representable",
+      "evidence": "POST /update carries only used_percent and resets_at plus optional limits, with no grant, unit or reservation field, and GET /api/route is read-only.",
+      "citations": ["docs/api.md:10-16", "docs/api.md:172-175", "src/index.js:252-264"],
+      "observed": {}
+    },
+    "S4": {
+      "status": "source-only",
+      "evidence": "No usage numbers means an auth or error report only (quota reports need a numeric used_percent); AUTH rows get free_now null and exhaust_at null.",
+      "citations": ["src/analytics.js:338", "src/analytics.js:351", "src/analytics.js:381", "src/analytics.js:966-976", "src/analytics.js:990", "docs/api.md:99-100"],
+      "observed": {}
+    },
+    "S5": {
+      "status": "source-only",
+      "evidence": "Stale is only a fixed 75-minute flag with no stale_after input; stale ACTIVE and FRESH rows keep free_now and still pass the routing and totals filters.",
+      "citations": ["src/analytics.js:27", "src/analytics.js:805-808", "src/analytics.js:1103-1106", "src/analytics.js:1139", "src/analytics.js:2619-2626", "src/analytics.js:1721-1723", "docs/api.md:28", "docs/api.md:175-180"],
+      "observed": {}
+    },
+    "S6": {
+      "status": "source-only",
+      "evidence": "Route is a pure read over a local node:sqlite snapshot with no outbound HTTP calls; the key gate is skipped only when no key is configured.",
+      "citations": ["src/standalone-server.js:11", "src/standalone-server.js:103-104", "src/standalone-server.js:221", "src/index.js:50-51", "src/index.js:146-151", "src/index.js:252-264", "README.md:164", "README.md:298", "package.json:1-15"],
+      "observed": {}
+    },
+    "S7": {
+      "status": "unsupported",
+      "evidence": "Auth is one shared key compared in isAuthorized, with no member identity, owner scope or reserve operation anywhere in the endpoint set.",
+      "citations": ["docs/api.md:10-16", "docs/api.md:18", "src/index.js:49-54"],
+      "observed": {}
+    }
+  }
+}

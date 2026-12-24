@@ -1,0 +1,66 @@
+{
+  "rival": "open-agent-router",
+  "repo": "kdenischenko/open-agent-router",
+  "sha": "828fb31b984dc665f83cf055436b991f2eb19b08",
+  "license": "MIT",
+  "runtime": "Python >=3.14 (pyproject.toml:6); gateway is a local daemon on 127.0.0.1 started with agent-router serve (README.md)",
+  "install": "uv tool install open-agent-router (README.md:68); git install also documented (README.md:73); no orchestrator required to install",
+  "commands": [
+    {
+      "cmd": "pytest (full suite; pyproject addopts deselects bench and smoke markers) in the pinned checkout at 828fb31, Python 3.14 venv, no credentials",
+      "exit": 0,
+      "log": "examples/competitor-spike/rival-evidence/logs/open-agent-router-pytest-full.txt",
+      "summary": "4492 passed, 76 skipped, 3 deselected, 40 warnings"
+    },
+    {
+      "cmd": "agent-router init && agent-router advice (HOME in a temp dir; no serve running; no provider credentials)",
+      "exit": 5,
+      "log": "examples/competitor-spike/rival-evidence/logs/open-agent-router-advice-s6.txt",
+      "summary": "init exit 0; advice exit 5: 'gateway unavailable: check that agent-router serve is running' (probe only, not run against the shared fixture)"
+    }
+  ],
+  "scenarios": {
+    "S1": {
+      "status": "source-only",
+      "evidence": "Usage is one latest observation per pool and window, so a second device's report replaces the first instead of adding to it; there is no observer or device field, and the unit of identity is the configured pool, not the account.",
+      "citations": ["src/agent_router/ledger.py:98", "src/agent_router/api.py:374-381"],
+      "observed": {}
+    },
+    "S2": {
+      "status": "source-only",
+      "evidence": "Each window is evaluated on its own and a window at or above its block_at blocks the whole pool, so the 7d window at 96 percent blocks whenever block_at is at or below 0.96; the threshold is per-window configuration.",
+      "citations": ["src/agent_router/service.py:62-63", "src/agent_router/pacing.py:64", "src/agent_router/pacing.py:126-133", "src/agent_router/config_model.py:85"],
+      "observed": {}
+    },
+    "S3": {
+      "status": "not-representable",
+      "evidence": "Admission caps are job counts (max_parallel per route or per pool); there is no grant amount or unit capacity, so eight 20-unit grants against 100 units cannot be stated. The job cap is the nearest mechanism and does not map to units.",
+      "citations": ["src/agent_router/policy.py:226-233", "src/agent_router/config_model.py:115", "src/agent_router/config_model.py:178"],
+      "observed": {}
+    },
+    "S4": {
+      "status": "source-only",
+      "evidence": "With no observation a window is unknown and gets no forecast, which is the honest part; but routing keeps an unknown route as a last-ranked fallback with reason usage_unknown instead of excluding it, and for USD pools with local spend the ledger reports an estimated used share flagged estimated=true.",
+      "citations": ["src/agent_router/ledger.py:39", "src/agent_router/ledger.py:98-100", "src/agent_router/pacing.py:41-64", "src/agent_router/policy.py:386-409", "src/agent_router/ledger.py:190"],
+      "observed": {}
+    },
+    "S5": {
+      "status": "source-only",
+      "evidence": "A stale window is reported unknown rather than available: a rolling window past its duration and a fixed window older than max_age both return unknown; but routing still ranks an unknown route last instead of excluding it, so the invariant holds for status and not for routing. The usage-read stale flag only feeds status output.",
+      "citations": ["src/agent_router/ledger.py:117-119", "src/agent_router/ledger.py:125-133", "src/agent_router/config_model.py:86-92", "src/agent_router/policy.py:386-409", "src/agent_router/usage.py:68-69", "src/agent_router/service.py:280"],
+      "observed": {}
+    },
+    "S6": {
+      "status": "source-only",
+      "evidence": "Route choice reads the running local gateway and fails without it: the advice command prints 'gateway unavailable: check that agent-router serve is running' and exits 5 on a fresh home (recorded in commands). Offline pick with no daemon is therefore not available; behaviour with serve running was not tested.",
+      "citations": ["src/agent_router/cli_jobs.py:32", "src/agent_router/cli_common.py:65", "src/agent_router/client.py:164"],
+      "observed": {}
+    },
+    "S7": {
+      "status": "unsupported",
+      "evidence": "No member or requester identity exists in the pool or job model; reserve is a tier-based percentage per pool, not an owner-scoped reservation. Owner matches in the source are the Windows autostart account and a settings lock owner.",
+      "citations": ["src/agent_router/config_model.py:101-102", "src/agent_router/policy.py:215-222", "src/agent_router/settings_store.py:75"],
+      "observed": {}
+    }
+  }
+}

@@ -1,0 +1,7 @@
+# agentcompass-router @ fd5932cd08777fa9f7d75ece5e72676dd736cda5 (MIT); installed agentcompass 0.7.26 in a Python 3.12 venv
+# command: agentcompass plan --input s6-task.json --dry-run  (HOME and ROUTER_STATE_DIR in a temp dir; no provider credentials)
+# exit: 2
+# stderr: empty
+stage: plan
+source: deterministic_allocator
+decision.action: none
