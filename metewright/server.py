@@ -14,13 +14,20 @@ from metewright.api import (
     availability_response,
     calibration_response,
     disable_seat,
+    entitlement_detail_response,
+    entitlements_response,
     fit_observation,
     forecast_document,
     parse_horizon,
     pick_document,
+    portfolio_events_response,
+    portfolio_members_response,
     probes_document,
+    register_portfolio_entitlement,
+    register_portfolio_member,
     register_seat,
     resolve_identity_key,
+    revoke_entitlement_response,
     seat_consumers_document,
     seat_detail_document,
     validate_annotate_request,
@@ -34,6 +41,7 @@ from metewright.dashboard import render_dashboard
 from metewright.decisions import record_decision
 from metewright.derive import format_time, parse_time, utc_now
 from metewright.metrics import compute_metrics, replay_from_journal
+from metewright.portfolio import caller_principal
 from metewright.security import (
     configured_token,
     read_authorized,
@@ -178,6 +186,7 @@ def make_handler(store, config, config_path=None):
             path_parts = parsed.path.strip("/").split("/")
             series_lookup = len(path_parts) == 5 and path_parts[:2] == ["v1", "seats"] and path_parts[4] == "series"
             seat_lookup = len(path_parts) == 4 and path_parts[:2] == ["v1", "seats"]
+            entitlement_lookup = len(path_parts) == 3 and path_parts[:2] == ["v1", "entitlements"]
             if (
                 parsed.path
                 not in {
@@ -193,10 +202,14 @@ def make_handler(store, config, config_path=None):
                     "/v1/probes",
                     "/v1/metrics",
                     "/v1/allocations",
+                    "/v1/entitlements",
+                    "/v1/portfolio/members",
+                    "/v1/portfolio/events",
                 }
                 and not allocation_lookup
                 and not series_lookup
                 and not seat_lookup
+                and not entitlement_lookup
             ):
                 self._send_json(404, {"error": "not_found"})
                 return
@@ -204,6 +217,32 @@ def make_handler(store, config, config_path=None):
                 self._send_json(401, {"error": "unauthorized"})
                 return
             now = utc_now()
+            tenant_id, member_id = caller_principal(self.headers)
+            if parsed.path == "/v1/entitlements":
+                self._send_json(200, entitlements_response(store, tenant_id, member_id), "private, no-cache")
+                return
+            if entitlement_lookup:
+                entitlement_id = unquote(path_parts[2])
+                document = entitlement_detail_response(store, tenant_id, member_id, entitlement_id)
+                if document is None:
+                    self._send_json(404, {"error": "entitlement_not_found"})
+                    return
+                self._send_json(200, document, "private, no-cache")
+                return
+            if parsed.path == "/v1/portfolio/members":
+                self._send_json(200, portfolio_members_response(store, tenant_id), "private, no-cache")
+                return
+            if parsed.path == "/v1/portfolio/events":
+                write_auth = write_authorization(config, self._credential())
+                if write_auth == "unauthenticated":
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                if write_auth == "forbidden":
+                    self._send_json(403, {"error": "write_forbidden"})
+                    return
+                tenant_filter = query.get("tenant", [None])[0]
+                self._send_json(200, portfolio_events_response(store, tenant_filter), "private, no-cache")
+                return
             if parsed.path == "/v1/calibration":
                 status_code, document = calibration_response(config)
                 self._send_json(status_code, document, "private, no-cache")
@@ -399,12 +438,16 @@ def make_handler(store, config, config_path=None):
         def do_POST(self):
             parsed = urlsplit(self.path)
             allocation_parts = parsed.path.strip("/").split("/")
+            path_parts = allocation_parts
             allocation_action = (
                 allocation_parts[3]
                 if len(allocation_parts) == 4 and allocation_parts[:2] == ["v1", "allocations"]
                 else None
             )
             allocation_post = allocation_action in {"release", "consumption", "fit"}
+            entitlement_revoke = (
+                len(path_parts) == 4 and path_parts[:2] == ["v1", "entitlements"] and path_parts[3] == "revoke"
+            )
             if (
                 parsed.path
                 not in {
@@ -415,8 +458,22 @@ def make_handler(store, config, config_path=None):
                     "/v1/collect",
                 }
                 and not allocation_post
+                and not entitlement_revoke
             ):
                 self._send_json(404, {"error": "not_found"})
+                return
+            if entitlement_revoke:
+                if not self._write_guard():
+                    return
+                tenant_id, member_id = caller_principal(self.headers)
+                entitlement_id = unquote(path_parts[2])
+                response, status_code, error = revoke_entitlement_response(
+                    store, tenant_id, entitlement_id, actor_member_id=member_id
+                )
+                if error is not None:
+                    self._send_json(status_code, error)
+                    return
+                self._send_json(status_code, response, "no-store")
                 return
             if parsed.path == "/v1/observations/annotate":
                 if not self._write_guard():
@@ -602,13 +659,31 @@ def make_handler(store, config, config_path=None):
         @_traced_request
         def do_PUT(self):
             parsed = urlsplit(self.path)
-            if parsed.path not in {"/v1/seats", "/v1/config"}:
+            if parsed.path not in {"/v1/seats", "/v1/config", "/v1/portfolio/members", "/v1/portfolio/entitlements"}:
                 self._send_json(404, {"error": "not_found"})
                 return
             if not self._write_guard():
                 return
             document = self._read_json_body()
             if document is None:
+                return
+            if parsed.path == "/v1/portfolio/members":
+                _, member_id = caller_principal(self.headers)
+                response, status_code, error = register_portfolio_member(store, document, actor_member_id=member_id)
+                if error is not None:
+                    self._send_json(status_code, error)
+                    return
+                self._send_json(status_code, response, "no-store")
+                return
+            if parsed.path == "/v1/portfolio/entitlements":
+                _, member_id = caller_principal(self.headers)
+                response, status_code, error = register_portfolio_entitlement(
+                    store, document, actor_member_id=member_id
+                )
+                if error is not None:
+                    self._send_json(status_code, error)
+                    return
+                self._send_json(status_code, response, "no-store")
                 return
             if parsed.path == "/v1/config":
                 if not isinstance(document, dict):

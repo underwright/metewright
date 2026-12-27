@@ -1123,3 +1123,135 @@ def probes_document() -> dict:
             for agent in AGENTS
         ],
     }
+
+
+# gh-195: portfolio registry helpers. HTTP transport/auth stays in server.py;
+# these functions own validation, scoped visibility, and response shaping.
+def register_portfolio_member(store, document, actor_member_id=None):
+    from metewright.portfolio import validate_member_request
+    from metewright.store import PortfolioConflictError
+
+    errors, normalized = validate_member_request(document)
+    if errors:
+        return None, 422, {"error": "invalid_portfolio_member", "details": errors}
+    existed = store.get_portfolio_member(normalized["tenant_id"], normalized["member_id"]) is not None
+    try:
+        row = store.upsert_portfolio_member(normalized, actor_member_id=actor_member_id)
+    except PortfolioConflictError as exc:
+        return None, 409, {"error": "portfolio_member_conflict", "detail": str(exc)}
+    response = {
+        "schema_version": "metewright.portfolio-member.v1",
+        "status": "updated" if existed else "created",
+        "member": row,
+    }
+    return response, 200 if existed else 201, None
+
+
+def register_portfolio_entitlement(store, document, actor_member_id=None):
+    from metewright.portfolio import validate_entitlement_request
+    from metewright.store import PortfolioConflictError
+
+    errors, normalized = validate_entitlement_request(document)
+    if errors:
+        return None, 422, {"error": "invalid_portfolio_entitlement", "details": errors}
+    owner = store.get_portfolio_member(normalized["tenant_id"], normalized["owner_member_id"])
+    if owner is None:
+        return (
+            None,
+            422,
+            {
+                "error": "invalid_portfolio_entitlement",
+                "details": ["owner_member_id does not identify a registered member in this tenant"],
+            },
+        )
+    if owner.get("status") != "active":
+        return (
+            None,
+            422,
+            {
+                "error": "invalid_portfolio_entitlement",
+                "details": ["owner_member_id is revoked"],
+            },
+        )
+    entitlement_id = normalized["entitlement_id"]
+    tenant_id = normalized["tenant_id"]
+    existed = store.get_portfolio_entitlement(tenant_id, entitlement_id) is not None
+    seat_owner = store.portfolio_entitlement_for_seat(
+        tenant_id, normalized["provider"], normalized.get("account"), normalized["seat"]
+    )
+    if seat_owner is not None and seat_owner.get("entitlement_id") != entitlement_id:
+        return (
+            None,
+            409,
+            {
+                "error": "portfolio_entitlement_conflict",
+                "detail": "provider/account/seat identity is already assigned to another entitlement in this tenant",
+            },
+        )
+    try:
+        row = store.upsert_portfolio_entitlement(normalized, actor_member_id=actor_member_id)
+    except PortfolioConflictError as exc:
+        return None, 409, {"error": "portfolio_entitlement_conflict", "detail": str(exc)}
+    response = {
+        "schema_version": "metewright.entitlement.v1",
+        "status": "updated" if existed else "created",
+        "entitlement": row,
+    }
+    return response, 200 if existed else 201, None
+
+
+def entitlements_response(store, tenant_id, member_id):
+    from metewright.portfolio import visible_entitlements
+
+    members = store.portfolio_members(tenant_id)
+    visible = visible_entitlements(store.portfolio_entitlements(tenant_id), members, tenant_id, member_id)
+    return {
+        "schema_version": "metewright.entitlements.v1",
+        "tenant_id": tenant_id,
+        "caller_member_id": member_id,
+        "count": len(visible),
+        "entitlements": visible,
+    }
+
+
+def entitlement_detail_response(store, tenant_id, member_id, entitlement_id):
+    from metewright.portfolio import can_read_entitlement
+
+    row = store.get_portfolio_entitlement(tenant_id, entitlement_id)
+    if row is None:
+        return None
+    members = store.portfolio_members(tenant_id)
+    if not can_read_entitlement(row, tenant_id, member_id, members):
+        # Private entitlements are indistinguishable from absent ones.
+        return None
+    return {"schema_version": "metewright.entitlement.v1", "entitlement": row}
+
+
+def revoke_entitlement_response(store, tenant_id, entitlement_id, actor_member_id=None):
+    row = store.revoke_portfolio_entitlement(tenant_id, entitlement_id, actor_member_id=actor_member_id)
+    if row is None:
+        return None, 404, {"error": "entitlement_not_found"}
+    return (
+        {
+            "schema_version": "metewright.entitlement-revocation.v1",
+            "status": "revoked",
+            "entitlement": row,
+        },
+        200,
+        None,
+    )
+
+
+def portfolio_members_response(store, tenant_id):
+    return {
+        "schema_version": "metewright.portfolio-members.v1",
+        "tenant_id": tenant_id,
+        "members": store.portfolio_members(tenant_id),
+    }
+
+
+def portfolio_events_response(store, tenant_id=None):
+    return {
+        "schema_version": "metewright.portfolio-events.v1",
+        "events": store.portfolio_events(tenant_id),
+    }

@@ -128,6 +128,25 @@ The v1 surface is intentionally small and orchestrator-neutral:
 - `POST /v1/observations/annotate` — attach an operator note to an existing
   `observation_id` (write-gated); unknown ids return 404. Notes appear on
   `/v1/history` readings.
+- `PUT /v1/portfolio/members` / `PUT /v1/portfolio/entitlements` — write-gated
+  developer-portfolio registry upserts (gh-195). Entitlements carry owner,
+  provider/account/seat identity, plan/scope/model-harness mappings, collection
+  source, windows, renewal/declared cost, resource-pool mappings, collector
+  registrations, and consent/sharing policy. Entitlement records never contain
+  provider credentials, session tokens, cookies, or provider authorization
+  material; credential-like keys are rejected recursively with 422. Duplicate
+  seat enrollment returns 409.
+- `GET /v1/entitlements` and `GET /v1/entitlements/{entitlement_id}` — read-gated,
+  caller-scoped portfolio reads. `X-Metewright-Tenant` and `X-Metewright-Member`
+  are trusted-proxy/local-operator principal assertions (defaulting to the implicit
+  single-user `default` portfolio), not credentials. Private records owned by
+  another member are omitted from lists and return the same 404 as absent records.
+- `POST /v1/entitlements/{entitlement_id}/revoke` — write-gated consent/sharing
+  revocation; the state transition is journaled in the portfolio audit log.
+- `GET /v1/portfolio/members` — read-gated member inventory for the caller tenant.
+- `GET /v1/portfolio/events` — portfolio audit journal. It requires write-scope
+  authorization because events can reveal private entitlement existence. See
+  `docs/portfolio-registry.md`.
 - `GET /v1/quotas` — current per-seat quota windows and derived state from
   journaled evidence (`metewright.quotas.v1`). Rows are the same
   display-oriented lines `metewright quotas` prints; the embedded `status`
@@ -354,8 +373,8 @@ The endpoints use the bearer-auth rules in `docs/security-privacy-baseline.md` w
 auth is configured. The credential may be presented three ways, in precedence order:
 `Authorization: Bearer <token>` header, a `?token=` or `?access_token=` query parameter, or the
 `metewright_token` cookie (set by the dashboard's "Use token" button; `SameSite=Lax`, one year).
-`POST /v1/observations`, `POST /v1/collect`, lease-requested picks, allocation release, and consumption reports require write
-authorization; reads and non-mutating `POST /v1/pick` require read or write authorization when
+`POST /v1/observations`, `POST /v1/collect`, portfolio registry mutations/revocations, lease-requested picks, allocation release, and consumption reports require write
+authorization; portfolio audit events also require write authorization even though they are read with GET. Reads and non-mutating `POST /v1/pick` require read or write authorization when
 `service.auth.read_env` is configured, and are unauthenticated otherwise. Availability responses are private and cacheable only inside
 the evidence freshness window; mutation and pick responses are not cacheable.
 
@@ -366,4 +385,5 @@ python scripts/validate_api.py
 python scripts/validate_credit_expiry.py # credit expiry/evaporation (gh-154)
 python scripts/validate_series_api.py   # series/snapshots/history/seats (gh-110)
 python scripts/validate_seat_crud.py    # seat registry CRUD + annotations (gh-111)
+python scripts/validate_portfolio_registry.py # portfolio registry/scoped reads (gh-195)
 ```

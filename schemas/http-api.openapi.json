@@ -21,7 +21,7 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Read or write credential for reads and non-mutating pick; write credential required for POST /v1/observations, lease-requested pick, allocation release, and consumption reports. Required whenever service auth is configured."
+        "description": "Read or write credential for reads and non-mutating pick; write credential required for POST /v1/observations, lease-requested pick, allocation release, and consumption reports. Required whenever service auth is configured. Portfolio registry mutations and audit reads require write authorization."
       }
     },
     "schemas": {
@@ -1040,6 +1040,462 @@
             "maximum": 7776000,
             "description": "Freshness horizon; stale_after = observed_at + ttl (default 7 days). Stale signals stop influencing pick ranking."
           }
+        }
+      },
+      "PortfolioPolicy": {
+        "type": "object",
+        "required": [
+          "mode",
+          "state"
+        ],
+        "properties": {
+          "mode": {
+            "enum": [
+              "private",
+              "view_only_bands",
+              "assignable",
+              "shared_pool"
+            ]
+          },
+          "state": {
+            "enum": [
+              "enabled",
+              "revoked"
+            ]
+          },
+          "human_only": {
+            "type": "boolean"
+          },
+          "advisory_only": {
+            "type": "boolean"
+          },
+          "personal_reserved_percent": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "personal_reserved_schedule": {},
+          "shared_with_member_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "PortfolioPool": {
+        "type": "object",
+        "required": [
+          "pool_id",
+          "scope"
+        ],
+        "properties": {
+          "pool_id": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "renewal": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "declared_cost": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "PortfolioCollector": {
+        "type": "object",
+        "required": [
+          "registration_id"
+        ],
+        "properties": {
+          "registration_id": {
+            "type": "string"
+          },
+          "owner_member_id": {
+            "type": "string"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "probe": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "active",
+              "paused",
+              "revoked"
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "PortfolioMember": {
+        "type": "object",
+        "required": [
+          "member_id"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.portfolio-member.v1"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "member_id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "member",
+              "service_principal"
+            ]
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "active",
+              "revoked"
+            ]
+          },
+          "metadata": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true,
+        "description": "Portfolio member or service principal. tenant_id, kind, and status are normalized with defaults when omitted. Credential-like keys are rejected anywhere in the document."
+      },
+      "PortfolioEntitlement": {
+        "type": "object",
+        "required": [
+          "entitlement_id",
+          "provider",
+          "seat"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.entitlement.v1"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "entitlement_id": {
+            "type": "string"
+          },
+          "owner_member_id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seat": {
+            "type": "string"
+          },
+          "plan": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "ownership_type": {
+            "enum": [
+              "personal",
+              "assigned",
+              "org_shared",
+              "service"
+            ]
+          },
+          "status": {
+            "enum": [
+              "active",
+              "revoked"
+            ]
+          },
+          "authorized_scope": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "permitted_execution_identities": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "model_harness_mappings": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "collection_source": {
+            "type": "object"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "renewal": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "declared_cost": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "policy": {
+            "$ref": "#/components/schemas/PortfolioPolicy"
+          },
+          "pools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortfolioPool"
+            }
+          },
+          "collectors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortfolioCollector"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true,
+        "description": "Portfolio entitlement. tenant_id and owner_member_id default to the implicit single-user portfolio; ownership/status/policy/pools/collectors are normalized with defaults when omitted. Credential-like keys are rejected recursively."
+      },
+      "PortfolioMemberUpsertResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "status",
+          "member"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.portfolio-member.v1"
+          },
+          "status": {
+            "enum": [
+              "created",
+              "updated"
+            ]
+          },
+          "member": {
+            "$ref": "#/components/schemas/PortfolioMember"
+          }
+        }
+      },
+      "PortfolioEntitlementUpsertResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "status",
+          "entitlement"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.entitlement.v1"
+          },
+          "status": {
+            "enum": [
+              "created",
+              "updated"
+            ]
+          },
+          "entitlement": {
+            "$ref": "#/components/schemas/PortfolioEntitlement"
+          }
+        }
+      },
+      "EntitlementsResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "tenant_id",
+          "caller_member_id",
+          "count",
+          "entitlements"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.entitlements.v1"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "caller_member_id": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "entitlements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortfolioEntitlement"
+            }
+          }
+        }
+      },
+      "EntitlementResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "entitlement"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.entitlement.v1"
+          },
+          "entitlement": {
+            "$ref": "#/components/schemas/PortfolioEntitlement"
+          }
+        }
+      },
+      "PortfolioMembersResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "tenant_id",
+          "members"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.portfolio-members.v1"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortfolioMember"
+            }
+          }
+        }
+      },
+      "PortfolioEventsResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "events"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.portfolio-events.v1"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "EntitlementRevocationResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "status",
+          "entitlement"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.entitlement-revocation.v1"
+          },
+          "status": {
+            "const": "revoked"
+          },
+          "entitlement": {
+            "$ref": "#/components/schemas/PortfolioEntitlement"
+          }
+        }
+      }
+    },
+    "parameters": {
+      "PortfolioTenantHeader": {
+        "name": "X-Metewright-Tenant",
+        "in": "header",
+        "required": false,
+        "description": "Tenant principal assertion supplied by the local operator or trusted proxy; defaults to default.",
+        "schema": {
+          "type": "string",
+          "default": "default"
+        }
+      },
+      "PortfolioMemberHeader": {
+        "name": "X-Metewright-Member",
+        "in": "header",
+        "required": false,
+        "description": "Member principal assertion supplied by the local operator or trusted proxy; defaults to the implicit default member. Not a credential.",
+        "schema": {
+          "type": "string",
+          "default": "default"
         }
       }
     }
@@ -4212,6 +4668,395 @@
             "bearerAuth": []
           }
         ]
+      }
+    },
+    "/v1/portfolio/members": {
+      "put": {
+        "operationId": "upsertPortfolioMember",
+        "summary": "Register or update a portfolio member/service principal (write-gated, gh-195)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PortfolioMemberHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PortfolioMember"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Member updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioMemberUpsertResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Member created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioMemberUpsertResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid member document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listPortfolioMembers",
+        "summary": "List portfolio members in the caller tenant (read-gated, gh-195)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PortfolioTenantHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Portfolio members",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioMembersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/portfolio/entitlements": {
+      "put": {
+        "operationId": "upsertPortfolioEntitlement",
+        "summary": "Register or update an owned entitlement with pools, collectors, and sharing policy (write-gated, gh-195)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PortfolioMemberHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PortfolioEntitlement"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Entitlement updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioEntitlementUpsertResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Entitlement created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioEntitlementUpsertResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "seat identity already assigned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid entitlement document or unknown owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/entitlements": {
+      "get": {
+        "operationId": "listVisibleEntitlements",
+        "summary": "List only entitlements the caller principal may read (read-gated, gh-195)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PortfolioTenantHeader"
+          },
+          {
+            "$ref": "#/components/parameters/PortfolioMemberHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped entitlement list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntitlementsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/entitlements/{entitlement_id}": {
+      "get": {
+        "operationId": "getVisibleEntitlement",
+        "summary": "Read one entitlement when permitted; private records are indistinguishable from absence (read-gated, gh-195)",
+        "parameters": [
+          {
+            "name": "entitlement_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/PortfolioTenantHeader"
+          },
+          {
+            "$ref": "#/components/parameters/PortfolioMemberHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Entitlement detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntitlementResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found or not visible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/entitlements/{entitlement_id}/revoke": {
+      "post": {
+        "operationId": "revokePortfolioEntitlement",
+        "summary": "Revoke consent/sharing and mark an entitlement revoked (write-gated, gh-195)",
+        "parameters": [
+          {
+            "name": "entitlement_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/PortfolioTenantHeader"
+          },
+          {
+            "$ref": "#/components/parameters/PortfolioMemberHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Entitlement revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntitlementRevocationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "entitlement not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/portfolio/events": {
+      "get": {
+        "operationId": "listPortfolioEvents",
+        "summary": "Portfolio audit journal; requires write-scope authorization because audit events can reveal private entitlement existence (gh-195)",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Portfolio events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioEventsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     }
   }

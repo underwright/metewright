@@ -47,6 +47,7 @@ source = [
   "metewright.store",
   "metewright.security",
   "metewright.validation",
+  "metewright.portfolio",
   "metewright.derive",
   "metewright.ingest",
   "metewright.service",

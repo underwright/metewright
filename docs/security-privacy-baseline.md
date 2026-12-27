@@ -23,6 +23,11 @@ Actors and trust boundaries:
   untrusted until authenticated.
 - **Manual operators** can attest state through the local CLI or an authorized write client. Operator
   power does not bypass schema validation, redaction, or idempotency checks.
+- **Portfolio members** are ownership principals used for entitlement visibility. The service accepts
+  `X-Metewright-Tenant` / `X-Metewright-Member` as principal assertions from the local operator or a
+  trusted authenticating proxy. They are not credentials; a remote proxy must strip client-supplied
+  values and re-add authenticated ones. Bearer authorization still governs whether the request may use
+  the service at all.
 - **Network attackers** may scan exposed ports, replay captured bearer headers, submit oversized or
   malformed bodies, probe error handling, or attempt to use Metewright as a credential drop.
 
@@ -35,8 +40,9 @@ Primary threats:
 5. accidental exposure caused by binding beyond localhost;
 6. privacy-preserving retention conflicts with the append-only journal.
 
-Out of scope for v1: multi-user role management, organization policy, audit identity beyond client
-class, secret rotation automation, and direct TLS termination inside the Python service.
+Out of scope for v1: full multi-user role management, organization policy, secret rotation
+automation, and direct TLS termination inside the Python service. The portfolio registry adds a
+narrow tenant/member ownership and consent boundary, but it is not a general RBAC system.
 
 ## Credential boundary
 
@@ -84,8 +90,9 @@ HTTP API authorization:
   one unauthenticated UI exception when read auth is configured and must never embed fleet data in that mode;
 - read endpoints, allocation lookup, and non-mutating advisory picks require
   `Authorization: Bearer <read-or-write-credential>` only when `read_env` is configured;
-- `POST /v1/observations`, `POST /v1/collect`, lease-requested picks, allocation release, and consumption reports require
-  `Authorization: Bearer <write-credential>` when auth is configured because they mutate capacity state;
+- `POST /v1/observations`, `POST /v1/collect`, portfolio registry mutations/revocations, lease-requested picks, allocation release, and consumption reports require
+  `Authorization: Bearer <write-credential>` when auth is configured because they mutate capacity or registry state;
+  `GET /v1/portfolio/events` also requires write authorization because audit events can reveal private entitlement existence;
 - missing or malformed write auth returns `401`; a valid read-only credential used for a write returns `403`.
 
 Loopback-only deployments with no credentials configured retain the local-machine trust boundary: any
