@@ -21,9 +21,22 @@ The probe interface in `metewright/probes.py` has four lifecycle pieces:
    the observation schema before writing it to the append-only journal.
 
 Every collection also emits a `collector_health` observation containing probe
-name, probe version, status, error class, cost class, and duration. A dead or
-misconfigured probe therefore produces explicit failure/unknown evidence and
-freshness metadata rather than silently implying availability.
+name, probe version, status, error class, cost class, duration, and source-trust
+support labels. A dead or misconfigured probe therefore produces explicit
+failure/unknown evidence and freshness metadata rather than silently implying
+availability. An adapter-failure health row (`misconfigured`,
+`provider_error`, `aborted_or_timeout`, or `unknown`) is an invalidation
+watermark: older same-source affirmative capacity evidence is excluded immediately instead
+of coasting green until `stale_after`, and a later health success alone does
+not resurrect it. Fresh post-failure capacity evidence is required; while no
+such evidence exists, the degraded source is visible in snapshots. The full
+support matrix, decision classes, reconciliation rule, and Copilot authorization
+note are in [`docs/source-trust.md`](source-trust.md).
+
+Every shipped probe's `metewright/agents.json` manifest entry must carry a
+complete `source_trust` object. Manifest validation fails when it is absent or
+incomplete, so a new probe cannot silently enter the fleet as unclassified
+evidence.
 
 `metewright collect` runs one iteration by default. `--iterations` and
 `--interval-seconds` provide simple polling. Probe implementations receive a

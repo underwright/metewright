@@ -8,6 +8,8 @@ expectations. Adding an agent = manifest entry + probe class, nothing else.
 import json
 from importlib.resources import files
 
+from metewright.source_trust import validate_source_trust_entry
+
 REQUIRED_FIELDS = {"provider", "probe", "probe_class", "harness"}
 
 
@@ -38,6 +40,7 @@ def validate_manifest(agents: list[dict]) -> list[str]:
         for flag in agent.get("cli_flags") or []:
             if "name" not in flag:
                 errors.append(f"{path}: cli_flags entry missing 'name'")
+        errors.extend(f"{path}: {error}" for error in validate_source_trust_entry(agent))
     return errors
 
 

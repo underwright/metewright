@@ -24,6 +24,7 @@ from metewright.predict import WINDOW as BURN_WINDOW
 from metewright.predict import analyze_burn_rate
 from metewright.registry import AGENTS
 from metewright.service import max_concurrency_for, seat_concurrency_fallback, seat_config_map
+from metewright.source_trust import support_summary
 from metewright.store import ANY_ACCOUNT, LeaseUnavailableError
 
 MODEL_TIERS = {"light": 1, "medium": 2, "heavy": 3}
@@ -959,6 +960,8 @@ def pick_document(store, config, request, now):
                 "active_lease_count": len(reservations),
                 "unquantified_active_lease_count": reservation["unquantified"],
                 "quota_state": snapshot["quota_state"],
+                "strict_evidence": snapshot["strict_evidence"],
+                "degraded_sources": snapshot["degraded_sources"],
                 "session_headroom": concurrency["session_headroom"],
                 "session_limit": concurrency["limit"],
                 "session_active": concurrency["active"],
@@ -1113,6 +1116,9 @@ def probes_document() -> dict:
                 "provider": agent["provider"],
                 "harness": agent.get("harness"),
                 "option_keys": sorted(set(agent.get("option_keys") or ()) | COMMON_PROBE_OPTION_KEYS),
+                "support": support_summary(agent["probe"]),
+                "support_class": agent["source_trust"]["decision_class"],
+                "verified_at": agent["source_trust"]["verified_at"],
             }
             for agent in AGENTS
         ],

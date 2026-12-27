@@ -23,6 +23,7 @@ from metewright.derive import FAILURE_STATES
 from metewright.registry import PROBE_CLASSES
 from metewright.reset_times import extract_reset_at
 from metewright.security import redact_text
+from metewright.source_trust import support_summary
 
 log = logging.getLogger(__name__)
 
@@ -2067,29 +2068,35 @@ class CliStatusProbe(Probe):
 
     def collect(self, options: dict) -> ProbeResult:
         started = time.monotonic()
-        try:
-            api_obs = self._api_quota(options)
-            if api_obs:
-                return ProbeResult(api_obs, "ok", None, "api-quota", elapsed_ms(started))
-        except ApiAuthError as exc:
-            obs = _seat_state_obs(options, self.name, "expired", str(exc))
-            return ProbeResult([obs], "ok", None, "api-quota", elapsed_ms(started))
-        except Exception as exc:
-            if options.get(self.name.replace("-", "_") + "_api_recorded_response"):
-                return ProbeResult(
-                    [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
-                    "error",
-                    "provider_error",
-                    redact_text(str(exc)),
-                    elapsed_ms(started),
-                )
-            log.warning("%s api quota path failed; falling back to cli status: %s", self.name, exc)
-        try:
-            cli_obs = self._cli_quota(options)
-            if cli_obs:
-                return ProbeResult(cli_obs, "ok", None, "cli-quota", elapsed_ms(started))
-        except Exception as exc:
-            log.warning("%s cli quota path failed; falling back to cli status: %s", self.name, exc)
+        base = self.name.replace("-", "_")
+        status_fixture = options.get(base + "_recorded_response") or options.get("probe_recorded_response")
+        api_fixture = options.get(base + "_api_recorded_response")
+        cli_fixture = options.get(base + "_cli_recorded_response")
+        if not status_fixture or api_fixture:
+            try:
+                api_obs = self._api_quota(options)
+                if api_obs:
+                    return ProbeResult(api_obs, "ok", None, "api-quota", elapsed_ms(started))
+            except ApiAuthError as exc:
+                obs = _seat_state_obs(options, self.name, "expired", str(exc))
+                return ProbeResult([obs], "ok", None, "api-quota", elapsed_ms(started))
+            except Exception as exc:
+                if api_fixture:
+                    return ProbeResult(
+                        [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
+                        "error",
+                        "provider_error",
+                        redact_text(str(exc)),
+                        elapsed_ms(started),
+                    )
+                log.warning("%s api quota path failed; falling back to cli status: %s", self.name, exc)
+        if not status_fixture or cli_fixture:
+            try:
+                cli_obs = self._cli_quota(options)
+                if cli_obs:
+                    return ProbeResult(cli_obs, "ok", None, "cli-quota", elapsed_ms(started))
+            except Exception as exc:
+                log.warning("%s cli quota path failed; falling back to cli status: %s", self.name, exc)
         try:
             recorded_key = self.name.replace("-", "_") + "_recorded_response"
             recorded = options.get(recorded_key) or options.get("probe_recorded_response")
@@ -3137,27 +3144,33 @@ class GrokUsageProbe(ApiQuotaCliProbe):
     def collect(self, options: dict) -> ProbeResult:
         started = time.monotonic()
         self._cli_quota_attempted = False
+        base = self.name.replace("-", "_")
+        status_fixture = options.get(base + "_recorded_response") or options.get("probe_recorded_response")
+        api_fixture = options.get(base + "_api_recorded_response")
+        cli_fixture = options.get(base + "_cli_recorded_response")
         api_obs = None
-        try:
-            api_obs = self._api_quota(options)
-        except ApiAuthError as exc:
-            obs = _seat_state_obs(options, self.name, "expired", str(exc))
-            return ProbeResult([obs], "ok", None, "api-quota", elapsed_ms(started))
-        except Exception as exc:
-            if options.get(self._api_recorded_key()):
-                return ProbeResult(
-                    [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
-                    "error",
-                    "provider_error",
-                    redact_text(str(exc)),
-                    elapsed_ms(started),
-                )
-            log.warning("%s api quota path failed; trying cli usage: %s", self.name, exc)
+        if not status_fixture or api_fixture:
+            try:
+                api_obs = self._api_quota(options)
+            except ApiAuthError as exc:
+                obs = _seat_state_obs(options, self.name, "expired", str(exc))
+                return ProbeResult([obs], "ok", None, "api-quota", elapsed_ms(started))
+            except Exception as exc:
+                if api_fixture:
+                    return ProbeResult(
+                        [failure_observation(options, self.name, "provider_error", redact_text(str(exc)))],
+                        "error",
+                        "provider_error",
+                        redact_text(str(exc)),
+                        elapsed_ms(started),
+                    )
+                log.warning("%s api quota path failed; trying cli usage: %s", self.name, exc)
         cli_obs = None
-        try:
-            cli_obs = self._cli_quota(options)
-        except Exception as exc:
-            log.warning("%s cli usage path failed: %s", self.name, exc)
+        if not status_fixture or cli_fixture:
+            try:
+                cli_obs = self._cli_quota(options)
+            except Exception as exc:
+                log.warning("%s cli usage path failed: %s", self.name, exc)
         windows = []
         methods = []
         for source, method in ((api_obs, "api-quota"), (cli_obs, "cli-quota")):
@@ -3844,6 +3857,8 @@ def health_observation(options: dict, probe: Probe, result: ProbeResult) -> dict
                 "status": result.status,
                 "error_class": result.error_class,
                 "cost_class": probe.cost_class,
+                "support_class": support_summary(probe.name)["decision_class"],
+                "support_verified_at": support_summary(probe.name)["verified_at"],
                 "duration_ms": result.duration_ms,
                 "detail": result.detail[:300],
             },

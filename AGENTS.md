@@ -26,7 +26,7 @@ availability.
 | --- | --- | --- | --- |
 | Fleet status | `metewright status` | `GET /v1/status` | `quota_status()` |
 | One seat's availability | `metewright availability --provider P --seat S [--account A]` | `GET /v1/availability?provider=&seat=` | `quota_status(provider, seat, account?)` |
-| List probes/providers + discovery | `metewright probes` | `GET /v1/probes` | — |
+| List probes/providers + discovery/source-trust labels | `metewright probes` | `GET /v1/probes` | — |
 | Current quota windows | `metewright quotas` | `GET /v1/quotas` | `current_quotas()` |
 | Collect on demand | `metewright collect`, `metewright monitor` | `POST /v1/collect` (write) | `collect_now(probe?)` |
 | Seat-state transition alerts | config `alerts` block (opt-in; `sinks`, `webhook`, `transitions`, `cooldown_seconds`) — fires on `expired`/`exhausted`/`disabled` and `recovered` (alert state → `available` or `constrained`); see `docs/alerts.md` | emissions journaled as `alert_emit` → `GET /v1/history`, shipped fleets included | — |
@@ -56,7 +56,7 @@ availability.
 metewright availability --provider claude --seat primary
 
 # What providers/probes exist, and are they discoverable on this host?
-metewright probes            # JSON: name, cost_class, discovery.available + detail
+metewright probes            # JSON: name, cost_class, support_class, verified_at, discovery
 
 # Whole fleet at a glance, and current quota windows
 metewright status
@@ -102,6 +102,7 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | `dashboard.md` | dashboard views and behavior |
 | `mcp-tools.md` | MCP tools, transports, auth |
 | `collector-framework.md` | probe contract, `agents.json` manifest, adding probes |
+| `source-trust.md` | per-probe decision classes, freshness/reconciliation, adapter degradation, Copilot authorization note |
 | `quota-collection-research.md` | why the probe set looks the way it does |
 | `codex-provider.md`, `copilot-provider.md`, `muse-code-provider.md` | provider-specific probe notes |
 | `alerts.md` | seat-state transition alerts: classes, config, sinks, payload, retry |

@@ -213,6 +213,8 @@ def status_document(store, config: dict) -> dict:
             "identity": {"provider": provider, "account": account, "seat": seat},
             "state": state_value,
             "quota_state": snapshot["quota_state"],
+            "strict_evidence": snapshot["strict_evidence"],
+            "degraded_sources": snapshot["degraded_sources"],
             "constraint": snapshot["constraint"],
             "concurrency": snapshot["concurrency"],
             "reset_at": snapshot["reset_at"]["value"],

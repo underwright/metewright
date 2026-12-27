@@ -357,6 +357,16 @@
       "enum": ["available", "constrained", "exhausted", "expired", "disabled", "unknown"],
       "description": "Seat state before the concurrency floor (quota/failure/seat_state/rate-limit derivation). Differs from state.value only when constraint is set."
     },
+    "strict_evidence": {
+      "$ref": "#/$defs/strictEvidence",
+      "description": "Whether the selected fresh evidence is matrix strict-capable. Advisory-only, display-only, stale, conflicting, manual, inferred, foreign, or unregistered evidence is refused for strict admission; this label does not change the advisory state value."
+    },
+    "degraded_sources": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true,
+      "description": "Probe sources with adapter-failure-invalidated older same-source capacity evidence and no fresh post-failure same-source capacity evidence. The failure watermark is not cleared by health success alone."
+    },
     "credits": {
       "type": "array",
       "description": "Latest reading per credit pool. expires_at is when unspent credit capacity disappears; it is deliberately separate from quota reset_at, which is when window capacity returns.",
@@ -431,6 +441,10 @@
           },
           "provenance": {
             "$ref": "#/$defs/provenance"
+          },
+          "source_trust": {
+            "$ref": "#/$defs/sourceTrustLabel",
+            "description": "Source-trust matrix label for the provenance source of this signal."
           },
           "observed_at": {
             "type": "string",
@@ -601,6 +615,27 @@
           "type": "string",
           "description": "Optional sanitized detail about collection method. Must not contain credentials or secret-bearing raw output."
         }
+      }
+    },
+    "sourceTrustLabel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision_class", "strict_eligible", "verified_at"],
+      "properties": {
+        "decision_class": {"enum": ["strict-capable", "advisory-only", "display-only", "unregistered", "non-probe"]},
+        "strict_eligible": {"type": "boolean"},
+        "verified_at": {"type": ["string", "null"], "format": "date"}
+      }
+    },
+    "strictEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["strict_eligible", "decision_class", "reason"],
+      "properties": {
+        "strict_eligible": {"type": "boolean"},
+        "decision_class": {"type": ["string", "null"], "enum": ["strict-capable", "advisory-only", "display-only", "unregistered", "non-probe", "none", null]},
+        "verified_at": {"type": ["string", "null"], "format": "date"},
+        "reason": {"type": "string", "minLength": 1}
       }
     }
   }

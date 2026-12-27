@@ -196,6 +196,9 @@ jobs:
       - name: Run agent-manifest validation harness
         run: python scripts/validate_agent_manifest.py
 
+      - name: Run source-trust validation harness
+        run: python scripts/validate_source_trust.py
+
       - name: Run config-api validation harness
         run: python scripts/validate_config_api.py
 

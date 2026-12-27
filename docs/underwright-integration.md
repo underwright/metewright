@@ -51,7 +51,8 @@ identity (account defaults to `default`). To enumerate them:
   including each seat's `node`, `harness`, and `probes[]` bindings. Read-gated.
 - `GET /v1/status` — compact fleet rows (same identities + derived state).
 - `GET /v1/probes` (`metewright.probes.v1`) — the provider/probe inventory;
-  which harnesses have collectors, not which seats exist.
+  which harnesses have collectors, not which seats exist, plus source-trust
+  `support_class`/`verified_at` labels (`docs/source-trust.md`).
 - CLI: `metewright status` / `metewright probes`; MCP: `quota_status()`,
   `current_quotas()`.
 

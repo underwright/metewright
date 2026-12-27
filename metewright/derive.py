@@ -9,6 +9,7 @@ from metewright.evidence import CREDIT_SIGNAL_TYPE, capacity_signal_key, scan_ob
 from metewright.evidence import METERED_SIGNAL_TYPES as METERED_SIGNAL_TYPES
 from metewright.evidence import capacity_reading as capacity_reading
 from metewright.predict import analyze_burn_rate
+from metewright.source_trust import ADAPTER_FAILURE_CLASSES, signal_trust_label, strict_evidence_assessment
 
 FAILURE_STATES = {
     "quota_exhausted": "exhausted",
@@ -23,6 +24,7 @@ FAILURE_STATES = {
 CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
 PROVENANCE_PRECEDENCE = {
     "official-api": 5,
+    "functional": 4,
     "probe": 4,
     "manual": 3,
     "observed-failure": 2,
@@ -277,10 +279,45 @@ def derive_state(observations, now: datetime, _scan=None):
     return _apply_rate_limit_floor(derived, observations, now)
 
 
+def _adapter_failures_by_source(scan):
+    """Latest adapter-failure health row per probe.
+
+    Evidence-bearing provider failures (`auth_expired`, quota/credit/rate
+    states) remain ordinary capacity evidence. Adapter failures are different:
+    a broken/misconfigured collector cannot affirm the old reading it failed to
+    refresh. The failure is an invalidation watermark: older same-source
+    capacity evidence is excluded permanently rather than coasting green until
+    stale_after, and a later health success alone does not resurrect it — only
+    fresh post-failure capacity evidence can support the seat again.
+    """
+    latest_failures = {}
+    for row in scan.rows:
+        if row.type != "collector_health":
+            continue
+        facts = row.facts
+        if facts.get("status") == "ok" or facts.get("error_class") not in ADAPTER_FAILURE_CLASSES:
+            continue
+        source = row.observation.get("provenance", {}).get("source") or facts.get("probe")
+        if not source:
+            continue
+        incumbent = latest_failures.get(source)
+        if incumbent is None or row.observed_at >= incumbent.observed_at:
+            latest_failures[source] = row
+    return latest_failures
+
+
 def _derive_capacity_state(observations, now: datetime, _scan=None):
     # `_scan` is internal: callers deriving several documents from the same
     # rows pass the one-pass annotation to avoid re-walking the journal.
     scan = _scan if _scan is not None else scan_observations(observations)
+    adapter_failures = _adapter_failures_by_source(scan)
+    invalidated_sources = set()
+    refreshed_sources = set()
+
+    def finish(result):
+        degraded_sources = invalidated_sources - refreshed_sources
+        return {**result, "degraded_sources": sorted(degraded_sources)}
+
     candidates = []
     for row in scan.capacity_rows:
         observation = row.observation
@@ -288,7 +325,19 @@ def _derive_capacity_state(observations, now: datetime, _scan=None):
         stale_after = row.stale_after
         if observed_at - now > CLOCK_SKEW_TOLERANCE or now > stale_after:
             continue
+        source = observation.get("provenance", {}).get("source")
+        failure = adapter_failures.get(source)
         state, reset_at = observation_state(observation, now)
+        rate_evidence = observation["signal"]["type"] == "rate_limit" or (
+            observation["signal"]["type"] == "failure_observation"
+            and observation["signal"].get("facts", {}).get("error_class") == "rate_limited"
+        )
+        invalidatable = state == "available" or (state == "constrained" and not rate_evidence)
+        if failure is not None and observed_at <= failure.observed_at and invalidatable:
+            invalidated_sources.add(source)
+            continue
+        if failure is not None and observed_at > failure.observed_at:
+            refreshed_sources.add(source)
         if state in {"constrained", "exhausted"} and reset_at is not None:
             if parse_time(reset_at, "facts.reset_at") <= now:
                 continue
@@ -303,25 +352,29 @@ def _derive_capacity_state(observations, now: datetime, _scan=None):
             }
         )
     if not candidates:
-        return {"state": "unknown", "reset_at": None, "basis": None, "selected": None, "conflict": False}
+        return finish({"state": "unknown", "reset_at": None, "basis": None, "selected": None, "conflict": False})
     gate = _credit_gate(candidates, now)
     if gate is not None:
-        return {
-            "state": gate["state"],
-            "reset_at": None,
-            "basis": gate["basis"],
-            "selected": gate["observation"],
-            "conflict": False,
-        }
+        return finish(
+            {
+                "state": gate["state"],
+                "reset_at": None,
+                "basis": gate["basis"],
+                "selected": gate["observation"],
+                "conflict": False,
+            }
+        )
     budget_constraint = _cost_budget_constraint(candidates)
     if budget_constraint is not None and budget_constraint["state"] == "exhausted":
-        return {
-            "state": "exhausted",
-            "reset_at": budget_constraint["reset_at"],
-            "basis": budget_constraint["basis"],
-            "selected": budget_constraint["observation"],
-            "conflict": False,
-        }
+        return finish(
+            {
+                "state": "exhausted",
+                "reset_at": budget_constraint["reset_at"],
+                "basis": budget_constraint["basis"],
+                "selected": budget_constraint["observation"],
+                "conflict": False,
+            }
+        )
     # An observation that resolves to `unknown` is absence of evidence — a
     # probe that couldn't measure (transient API failure, a status surface
     # with no quota view) must not mask fresh affirmative readings. Unknown
@@ -339,13 +392,15 @@ def _derive_capacity_state(observations, now: datetime, _scan=None):
         for item in strongest_candidates:
             key = capacity_signal_key(item["observation"]["signal"])
             if state_by_key.setdefault(key, item["state"]) != item["state"]:
-                return {
-                    "state": "unknown",
-                    "reset_at": None,
-                    "basis": None,
-                    "selected": None,
-                    "conflict": True,
-                }
+                return finish(
+                    {
+                        "state": "unknown",
+                        "reset_at": None,
+                        "basis": None,
+                        "selected": None,
+                        "conflict": True,
+                    }
+                )
         strongest_candidates = _collapse_disagreement(strongest_candidates, now)
     selected = min(strongest_candidates, key=lambda item: _selection_key(item, now))
     if (
@@ -353,13 +408,15 @@ def _derive_capacity_state(observations, now: datetime, _scan=None):
         and STATE_RESTRICTION[budget_constraint["state"]] < STATE_RESTRICTION[selected["state"]]
     ):
         selected = budget_constraint
-    return {
-        "state": selected["state"],
-        "reset_at": selected["reset_at"],
-        "basis": selected["basis"],
-        "selected": selected["observation"],
-        "conflict": False,
-    }
+    return finish(
+        {
+            "state": selected["state"],
+            "reset_at": selected["reset_at"],
+            "basis": selected["basis"],
+            "selected": selected["observation"],
+            "conflict": False,
+        }
+    )
 
 
 def _cost_budget_constraint(candidates):
@@ -930,6 +987,7 @@ def snapshot_document(identity, observations, now: datetime, concurrency_fallbac
     for row in latest_rows(scan):
         observation = row.observation
         signal = row.signal
+        support = signal_trust_label(observation)
         signals.append(
             {
                 "type": signal["type"],
@@ -939,6 +997,11 @@ def snapshot_document(identity, observations, now: datetime, concurrency_fallbac
                 "provenance": observation["provenance"],
                 "observed_at": observation["observed_at"],
                 "stale_after": observation["stale_after"],
+                "source_trust": {
+                    "decision_class": support["decision_class"],
+                    "strict_eligible": support["strict_eligible"],
+                    "verified_at": support["verified_at"],
+                },
             }
         )
     selected = derived["selected"]
@@ -969,6 +1032,13 @@ def snapshot_document(identity, observations, now: datetime, concurrency_fallbac
         availability = {"at": None, "basis": "session_ceiling"}
     else:
         availability = availability_projection(observations, now, _scan=scan)
+    strict_evidence = strict_evidence_assessment(selected)
+    if derived["conflict"]:
+        strict_evidence = {
+            "strict_eligible": False,
+            "decision_class": strict_evidence.get("decision_class"),
+            "reason": "conflicting same-scope authoritative evidence",
+        }
     provider, account, seat = identity
     return {
         "schema_version": "metewright.snapshot.v1",
@@ -993,6 +1063,8 @@ def snapshot_document(identity, observations, now: datetime, concurrency_fallbac
             "stale_after": state_stale_after,
         },
         "quota_state": derived["state"],
+        "strict_evidence": strict_evidence,
+        "degraded_sources": derived.get("degraded_sources", []),
         "constraint": "concurrency" if seat_state != derived["state"] else None,
         "concurrency": concurrency,
         "windows": quota_windows_document(observations, now, _scan=scan),
