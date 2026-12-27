@@ -181,7 +181,9 @@ The v1 derivation rules are intentionally simple and auditable:
    is terminal unless newer credit evidence appears.
 5. Among remaining candidates, the newest `observed_at` wins.
 6. If multiple observations share that newest timestamp, provenance precedence
-   is: `official-api` > `probe` > `manual` > `observed-failure` > `inferred`.
+   is: `official-api` > `probe`/`functional` > `manual` > `observed-failure` >
+   `inferred`. Functional canaries share the probe tier so a direct canary does
+   not silently outrank same-time quota evidence; disagreement is conflict.
 7. If the strongest observations at that timestamp disagree about state, the
    result is `unknown` with no reset or basis. Conflicting evidence is never
    averaged or hidden.

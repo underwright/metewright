@@ -19,6 +19,23 @@ uses to render quota state. The probe feature-detects response fields instead
 of assuming a versioned schema, and treats unexpected shapes as
 `provider_error` rather than inventing availability.
 
+## Authorization and stability review
+
+The authorization basis currently recorded for the probe is narrow: the
+operator already owns the GitHub/Copilot user token in the harness environment,
+and the probe uses it read-only against the same endpoint the Copilot client
+uses. That is not a documented public third-party API authorization. The
+source-trust matrix therefore classifies Copilot evidence as **advisory-only**;
+strict admission must not rely on it for a required constraint.
+
+The endpoint's stability risk is high because GitHub may rate-limit, change, or
+withdraw it without notice. If that happens the probe must fail closed: emit
+`auth_expired` or `provider_error` plus collector health, invalidate older
+same-source evidence, degrade the seat to `unknown`, and wait for manual or
+official replacement evidence. It must not infer availability from an error,
+scrape a different private surface, or present this endpoint as an official
+signal. See [`docs/source-trust.md`](source-trust.md).
+
 ## Token sources
 
 The probe reads an existing harness-local token, in order:

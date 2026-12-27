@@ -15,7 +15,42 @@
         {
           "name": "fixture_file"
         }
-      ]
+      ],
+      "source_trust": {
+        "decision_class": "display-only",
+        "scopes": [
+          "synthetic-test-evidence"
+        ],
+        "method": "replays a credential-free JSON observation fixture",
+        "unit_reset_semantics": "semantics are whatever the fixture declares; not production evidence",
+        "authorized_configurations": [
+          "synthetic fixture_file only"
+        ],
+        "known_limitations": [
+          "test adapter; must not authorize real admission by itself"
+        ],
+        "fixture_refs": [
+          "examples/observations/valid-quota-usage.json",
+          "scripts/validate_observation.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "synthetic-test-evidence": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "synthetic local fixture only",
+          "note": "No provider authorization is involved or implied."
+        },
+        "stability": {
+          "risk": "fixture format is versioned by the observation schema; no upstream provider stability risk",
+          "fallback": "malformed fixtures fail validation and are never persisted as evidence"
+        }
+      }
     },
     {
       "provider": "antigravity",
@@ -43,7 +78,45 @@
           "name": "agy_recorded_response"
         }
       ],
-      "example_config": "examples/config/agents/antigravity.json"
+      "example_config": "examples/config/agents/antigravity.json",
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "authentication"
+        ],
+        "method": "agy usage --json groups/buckets",
+        "unit_reset_semantics": "remaining_fraction percent by quota group/window; reset timestamps when exposed",
+        "authorized_configurations": [
+          "operator-owned agy CLI session",
+          "agy_recorded_response synthetic fixture"
+        ],
+        "known_limitations": [
+          "vendor CLI JSON shape is not a stable public contract"
+        ],
+        "fixture_refs": [
+          "examples/probes/antigravity/recorded-usage-response.json",
+          "scripts/validate_antigravity.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-owned, read-only harness-local credential or synthetic recorded-response fixture configured by the operator",
+          "note": "Metewright records the operator-declared authorization basis only; it does not infer provider terms or redistribute credentials."
+        },
+        "stability": {
+          "risk": "vendor-client/internal response shape may change without notice",
+          "fallback": "collection fails closed with provider_error, older evidence is invalidated, and the seat degrades to unknown rather than remaining green"
+        }
+      }
     },
     {
       "provider": "claude",
@@ -75,7 +148,47 @@
           "suppress": true
         }
       ],
-      "example_config": "examples/config/agents/claude.json"
+      "example_config": "examples/config/agents/claude.json",
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "rate-limit",
+          "authentication"
+        ],
+        "method": "Claude OAuth usage endpoint used by Claude Code",
+        "unit_reset_semantics": "usage windows and provider reset timestamps normalized into quota_usage; units are provider-defined request/token windows",
+        "authorized_configurations": [
+          "operator-owned Claude Code OAuth credentials in claude_config_dir",
+          "claude_recorded_response synthetic fixture"
+        ],
+        "known_limitations": [
+          "endpoint is a vendor-client surface rather than a documented public API"
+        ],
+        "fixture_refs": [
+          "examples/probes/claude/recorded-usage-response.json",
+          "scripts/validate_collector.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "rate-limit": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-owned, read-only harness-local credential or synthetic recorded-response fixture configured by the operator",
+          "note": "Metewright records the operator-declared authorization basis only; it does not infer provider terms or redistribute credentials."
+        },
+        "stability": {
+          "risk": "vendor-client/internal response shape may change without notice",
+          "fallback": "collection fails closed with provider_error, older evidence is invalidated, and the seat degrades to unknown rather than remaining green"
+        }
+      }
     },
     {
       "provider": "cline",
@@ -113,7 +226,47 @@
           "suppress": true
         }
       ],
-      "example_config": "examples/config/agents/cline.json"
+      "example_config": "examples/config/agents/cline.json",
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "authentication"
+        ],
+        "method": "Cline account usage API when authorized, otherwise CLI authentication status fallback",
+        "unit_reset_semantics": "API mode returns provider usage/quota windows with reset data when present; status fallback has no unit/reset semantics",
+        "authorized_configurations": [
+          "CLINE_API_KEY or operator-owned Cline settings token for read-only usage",
+          "recorded API/CLI synthetic fixtures"
+        ],
+        "known_limitations": [
+          "CLI fallback is status-only and cannot support strict admission",
+          "token refresh shape may change"
+        ],
+        "fixture_refs": [
+          "examples/probes/cline/recorded-status.json",
+          "scripts/validate_status_probes.py",
+          "tests/test_probes.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-provided API token/key or harness-local credential authorized for read-only usage inspection; recorded-response fixtures for tests",
+          "note": "Even the API-backed mapping remains advisory-only until the upstream surface and authorization basis are documented; CLI status fallback cannot measure quota."
+        },
+        "stability": {
+          "risk": "vendor-client/internal response shape may change without notice",
+          "fallback": "collection fails closed with provider_error, older evidence is invalidated, and the seat degrades to unknown rather than remaining green"
+        }
+      }
     },
     {
       "provider": "codex",
@@ -147,7 +300,47 @@
           "name": "codex_recorded_response"
         }
       ],
-      "example_config": "examples/config/agents/codex.json"
+      "example_config": "examples/config/agents/codex.json",
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "rate-limit",
+          "authentication"
+        ],
+        "method": "Codex app-server JSON-RPC account/rate-limit read",
+        "unit_reset_semantics": "primary/secondary rate-limit windows normalized to quota_usage; reset timestamps supplied by the service",
+        "authorized_configurations": [
+          "operator-owned Codex CLI home/session",
+          "codex_recorded_response synthetic fixture"
+        ],
+        "known_limitations": [
+          "app-server RPC schema is a vendor-client contract and may change"
+        ],
+        "fixture_refs": [
+          "examples/probes/codex/recorded-usage-response.json",
+          "scripts/validate_codex.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "rate-limit": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-owned, read-only harness-local credential or synthetic recorded-response fixture configured by the operator",
+          "note": "Metewright records the operator-declared authorization basis only; it does not infer provider terms or redistribute credentials."
+        },
+        "stability": {
+          "risk": "vendor-client/internal response shape may change without notice",
+          "fallback": "collection fails closed with provider_error, older evidence is invalidated, and the seat degrades to unknown rather than remaining green"
+        }
+      }
     },
     {
       "provider": "command-code",
@@ -185,7 +378,47 @@
           "suppress": true
         }
       ],
-      "example_config": "examples/config/agents/command-code.json"
+      "example_config": "examples/config/agents/command-code.json",
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "authentication"
+        ],
+        "method": "Command Code usage API when authorized, otherwise CLI status fallback",
+        "unit_reset_semantics": "API mode returns quota windows/reset data when present; status fallback has no quota semantics",
+        "authorized_configurations": [
+          "COMMAND_CODE_API_KEY or operator-authorized command-code credential",
+          "recorded API/CLI synthetic fixtures"
+        ],
+        "known_limitations": [
+          "CLI fallback is status-only",
+          "API surface stability is not independently guaranteed"
+        ],
+        "fixture_refs": [
+          "examples/probes/command-code/recorded-status.json",
+          "scripts/validate_status_probes.py",
+          "tests/test_probes.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-provided API token/key or harness-local credential authorized for read-only usage inspection; recorded-response fixtures for tests",
+          "note": "Even the API-backed mapping remains advisory-only until the upstream surface and authorization basis are documented; CLI status fallback cannot measure quota."
+        },
+        "stability": {
+          "risk": "vendor-client/internal response shape may change without notice",
+          "fallback": "collection fails closed with provider_error, older evidence is invalidated, and the seat degrades to unknown rather than remaining green"
+        }
+      }
     },
     {
       "provider": "copilot",
@@ -215,7 +448,49 @@
         {
           "name": "copilot_recorded_response"
         }
-      ]
+      ],
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "rate-limit",
+          "authentication"
+        ],
+        "method": "GET copilot_internal/user using an existing operator-owned GitHub/Copilot token",
+        "unit_reset_semantics": "quota_snapshots normalized to monthly quota_usage; quota_reset_date_utc or monthly reset semantics when present",
+        "authorized_configurations": [
+          "operator-owned GitHub/Copilot user token already visible to the harness environment",
+          "copilot_recorded_response synthetic fixture"
+        ],
+        "known_limitations": [
+          "endpoint is explicitly internal/undocumented with no documented public API authorization basis",
+          "organization/plan pooling can make seat scope ambiguous"
+        ],
+        "fixture_refs": [
+          "examples/probes/copilot/recorded-usage-response.json",
+          "examples/probes/copilot/recorded-unlimited-response.json",
+          "scripts/validate_copilot.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "rate-limit": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-owned user token used read-only against the same endpoint the Copilot CLI uses; no public API authorization basis is documented",
+          "note": "Authorization review: this nonpublic endpoint requires explicit customer/provider approval before strict operational reliance. Metewright treats it as advisory-only and must not present it as an official signal."
+        },
+        "stability": {
+          "risk": "high: copilot_internal/user is undocumented, may be rate-limited, changed, or withdrawn without notice",
+          "fallback": "if shape/authorization changes, emit auth_expired or provider_error, invalidate older same-source evidence, degrade to unknown, and require manual/official evidence or a different authorized adapter"
+        }
+      }
     },
     {
       "provider": "cursor",
@@ -258,7 +533,48 @@
           "suppress": true
         }
       ],
-      "example_config": "examples/config/agents/cursor.json"
+      "example_config": "examples/config/agents/cursor.json",
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "authentication"
+        ],
+        "method": "Cursor usage/admin API when authorized, otherwise Cursor CLI status fallback",
+        "unit_reset_semantics": "API mode exposes usage/quota windows with reset data when present; CLI fallback is status-only",
+        "authorized_configurations": [
+          "CURSOR_ADMIN_API_KEY plus cursor_member_email where required",
+          "operator-owned Cursor CLI session",
+          "recorded API/CLI synthetic fixtures"
+        ],
+        "known_limitations": [
+          "admin API visibility depends on team/admin authorization",
+          "CLI fallback cannot support strict admission"
+        ],
+        "fixture_refs": [
+          "examples/probes/cursor/recorded-status.json",
+          "scripts/validate_status_probes.py",
+          "tests/test_probes.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-provided API token/key or harness-local credential authorized for read-only usage inspection; recorded-response fixtures for tests",
+          "note": "Even the usage/admin API mapping remains advisory-only because visibility and authorization depend on account/plan shape; CLI status fallback cannot measure quota."
+        },
+        "stability": {
+          "risk": "vendor-client/internal response shape may change without notice",
+          "fallback": "collection fails closed with provider_error, older evidence is invalidated, and the seat degrades to unknown rather than remaining green"
+        }
+      }
     },
     {
       "provider": "devin",
@@ -299,7 +615,49 @@
           "suppress": true
         }
       ],
-      "example_config": "examples/config/agents/devin.json"
+      "example_config": "examples/config/agents/devin.json",
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "authentication"
+        ],
+        "method": "Devin user-status API using an operator-provided API key or harness credential",
+        "unit_reset_semantics": "daily/monthly quota windows normalized with reset semantics where exposed",
+        "authorized_configurations": [
+          "operator-provided Devin API key or devin credentials file",
+          "devin_recorded_response synthetic fixture"
+        ],
+        "known_limitations": [
+          "plan-dependent fields and hidden quota surfaces vary",
+          "API response shape can change"
+        ],
+        "fixture_refs": [
+          "examples/probes/devin/recorded-user-status.json",
+          "examples/probes/devin/recorded-daily-only.json",
+          "examples/probes/devin/recorded-exhausted.json",
+          "examples/probes/devin/recorded-free-tier.json",
+          "scripts/validate_devin_probe.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-provided API token/key or harness-local credential authorized for read-only usage inspection; recorded-response fixtures for tests",
+          "note": "The user-status API mapping remains advisory-only because plan-dependent fields and hidden quota semantics vary; absent fields remain unknown rather than strict evidence."
+        },
+        "stability": {
+          "risk": "vendor-client/internal response shape may change without notice",
+          "fallback": "collection fails closed with provider_error, older evidence is invalidated, and the seat degrades to unknown rather than remaining green"
+        }
+      }
     },
     {
       "provider": "grok",
@@ -342,7 +700,47 @@
           "suppress": true
         }
       ],
-      "example_config": "examples/config/agents/grok.json"
+      "example_config": "examples/config/agents/grok.json",
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "authentication"
+        ],
+        "method": "Grok usage/billing API when authorized, otherwise grok CLI status fallback",
+        "unit_reset_semantics": "API mode exposes quota windows/reset data when present; CLI fallback has no quota semantics",
+        "authorized_configurations": [
+          "GROK_API_KEY or operator-owned grok auth state",
+          "recorded API/CLI synthetic fixtures"
+        ],
+        "known_limitations": [
+          "billing/usage surface may combine subscription quota and prepaid balance",
+          "CLI fallback cannot support strict admission"
+        ],
+        "fixture_refs": [
+          "examples/probes/grok/recorded-status.json",
+          "scripts/validate_status_probes.py",
+          "tests/test_probes.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-provided API token/key or harness-local credential authorized for read-only usage inspection; recorded-response fixtures for tests",
+          "note": "Even the API-backed mapping remains advisory-only until quota/prepaid-balance semantics and authorization are documented; CLI status fallback cannot measure quota."
+        },
+        "stability": {
+          "risk": "vendor-client/internal response shape may change without notice",
+          "fallback": "collection fails closed with provider_error, older evidence is invalidated, and the seat degrades to unknown rather than remaining green"
+        }
+      }
     },
     {
       "provider": "kilo",
@@ -370,7 +768,43 @@
           "name": "probe_recorded_response"
         }
       ],
-      "example_config": "examples/config/agents/kilo.json"
+      "example_config": "examples/config/agents/kilo.json",
+      "source_trust": {
+        "decision_class": "display-only",
+        "scopes": [
+          "authentication"
+        ],
+        "method": "kilo auth list credential count",
+        "unit_reset_semantics": "no machine-readable quota unit or reset semantics; only authenticated/unauthenticated status",
+        "authorized_configurations": [
+          "operator-owned kilo CLI installation",
+          "probe_recorded_response synthetic fixture"
+        ],
+        "known_limitations": [
+          "no quota surface; display/status only"
+        ],
+        "fixture_refs": [
+          "examples/probes/kilo/recorded-status.json",
+          "scripts/validate_status_probes.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-owned, read-only harness-local credential or synthetic recorded-response fixture configured by the operator",
+          "note": "Metewright records the operator-declared authorization basis only; it does not infer provider terms or redistribute credentials."
+        },
+        "stability": {
+          "risk": "status output may change and never exposes quota semantics",
+          "fallback": "absence of machine-readable quota remains unknown; no capacity availability is inferred"
+        }
+      }
     },
     {
       "provider": "kimi",
@@ -408,7 +842,47 @@
           "suppress": true
         }
       ],
-      "example_config": "examples/config/agents/kimi.json"
+      "example_config": "examples/config/agents/kimi.json",
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "authentication"
+        ],
+        "method": "Kimi usage API when authorized, otherwise kimi CLI status fallback",
+        "unit_reset_semantics": "API mode exposes quota windows/reset data when present; CLI fallback has no quota semantics",
+        "authorized_configurations": [
+          "KIMI_API_KEY or operator-owned Kimi credentials directory",
+          "recorded API/CLI synthetic fixtures"
+        ],
+        "known_limitations": [
+          "CLI fallback cannot support strict admission",
+          "provider surface stability is not independently guaranteed"
+        ],
+        "fixture_refs": [
+          "examples/probes/kimi/recorded-status.json",
+          "scripts/validate_status_probes.py",
+          "tests/test_probes.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-provided API token/key or harness-local credential authorized for read-only usage inspection; recorded-response fixtures for tests",
+          "note": "Even the API-backed mapping remains advisory-only until the upstream surface and authorization basis are documented; CLI status fallback cannot measure quota."
+        },
+        "stability": {
+          "risk": "vendor-client/internal response shape may change without notice",
+          "fallback": "collection fails closed with provider_error, older evidence is invalidated, and the seat degrades to unknown rather than remaining green"
+        }
+      }
     },
     {
       "provider": "muse",
@@ -436,7 +910,46 @@
           "name": "muse_recorded_response"
         }
       ],
-      "example_config": "examples/config/agents/muse.json"
+      "example_config": "examples/config/agents/muse.json",
+      "source_trust": {
+        "decision_class": "strict-capable",
+        "scopes": [
+          "subscription-quota",
+          "authentication"
+        ],
+        "method": "muse usage --json (requires supported Muse CLI version)",
+        "unit_reset_semantics": "allowance windows normalized to quota_usage with unit/window duration and reset_at where supplied",
+        "authorized_configurations": [
+          "operator-owned Muse CLI session at a supported version",
+          "muse_recorded_response synthetic fixture"
+        ],
+        "known_limitations": [
+          "older CLI versions lack usage --json",
+          "server may omit usage data; omission remains unknown"
+        ],
+        "fixture_refs": [
+          "examples/probes/muse/recorded-usage-response.json",
+          "scripts/validate_muse.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-owned, read-only harness-local credential or synthetic recorded-response fixture configured by the operator",
+          "note": "Metewright records the operator-declared authorization basis only; it does not infer provider terms or redistribute credentials."
+        },
+        "stability": {
+          "risk": "versioned or documented API/CLI shape can still change at provider discretion",
+          "fallback": "schema/parse failure emits provider_error, older evidence is invalidated, and the seat degrades to unknown"
+        }
+      }
     },
     {
       "provider": "opencode",
@@ -473,7 +986,47 @@
           "suppress": true
         }
       ],
-      "example_config": "examples/config/agents/opencode.json"
+      "example_config": "examples/config/agents/opencode.json",
+      "source_trust": {
+        "decision_class": "strict-capable",
+        "scopes": [
+          "subscription-quota",
+          "authentication"
+        ],
+        "method": "OpenCode Zen usage endpoint when authorized; CLI version/status only as discovery fallback",
+        "unit_reset_semantics": "rolling/weekly/monthly percent windows normalized as used/limit percent with resetsAt timestamps",
+        "authorized_configurations": [
+          "OPENCODE_API_KEY or active operator-owned opencode credential",
+          "recorded API/CLI synthetic fixtures"
+        ],
+        "known_limitations": [
+          "strict use requires API mode; CLI-only fallback cannot measure quota",
+          "window status can indicate rate limiting independently of percent"
+        ],
+        "fixture_refs": [
+          "examples/probes/opencode/recorded-status.json",
+          "scripts/validate_status_probes.py",
+          "tests/test_probes.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-provided API token/key or harness-local credential authorized for read-only usage inspection; recorded-response fixtures for tests",
+          "note": "Strict use requires the API-backed configuration; CLI status fallback is advisory because it does not measure quota."
+        },
+        "stability": {
+          "risk": "versioned or documented API/CLI shape can still change at provider discretion",
+          "fallback": "schema/parse failure emits provider_error, older evidence is invalidated, and the seat degrades to unknown"
+        }
+      }
     },
     {
       "provider": "perplexity",
@@ -501,7 +1054,43 @@
           "name": "probe_recorded_response"
         }
       ],
-      "example_config": "examples/config/agents/perplexity.json"
+      "example_config": "examples/config/agents/perplexity.json",
+      "source_trust": {
+        "decision_class": "display-only",
+        "scopes": [
+          "authentication"
+        ],
+        "method": "pplx version plus credential-surface inspection",
+        "unit_reset_semantics": "no machine-readable quota unit or reset semantics; only authenticated/unauthenticated status",
+        "authorized_configurations": [
+          "operator-owned pplx CLI installation or PERPLEXITY_API_KEY",
+          "probe_recorded_response synthetic fixture"
+        ],
+        "known_limitations": [
+          "no quota surface; display/status only"
+        ],
+        "fixture_refs": [
+          "examples/probes/perplexity/recorded-status.json",
+          "scripts/validate_status_probes.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-owned, read-only harness-local credential or synthetic recorded-response fixture configured by the operator",
+          "note": "Metewright records the operator-declared authorization basis only; it does not infer provider terms or redistribute credentials."
+        },
+        "stability": {
+          "risk": "status output may change and never exposes quota semantics",
+          "fallback": "absence of machine-readable quota remains unknown; no capacity availability is inferred"
+        }
+      }
     },
     {
       "provider": "qoder",
@@ -539,7 +1128,47 @@
           "suppress": true
         }
       ],
-      "example_config": "examples/config/agents/qoder.json"
+      "example_config": "examples/config/agents/qoder.json",
+      "source_trust": {
+        "decision_class": "advisory-only",
+        "scopes": [
+          "subscription-quota",
+          "authentication"
+        ],
+        "method": "Qoder usage API/CLI probes when authorized, otherwise CLI status fallback",
+        "unit_reset_semantics": "API mode exposes quota windows/reset data when present; CLI fallback has no quota semantics",
+        "authorized_configurations": [
+          "operator-provided qoder API token or qoder CLI credential",
+          "recorded API/CLI synthetic fixtures"
+        ],
+        "known_limitations": [
+          "CLI fallback cannot support strict admission",
+          "some account surfaces expose pricing errors rather than quota"
+        ],
+        "fixture_refs": [
+          "examples/probes/qoder/recorded-status.json",
+          "scripts/validate_qoder_probe.py",
+          "tests/test_probes.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "subscription-quota": 900,
+            "authentication": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-provided API token/key or harness-local credential authorized for read-only usage inspection; recorded-response fixtures for tests",
+          "note": "Even the API-backed mapping remains advisory-only because some surfaces expose pricing/errors rather than authoritative quota; CLI status fallback cannot measure quota."
+        },
+        "stability": {
+          "risk": "vendor-client/internal response shape may change without notice",
+          "fallback": "collection fails closed with provider_error, older evidence is invalidated, and the seat degrades to unknown rather than remaining green"
+        }
+      }
     },
     {
       "provider": "local",
@@ -566,7 +1195,43 @@
           "name": "nvidia_smi_bin"
         }
       ],
-      "example_config": "examples/config/agents/local-compute.json"
+      "example_config": "examples/config/agents/local-compute.json",
+      "source_trust": {
+        "decision_class": "strict-capable",
+        "scopes": [
+          "local-compute-capacity"
+        ],
+        "method": "node-local nvidia-smi, /proc/meminfo, and load average measurement",
+        "unit_reset_semantics": "free/total VRAM and memory in bytes plus CPU load; no reset window because capacity is instantaneous",
+        "authorized_configurations": [
+          "measurement on the operator-owned node bound to the seat",
+          "local_compute_recorded_response synthetic fixture"
+        ],
+        "known_limitations": [
+          "measures only the local node, not remote scheduler admission",
+          "missing measurements remain null/unknown rather than free capacity"
+        ],
+        "fixture_refs": [
+          "scripts/validate_local_compute.py"
+        ],
+        "verified_at": "2026-12-27",
+        "freshness": {
+          "evidence_stale_seconds": 900,
+          "failed_collection": "immediately invalidates older same-source affirmative capacity evidence; collector_health is the operational event; health success alone cannot resurrect pre-failure evidence",
+          "scope_stale_seconds": {
+            "local-compute-capacity": 900
+          }
+        },
+        "reconciliation": "fresher evidence wins within the same capacity scope; at equal freshness the higher-provenance reading wins, and unresolved same-scope disagreement is unknown rather than strict-available",
+        "authorization": {
+          "basis": "operator-owned local node measurement; no third-party credential required",
+          "note": "Authorization is inherent in running the collector on the measured node."
+        },
+        "stability": {
+          "risk": "local measurement tools may be absent or permissions may change",
+          "fallback": "missing measurements are null; collection failure invalidates older evidence and degrades the seat to unknown"
+        }
+      }
     }
   ]
 }

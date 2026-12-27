@@ -1906,6 +1906,17 @@
                             ],
                             "description": "Capacity class that lowered state below quota_state (\"concurrency\" = session ceiling full); null when quota evidence alone decides."
                           },
+                          "strict_evidence": {
+                            "type": "object",
+                            "description": "Source-trust strict eligibility of the selected evidence (gh-206): strict_eligible, decision_class, verified_at when applicable, and reason. Advisory-only/display-only/unregistered/conflicting evidence is refused for strict use."
+                          },
+                          "degraded_sources": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "Probe sources with adapter-failure-invalidated older same-source capacity evidence and no fresh post-failure same-source capacity evidence. The failure watermark is not cleared by health success alone."
+                          },
                           "concurrency": {
                             "type": "object",
                             "description": "Parallel-session ceiling: known, active, limit, session_headroom, full, provenance, observed_at, stale_after. known=false with null headroom when evidence is stale or absent.",
@@ -4066,6 +4077,141 @@
             }
           }
         }
+      }
+    },
+    "/v1/probes": {
+      "get": {
+        "operationId": "listProbes",
+        "summary": "List registered probes with discovery/config keys and source-trust support labels",
+        "description": "Read-gated probe manifest used by dashboards and integrators to validate probe names before config writes. gh-206 adds support_class, verified_at, and a compact support object so strict/advisory/display-only evidence authority is machine-visible.",
+        "responses": {
+          "200": {
+            "description": "Probe manifest document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "probes"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": "metewright.probes.v1"
+                    },
+                    "probes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "provider",
+                          "harness",
+                          "option_keys",
+                          "support",
+                          "support_class",
+                          "verified_at"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "description": "Registered probe name"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "harness": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "option_keys": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "Allowlisted config option keys (common keys merged with probe-specific keys)"
+                          },
+                          "support": {
+                            "type": "object",
+                            "required": [
+                              "decision_class",
+                              "strict_eligible",
+                              "verified_at",
+                              "scopes",
+                              "limitations"
+                            ],
+                            "properties": {
+                              "decision_class": {
+                                "enum": [
+                                  "strict-capable",
+                                  "advisory-only",
+                                  "display-only",
+                                  "unregistered"
+                                ]
+                              },
+                              "strict_eligible": {
+                                "type": "boolean"
+                              },
+                              "verified_at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "date"
+                              },
+                              "scopes": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "limitations": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "description": "Compact source-trust matrix label (gh-206)."
+                          },
+                          "support_class": {
+                            "enum": [
+                              "strict-capable",
+                              "advisory-only",
+                              "display-only"
+                            ]
+                          },
+                          "verified_at": {
+                            "type": "string",
+                            "format": "date",
+                            "description": "Date the probe/source mapping was last verified against fixtures"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     }
   }

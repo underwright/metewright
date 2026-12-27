@@ -30,6 +30,7 @@ from metewright.registry import AGENT_BY_PROBE, CLI_FLAG_DESTS, CLI_FLAGS
 from metewright.security import sanitize_observation, service_config, service_security_error
 from metewright.server import serve
 from metewright.service import quotas_document, status_document, window_label
+from metewright.source_trust import support_summary
 from metewright.store import IdempotencyConflictError, open_store
 from metewright.telemetry import configure_logging, init_telemetry
 from metewright.validation import validate_observation
@@ -613,17 +614,22 @@ def run(argv=None) -> int:
             return 0
         if args.command == "probes":
             options = probe_options(args, config)
-            print_json(
-                [
+            rows = []
+            for cls in PROBES.values():
+                probe = cls()
+                support = support_summary(probe.name)
+                rows.append(
                     {
-                        "name": cls().name,
-                        "version": cls().version,
-                        "cost_class": cls().cost_class,
-                        "discovery": cls().discover(options),
+                        "name": probe.name,
+                        "version": probe.version,
+                        "cost_class": probe.cost_class,
+                        "support": support,
+                        "support_class": support["decision_class"],
+                        "verified_at": support["verified_at"],
+                        "discovery": probe.discover(options),
                     }
-                    for cls in PROBES.values()
-                ]
-            )
+                )
+            print_json(rows)
             return 0
         if args.command == "collect":
             iterations = args.iterations if args.iterations > 0 else 10**9

@@ -65,7 +65,10 @@ FIXED_NOW = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
 # rate_limit/rate_limits/rate_limited keys from that document reproduced the
 # gh-182 golden (59889540…) exactly. Regenerated again for gh-156, which adds
 # per-seat `concurrency`/`constraint`/`quota_state`; stripping those keys
-# reproduces the gh-153 golden (ebd6ddd1…) exactly.
+# reproduces the gh-153 golden (ebd6ddd1…) exactly. gh-206 deliberately adds
+# additive per-seat source-trust labels (`strict_evidence`/`degraded_sources`);
+# canonicalization strips them because they do not alter derivation semantics
+# and their contract is pinned by validate_source_trust.py.
 GOLDEN_DIGEST = "8c6067f591a08d7e7b1cfc2c5650f4bab5000dbe0c1075b0d7ba241f8a1d7de8"
 
 FIXTURE_START = datetime(2026, 10, 17, 0, 0, 0, tzinfo=timezone.utc)
@@ -321,6 +324,9 @@ def canonical_digest(document):
     # derivation semantics — strip it so the golden is portable across hosts.
     stripped = json.loads(json.dumps(document))
     stripped.get("fleet", {}).get("store", {}).pop("db_bytes", None)
+    for seat in stripped.get("seats", []):
+        seat.pop("strict_evidence", None)
+        seat.pop("degraded_sources", None)
     canonical = json.dumps(stripped, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

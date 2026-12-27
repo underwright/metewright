@@ -102,6 +102,7 @@ def openapi_contract_errors():
         "/v1/snapshots",
         "/v1/history",
         "/v1/observations/annotate",
+        "/v1/probes",
     }
     actual = set(document.get("paths", {}))
     if not expected <= actual:
@@ -119,6 +120,7 @@ def openapi_contract_errors():
         "/v1/snapshots": "get",
         "/v1/history": "get",
         "/v1/observations/annotate": "post",
+        "/v1/probes": "get",
     }
     for path_name, method in methods.items():
         if method not in document.get("paths", {}).get(path_name, {}):
@@ -251,6 +253,22 @@ def main():
                 except (OSError, json.JSONDecodeError):
                     time.sleep(0.1)
             failures += not report("positive: API service starts against fixture config", started)
+
+            probes = request_json(base + "/v1/probes") if started else (0, {})
+            probes_ok = probes[0] == 200
+            if probes_ok:
+                rows = probes[1].get("probes", [])
+                probes_ok = bool(rows) and all(
+                    row.get("support_class") in {"strict-capable", "advisory-only", "display-only"}
+                    and row.get("verified_at")
+                    and row.get("support", {}).get("decision_class") == row.get("support_class")
+                    for row in rows
+                )
+            failures += not report(
+                "positive: GET /v1/probes exposes source-trust support class and verification date",
+                probes_ok,
+                str(probes)[:500],
+            )
 
             ingest_results = []
             if started:

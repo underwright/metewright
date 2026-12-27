@@ -164,9 +164,11 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `restart_required_for`: `store`, `ship`, `retention`, and the
   bind/security `service.*` fields, which are only read at startup.
 - `GET /v1/probes` — the probe manifest (`metewright.probes.v1`): name,
-  provider, harness, and the allowlisted `option_keys` per probe (common keys
-  merged with per-probe keys). Read-gated; the dashboard uses it to validate
-  probe names before `PUT /v1/config`.
+  provider, harness, the allowlisted `option_keys` per probe (common keys
+  merged with per-probe keys), and the source-trust labels `support_class`,
+  `verified_at`, plus a compact `support` object (`strict-capable`,
+  `advisory-only`, or `display-only`). Read-gated; the dashboard uses it to
+  validate probe names before `PUT /v1/config`. See `docs/source-trust.md`.
 
 ## Facts, inference, freshness, and unknowns
 
@@ -177,6 +179,12 @@ objects. Timeline events carry `type: fact` or `type: inference`.
 Stale observations remain visible as stale evidence but do not support fresh current-state
 derivation. `freshness.fresh`, `freshness.stale`, evidence age, and evidence count are explicit;
 callers must not treat stale snapshots as fresh merely because the HTTP request succeeded.
+Source trust is explicit as well: snapshot signals carry their matrix decision class, and
+`snapshot.strict_evidence` refuses advisory-only, display-only, stale, conflicting, manual,
+inferred, foreign, or unregistered evidence for strict use. An adapter-failure collector-health
+row invalidates older same-source affirmative evidence immediately; health success alone does
+not resurrect it, and absent fresh post-failure evidence the source is named in
+`snapshot.degraded_sources`. See `docs/source-trust.md`.
 
 ## Capability metadata for pick
 

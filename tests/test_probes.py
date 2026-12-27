@@ -1395,3 +1395,54 @@ def test_devin_credit_sentinel_negative_one_is_no_balance():
     credit = windows["credit_balance"]
     assert credit["facts"]["limit"] == 42.5 and credit["unit"] == "credits"
     assert credit["facts"]["used_prompt_credits"] == 7.5
+
+
+def test_generic_recorded_status_fixture_skips_live_api_and_cli_quota_paths(tmp_path, monkeypatch):
+    from metewright.probes import QoderUsageProbe
+
+    probe = QoderUsageProbe()
+
+    def live_observation(options):
+        return [
+            probes.base_observation(
+                {**options, "observed_at": "2026-01-01T00:00:00Z", "capture_nonce": "live"},
+                {"type": "seat_state", "unit": None, "window": None, "facts": {"state": "available", "reset_at": None}},
+                "probe",
+                probe.name,
+            )
+        ]
+
+    monkeypatch.setattr(probe, "_api_quota", live_observation)
+    monkeypatch.setattr(probe, "_cli_quota", live_observation)
+    rec = recorded(tmp_path, {"state": "unknown", "reason": "quota not exposed; status only"})
+    result = probe.collect({**OPTS, "probe_recorded_response": rec})
+    assert result.detail == "recorded-response"
+    assert states(result) == ["unknown"]
+
+
+def test_grok_generic_recorded_status_fixture_skips_live_quota_surfaces(tmp_path, monkeypatch):
+    from metewright.probes import GrokUsageProbe
+
+    probe = GrokUsageProbe()
+
+    def live_observation(options):
+        return [
+            probes.base_observation(
+                {**options, "observed_at": "2026-01-01T00:00:00Z", "capture_nonce": "live"},
+                {
+                    "type": "quota_usage",
+                    "unit": "percent",
+                    "window": {"kind": "rolling", "duration": "P1M"},
+                    "facts": {"used": 1, "limit": 100, "reset_at": None},
+                },
+                "probe",
+                probe.name,
+            )
+        ]
+
+    monkeypatch.setattr(probe, "_api_quota", live_observation)
+    monkeypatch.setattr(probe, "_cli_quota_run", live_observation)
+    rec = recorded(tmp_path, {"state": "unknown", "reason": "quota not exposed; status only"})
+    result = probe.collect({**OPTS, "probe_recorded_response": rec})
+    assert result.detail == "recorded-response"
+    assert states(result) == ["unknown"]
