@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from metewright.portfolio import DEFAULT_MEMBER_ID, DEFAULT_TENANT_ID, stable_id
 from metewright.security import sanitize_observation
 
 
@@ -307,6 +308,54 @@ class Store(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def upsert_portfolio_member(self, document: dict, actor_member_id: str | None = None) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_portfolio_member(self, tenant_id: str, member_id: str) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def portfolio_members(self, tenant_id: str | None = None) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def upsert_portfolio_entitlement(self, document: dict, actor_member_id: str | None = None) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_portfolio_entitlement(self, tenant_id: str, entitlement_id: str) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def portfolio_entitlements(self, tenant_id: str | None = None) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def portfolio_entitlement_for_seat(
+        self, tenant_id: str, provider: str, account: str | None, seat: str
+    ) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def revoke_portfolio_entitlement(
+        self, tenant_id: str, entitlement_id: str, actor_member_id: str | None = None
+    ) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def ensure_portfolio_seat(self, provider: str, account: str | None, seat: str, _commit: bool = True) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def ensure_portfolio_seats(self, seats: list[dict]) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def portfolio_events(self, tenant_id: str | None = None) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
     def close(self) -> None:
         raise NotImplementedError
 
@@ -397,8 +446,467 @@ def _lease_status(lease: dict, now) -> str:
     return "active" if lease["expires_at"] > _format_time(now) else "expired"
 
 
+class PortfolioConflictError(ValueError):
+    pass
+
+
+class PortfolioStoreMixin:
+    """Shared portfolio-registry implementation for SQLite and PostgreSQL stores.
+
+    The relational tables are the authoritative migration/scoping shape. Each
+    row also stores the normalized JSON document so additive entitlement fields
+    can evolve without destructive migrations; index columns cover the lookup
+    and privacy paths required by the registry API.
+    """
+
+    def _portfolio_sql(self, sql: str) -> str:
+        return sql.replace("?", "%s") if hasattr(self, "_psycopg") else sql
+
+    def _portfolio_execute(self, sql: str, params=()):
+        return self.connection.execute(self._portfolio_sql(sql), params)
+
+    @staticmethod
+    def _json_payload(document: dict) -> str:
+        return json.dumps(document, sort_keys=True, separators=(",", ":"))
+
+    @staticmethod
+    def _load_payload(value) -> dict:
+        return value if isinstance(value, dict) else json.loads(value)
+
+    @staticmethod
+    def _member_document(row) -> dict:
+        document = PortfolioStoreMixin._load_payload(row["payload"])
+        document.update({"created_at": row["created_at"], "updated_at": row["updated_at"]})
+        return document
+
+    @staticmethod
+    def _entitlement_document(row) -> dict:
+        document = PortfolioStoreMixin._load_payload(row["payload"])
+        document.update({"created_at": row["created_at"], "updated_at": row["updated_at"]})
+        return document
+
+    def _record_portfolio_event(
+        self,
+        tenant_id: str,
+        event_type: str,
+        entity_id: str,
+        actor_member_id: str | None,
+        payload: dict,
+        at: str | None = None,
+    ) -> None:
+        self._portfolio_execute(
+            f"""
+            INSERT INTO {self._t("portfolio_events")}
+            (tenant_id, event_type, entity_id, actor_member_id, at, payload)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tenant_id,
+                event_type,
+                entity_id,
+                actor_member_id or "system",
+                at or utc_now(),
+                self._json_payload(payload),
+            ),
+        )
+
+    def upsert_portfolio_member(self, document: dict, actor_member_id: str | None = None, _commit: bool = True) -> dict:
+        with self._store_lock:
+            stamp = utc_now()
+            payload = self._json_payload(document)
+            try:
+                self._portfolio_execute(
+                    f"""
+                    INSERT INTO {self._t("portfolio_members")}
+                    (tenant_id, member_id, kind, display_name, status, payload, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (tenant_id, member_id)
+                    DO UPDATE SET
+                        kind = excluded.kind,
+                        display_name = excluded.display_name,
+                        status = excluded.status,
+                        payload = excluded.payload,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        document["tenant_id"],
+                        document["member_id"],
+                        document.get("kind", "member"),
+                        document.get("display_name"),
+                        document.get("status", "active"),
+                        payload,
+                        stamp,
+                        stamp,
+                    ),
+                )
+                self._record_portfolio_event(
+                    document["tenant_id"],
+                    "member_upserted",
+                    document["member_id"],
+                    actor_member_id,
+                    {"member": document},
+                    stamp,
+                )
+                if _commit:
+                    self.connection.commit()
+            except Exception as exc:
+                self.connection.rollback()
+                detail = str(exc).lower()
+                if "unique constraint" in detail or "duplicate key" in detail:
+                    raise PortfolioConflictError(f"portfolio member upsert failed: {exc}") from exc
+                raise
+            return self.get_portfolio_member(document["tenant_id"], document["member_id"])
+
+    def get_portfolio_member(self, tenant_id: str, member_id: str) -> dict | None:
+        with self._store_lock:
+            row = self._portfolio_execute(
+                f"SELECT * FROM {self._t('portfolio_members')} WHERE tenant_id = ? AND member_id = ?",
+                (tenant_id, member_id),
+            ).fetchone()
+            return self._member_document(row) if row else None
+
+    def portfolio_members(self, tenant_id: str | None = None) -> list[dict]:
+        with self._store_lock:
+            if tenant_id is None:
+                rows = self._portfolio_execute(
+                    f"SELECT * FROM {self._t('portfolio_members')} ORDER BY tenant_id, member_id"
+                ).fetchall()
+            else:
+                rows = self._portfolio_execute(
+                    f"SELECT * FROM {self._t('portfolio_members')} WHERE tenant_id = ? ORDER BY member_id",
+                    (tenant_id,),
+                ).fetchall()
+            return [self._member_document(row) for row in rows]
+
+    def upsert_portfolio_entitlement(
+        self, document: dict, actor_member_id: str | None = None, _commit: bool = True
+    ) -> dict:
+        with self._store_lock:
+            stamp = utc_now()
+            payload = self._json_payload(document)
+            account_key = document.get("account") or ""
+            try:
+                self._portfolio_execute(
+                    f"""
+                    INSERT INTO {self._t("portfolio_entitlements")}
+                    (tenant_id, entitlement_id, owner_member_id, provider, account_key, seat,
+                     ownership_type, status, payload, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (tenant_id, entitlement_id)
+                    DO UPDATE SET
+                        owner_member_id = excluded.owner_member_id,
+                        provider = excluded.provider,
+                        account_key = excluded.account_key,
+                        seat = excluded.seat,
+                        ownership_type = excluded.ownership_type,
+                        status = excluded.status,
+                        payload = excluded.payload,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        document["tenant_id"],
+                        document["entitlement_id"],
+                        document["owner_member_id"],
+                        document["provider"],
+                        account_key,
+                        document["seat"],
+                        document.get("ownership_type", "personal"),
+                        document.get("status", "active"),
+                        payload,
+                        stamp,
+                        stamp,
+                    ),
+                )
+                self._portfolio_execute(
+                    f"DELETE FROM {self._t('portfolio_pools')} WHERE tenant_id = ? AND entitlement_id = ?",
+                    (document["tenant_id"], document["entitlement_id"]),
+                )
+                for pool in document.get("pools", []):
+                    pool_payload = self._json_payload(pool)
+                    self._portfolio_execute(
+                        f"""
+                        INSERT INTO {self._t("portfolio_pools")}
+                        (tenant_id, pool_id, entitlement_id, scope, provider, account_key, seat,
+                         windows, payload, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            document["tenant_id"],
+                            pool["pool_id"],
+                            document["entitlement_id"],
+                            pool.get("scope", "account"),
+                            document["provider"],
+                            account_key,
+                            document["seat"],
+                            self._json_payload(pool.get("windows", [])),
+                            pool_payload,
+                            stamp,
+                            stamp,
+                        ),
+                    )
+                policy = document.get("policy") or {}
+                self._portfolio_execute(
+                    f"""
+                    INSERT INTO {self._t("portfolio_policies")}
+                    (tenant_id, entitlement_id, mode, state, payload, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (tenant_id, entitlement_id)
+                    DO UPDATE SET
+                        mode = excluded.mode,
+                        state = excluded.state,
+                        payload = excluded.payload,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        document["tenant_id"],
+                        document["entitlement_id"],
+                        policy.get("mode", "private"),
+                        policy.get("state", "enabled"),
+                        self._json_payload(policy),
+                        stamp,
+                        stamp,
+                    ),
+                )
+                self._portfolio_execute(
+                    f"DELETE FROM {self._t('portfolio_collectors')} WHERE tenant_id = ? AND entitlement_id = ?",
+                    (document["tenant_id"], document["entitlement_id"]),
+                )
+                for collector in document.get("collectors", []):
+                    self._portfolio_execute(
+                        f"""
+                        INSERT INTO {self._t("portfolio_collectors")}
+                        (tenant_id, registration_id, owner_member_id, entitlement_id, node, harness, probe,
+                         status, payload, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            document["tenant_id"],
+                            collector["registration_id"],
+                            collector.get("owner_member_id") or document["owner_member_id"],
+                            document["entitlement_id"],
+                            collector.get("node"),
+                            collector.get("harness"),
+                            collector.get("probe"),
+                            collector.get("status", "active"),
+                            self._json_payload(collector),
+                            stamp,
+                            stamp,
+                        ),
+                    )
+                self._record_portfolio_event(
+                    document["tenant_id"],
+                    "entitlement_upserted",
+                    document["entitlement_id"],
+                    actor_member_id,
+                    {"entitlement": document},
+                    stamp,
+                )
+                if _commit:
+                    self.connection.commit()
+            except Exception as exc:
+                self.connection.rollback()
+                detail = str(exc).lower()
+                if "unique constraint" in detail or "duplicate key" in detail:
+                    raise PortfolioConflictError(f"portfolio entitlement upsert failed: {exc}") from exc
+                raise
+            return self.get_portfolio_entitlement(document["tenant_id"], document["entitlement_id"])
+
+    def get_portfolio_entitlement(self, tenant_id: str, entitlement_id: str) -> dict | None:
+        with self._store_lock:
+            row = self._portfolio_execute(
+                f"SELECT * FROM {self._t('portfolio_entitlements')} WHERE tenant_id = ? AND entitlement_id = ?",
+                (tenant_id, entitlement_id),
+            ).fetchone()
+            return self._entitlement_document(row) if row else None
+
+    def portfolio_entitlements(self, tenant_id: str | None = None) -> list[dict]:
+        with self._store_lock:
+            if tenant_id is None:
+                rows = self._portfolio_execute(
+                    f"SELECT * FROM {self._t('portfolio_entitlements')} ORDER BY tenant_id, entitlement_id"
+                ).fetchall()
+            else:
+                rows = self._portfolio_execute(
+                    f"SELECT * FROM {self._t('portfolio_entitlements')} WHERE tenant_id = ? ORDER BY entitlement_id",
+                    (tenant_id,),
+                ).fetchall()
+            return [self._entitlement_document(row) for row in rows]
+
+    def portfolio_entitlement_for_seat(
+        self, tenant_id: str, provider: str, account: str | None, seat: str
+    ) -> dict | None:
+        with self._store_lock:
+            row = self._portfolio_execute(
+                f"""
+                SELECT * FROM {self._t("portfolio_entitlements")}
+                WHERE tenant_id = ? AND provider = ? AND account_key = ? AND seat = ?
+                """,
+                (tenant_id, provider, account or "", seat),
+            ).fetchone()
+            return self._entitlement_document(row) if row else None
+
+    def revoke_portfolio_entitlement(
+        self, tenant_id: str, entitlement_id: str, actor_member_id: str | None = None
+    ) -> dict | None:
+        with self._store_lock:
+            existing = self.get_portfolio_entitlement(tenant_id, entitlement_id)
+            if existing is None:
+                return None
+            stamp = utc_now()
+            updated = json.loads(json.dumps(existing))
+            updated.pop("created_at", None)
+            updated.pop("updated_at", None)
+            updated["status"] = "revoked"
+            policy = dict(updated.get("policy") or {})
+            policy["state"] = "revoked"
+            updated["policy"] = policy
+            payload = self._json_payload(updated)
+            try:
+                self._portfolio_execute(
+                    f"""
+                    UPDATE {self._t("portfolio_entitlements")}
+                    SET status = ?, payload = ?, updated_at = ?
+                    WHERE tenant_id = ? AND entitlement_id = ?
+                    """,
+                    ("revoked", payload, stamp, tenant_id, entitlement_id),
+                )
+                self._portfolio_execute(
+                    f"""
+                    UPDATE {self._t("portfolio_policies")}
+                    SET state = ?, payload = ?, updated_at = ?
+                    WHERE tenant_id = ? AND entitlement_id = ?
+                    """,
+                    ("revoked", self._json_payload(policy), stamp, tenant_id, entitlement_id),
+                )
+                self._record_portfolio_event(
+                    tenant_id,
+                    "entitlement_revoked",
+                    entitlement_id,
+                    actor_member_id,
+                    {"entitlement": updated},
+                    stamp,
+                )
+                self.connection.commit()
+            except Exception as exc:
+                self.connection.rollback()
+                detail = str(exc).lower()
+                if "unique constraint" in detail or "duplicate key" in detail:
+                    raise PortfolioConflictError(f"portfolio entitlement revocation failed: {exc}") from exc
+                raise
+            return self.get_portfolio_entitlement(tenant_id, entitlement_id)
+
+    def ensure_portfolio_seat(self, provider: str, account: str | None, seat: str, _commit: bool = True) -> dict:
+        """Map one legacy/config seat into the implicit single-user portfolio.
+
+        The mapping is idempotent and keyed by the canonical seat identity, so
+        duplicate devices reporting the same account converge on the same
+        entitlement and account-scope pool instead of double-counting capacity.
+        """
+        with self._store_lock:
+            existing = self.portfolio_entitlement_for_seat(DEFAULT_TENANT_ID, provider, account, seat)
+            if existing is not None:
+                return existing
+            if self.get_portfolio_member(DEFAULT_TENANT_ID, DEFAULT_MEMBER_ID) is None:
+                self.upsert_portfolio_member(
+                    {
+                        "schema_version": "metewright.portfolio-member.v1",
+                        "tenant_id": DEFAULT_TENANT_ID,
+                        "member_id": DEFAULT_MEMBER_ID,
+                        "kind": "member",
+                        "display_name": "Implicit single-user operator",
+                        "status": "active",
+                        "metadata": {"implicit": True},
+                    },
+                    actor_member_id="system",
+                    _commit=False,
+                )
+            pool_id = stable_id("pool", DEFAULT_TENANT_ID, provider, account, seat, "account")
+            document = {
+                "schema_version": "metewright.entitlement.v1",
+                "tenant_id": DEFAULT_TENANT_ID,
+                "entitlement_id": stable_id("ent", DEFAULT_TENANT_ID, provider, account, seat),
+                "owner_member_id": DEFAULT_MEMBER_ID,
+                "provider": provider,
+                "account": account,
+                "seat": seat,
+                "plan": {},
+                "ownership_type": "personal",
+                "status": "active",
+                "authorized_scope": {},
+                "permitted_execution_identities": [],
+                "model_harness_mappings": [],
+                "collection_source": {"kind": "legacy-seat-migration"},
+                "windows": [],
+                "renewal": None,
+                "declared_cost": None,
+                "pools": [
+                    {
+                        "pool_id": pool_id,
+                        "scope": "account",
+                        "windows": [],
+                        "renewal": None,
+                        "declared_cost": None,
+                    }
+                ],
+                "collectors": [],
+                "policy": {
+                    "mode": "private",
+                    "state": "enabled",
+                    "human_only": False,
+                    "advisory_only": False,
+                    "personal_reserved_percent": 0,
+                    "personal_reserved_schedule": None,
+                    "shared_with_member_ids": [],
+                },
+                "metadata": {"implicit": True, "migrated_from": "seat-registry-or-config"},
+            }
+            row = self.upsert_portfolio_entitlement(document, actor_member_id="system", _commit=False)
+            if _commit:
+                self.connection.commit()
+            return row
+
+    def ensure_portfolio_seats(self, seats: list[dict]) -> list[dict]:
+        """Batch idempotent legacy/config-seat migration in one transaction."""
+        with self._store_lock:
+            rows = []
+            try:
+                for seat in seats:
+                    rows.append(
+                        self.ensure_portfolio_seat(seat["provider"], seat.get("account"), seat["seat"], _commit=False)
+                    )
+                self.connection.commit()
+            except Exception:
+                self.connection.rollback()
+                raise
+            return rows
+
+    def portfolio_events(self, tenant_id: str | None = None) -> list[dict]:
+        with self._store_lock:
+            if tenant_id is None:
+                rows = self._portfolio_execute(
+                    f"SELECT * FROM {self._t('portfolio_events')} ORDER BY sequence"
+                ).fetchall()
+            else:
+                rows = self._portfolio_execute(
+                    f"SELECT * FROM {self._t('portfolio_events')} WHERE tenant_id = ? ORDER BY sequence",
+                    (tenant_id,),
+                ).fetchall()
+            return [
+                {
+                    "sequence": row["sequence"],
+                    "tenant_id": row["tenant_id"],
+                    "event_type": row["event_type"],
+                    "entity_id": row["entity_id"],
+                    "actor_member_id": row["actor_member_id"],
+                    "at": row["at"],
+                    "payload": self._load_payload(row["payload"]),
+                }
+                for row in rows
+            ]
+
+
 @_serialize_store_methods(skip=("journal", "observations_for_identity"))
-class SqliteStore(Store):
+class SqliteStore(PortfolioStoreMixin, Store):
     """SQLite implementation of the Store ABC (local/default)."""
 
     def __init__(self, path: str | Path, *, table_prefix: str = "metewright_"):
@@ -552,6 +1060,82 @@ class SqliteStore(Store):
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (provider, account_key, seat)
             );
+            CREATE TABLE IF NOT EXISTS {p}portfolio_members (
+                tenant_id TEXT NOT NULL,
+                member_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                display_name TEXT,
+                status TEXT NOT NULL,
+                payload TEXT NOT NULL CHECK (json_valid(payload)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, member_id)
+            );
+            CREATE TABLE IF NOT EXISTS {p}portfolio_entitlements (
+                tenant_id TEXT NOT NULL,
+                entitlement_id TEXT NOT NULL,
+                owner_member_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                account_key TEXT NOT NULL DEFAULT '',
+                seat TEXT NOT NULL,
+                ownership_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                payload TEXT NOT NULL CHECK (json_valid(payload)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, entitlement_id),
+                UNIQUE (tenant_id, provider, account_key, seat)
+            );
+            CREATE TABLE IF NOT EXISTS {p}portfolio_pools (
+                tenant_id TEXT NOT NULL,
+                pool_id TEXT NOT NULL,
+                entitlement_id TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                account_key TEXT NOT NULL DEFAULT '',
+                seat TEXT NOT NULL,
+                windows TEXT NOT NULL CHECK (json_valid(windows)),
+                payload TEXT NOT NULL CHECK (json_valid(payload)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, pool_id, entitlement_id),
+                UNIQUE (tenant_id, provider, account_key, seat, scope)
+            );
+            CREATE TABLE IF NOT EXISTS {p}portfolio_collectors (
+                tenant_id TEXT NOT NULL,
+                registration_id TEXT NOT NULL,
+                owner_member_id TEXT NOT NULL,
+                entitlement_id TEXT NOT NULL,
+                node TEXT,
+                harness TEXT,
+                probe TEXT,
+                status TEXT NOT NULL,
+                payload TEXT NOT NULL CHECK (json_valid(payload)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, registration_id)
+            );
+            CREATE TABLE IF NOT EXISTS {p}portfolio_policies (
+                tenant_id TEXT NOT NULL,
+                entitlement_id TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                state TEXT NOT NULL,
+                payload TEXT NOT NULL CHECK (json_valid(payload)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, entitlement_id)
+            );
+            CREATE TABLE IF NOT EXISTS {p}portfolio_events (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                actor_member_id TEXT NOT NULL,
+                at TEXT NOT NULL,
+                payload TEXT NOT NULL CHECK (json_valid(payload))
+            );
+            CREATE INDEX IF NOT EXISTS {p}portfolio_events_tenant_idx
+            ON {p}portfolio_events(tenant_id, at);
             CREATE TABLE IF NOT EXISTS {p}observation_annotations (
                 observation_id TEXT NOT NULL,
                 note TEXT NOT NULL,
@@ -572,6 +1156,11 @@ class SqliteStore(Store):
             # gh-161: optional per-consumer attribution on leases (additive migration).
             self.connection.execute(f"ALTER TABLE {p}allocations ADD COLUMN consumer TEXT")
         self.connection.commit()
+        # gh-195: existing registry seats belong to the implicit single-user portfolio.
+        rows = self.connection.execute(f"SELECT provider, account_key, seat FROM {p}seats").fetchall()
+        self.ensure_portfolio_seats(
+            [{"provider": row["provider"], "account": row["account_key"] or None, "seat": row["seat"]} for row in rows]
+        )
 
     def ingest(self, observation: dict) -> dict:
         ingested = sanitize_observation(observation)
@@ -776,6 +1365,7 @@ class SqliteStore(Store):
             (provider, account or "", seat, capabilities_json, plan_json, stamp, stamp),
         )
         self.connection.commit()
+        self.ensure_portfolio_seat(provider, account, seat)
         return _seat_registry_row(self._get_seat_row(provider, account, seat))
 
     def registry_seats(self) -> list[dict]:
@@ -1287,7 +1877,7 @@ class SqliteStore(Store):
 
 
 @_serialize_store_methods(skip=("journal", "observations_for_identity"))
-class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
+class PgStore(PortfolioStoreMixin, Store):  # pragma: no cover - requires a live PostgreSQL instance
     """PostgreSQL implementation of the Store ABC. Requires psycopg (v3).
 
     Uses a configurable table_prefix (default metewright_) so Metewright can
@@ -1432,6 +2022,81 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (provider, account_key, seat)
             )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}portfolio_members (
+                tenant_id TEXT NOT NULL,
+                member_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                display_name TEXT,
+                status TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, member_id)
+            )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}portfolio_entitlements (
+                tenant_id TEXT NOT NULL,
+                entitlement_id TEXT NOT NULL,
+                owner_member_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                account_key TEXT NOT NULL DEFAULT '',
+                seat TEXT NOT NULL,
+                ownership_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, entitlement_id),
+                UNIQUE (tenant_id, provider, account_key, seat)
+            )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}portfolio_pools (
+                tenant_id TEXT NOT NULL,
+                pool_id TEXT NOT NULL,
+                entitlement_id TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                account_key TEXT NOT NULL DEFAULT '',
+                seat TEXT NOT NULL,
+                windows TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, pool_id, entitlement_id),
+                UNIQUE (tenant_id, provider, account_key, seat, scope)
+            )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}portfolio_collectors (
+                tenant_id TEXT NOT NULL,
+                registration_id TEXT NOT NULL,
+                owner_member_id TEXT NOT NULL,
+                entitlement_id TEXT NOT NULL,
+                node TEXT,
+                harness TEXT,
+                probe TEXT,
+                status TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, registration_id)
+            )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}portfolio_policies (
+                tenant_id TEXT NOT NULL,
+                entitlement_id TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                state TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, entitlement_id)
+            )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}portfolio_events (
+                sequence BIGSERIAL PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                actor_member_id TEXT NOT NULL,
+                at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            )""",
+            f"CREATE INDEX IF NOT EXISTS {p}portfolio_events_tenant_idx ON {p}portfolio_events(tenant_id, at)",
             f"""CREATE TABLE IF NOT EXISTS {p}observation_annotations (
                 observation_id TEXT NOT NULL,
                 note TEXT NOT NULL,
@@ -1447,6 +2112,11 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
         for stmt in statements:
             self._exec(stmt)
         self.connection.commit()
+        # gh-195: existing registry seats belong to the implicit single-user portfolio.
+        rows = self._exec(f"SELECT provider, account_key, seat FROM {p}seats").fetchall()
+        self.ensure_portfolio_seats(
+            [{"provider": row["provider"], "account": row["account_key"] or None, "seat": row["seat"]} for row in rows]
+        )
 
     def ingest(self, observation: dict) -> dict:
         ingested = sanitize_observation(observation)
@@ -1858,6 +2528,7 @@ class PgStore(Store):  # pragma: no cover - requires a live PostgreSQL instance
             (provider, account or "", seat, capabilities_json, plan_json, stamp, stamp),
         )
         self.connection.commit()
+        self.ensure_portfolio_seat(provider, account, seat)
         return _seat_registry_row(self._get_seat_row(provider, account, seat))
 
     def registry_seats(self) -> list[dict]:
@@ -2113,11 +2784,20 @@ def open_store(config: dict | None = None, *, db_path: str | Path | None = None)
         dsn = store_cfg.get("dsn")
         if not dsn:
             raise ValueError("store.backend=postgres requires store.dsn")
-        return PgStore(dsn, table_prefix=prefix)
-    if backend != "sqlite":
-        raise ValueError(f"unsupported store backend: {backend}")
-    path = db_path if db_path is not None else store_cfg.get("db_path", "~/.metewright/metewright.db")
-    return SqliteStore(path, table_prefix=prefix)
+        store = PgStore(dsn, table_prefix=prefix)
+    else:
+        if backend != "sqlite":
+            raise ValueError(f"unsupported store backend: {backend}")
+        path = db_path if db_path is not None else store_cfg.get("db_path", "~/.metewright/metewright.db")
+        store = SqliteStore(path, table_prefix=prefix)
+    # gh-195: config-only seats are part of the implicit default portfolio even
+    # before an operator edits them through the mutable seat registry.
+    portfolio_seats = [
+        seat for seat in config.get("seats", []) if isinstance(seat, dict) and seat.get("provider") and seat.get("seat")
+    ]
+    if portfolio_seats:
+        store.ensure_portfolio_seats(portfolio_seats)
+    return store
 
 
 # Naming parity with Underwright (IStore/SqliteStore).

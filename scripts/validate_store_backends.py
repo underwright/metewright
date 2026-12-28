@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from metewright.portfolio import validate_entitlement_request, validate_member_request  # noqa: E402
 from metewright.store import (  # noqa: E402
     IdempotencyConflictError,
     PgStore,
@@ -66,6 +67,32 @@ def exercise_store(store, label: str) -> None:
         ok(f"{label}: idempotency conflict rejected", True)
     ok(f"{label}: journal has one row", store.observation_count() == 1 and len(store.journal()) == 1)
 
+    errors, member = validate_member_request({"tenant_id": "factory", "member_id": "member-a"})
+    ok(f"{label}: portfolio member contract valid", errors == [])
+    store.upsert_portfolio_member(member)
+    errors, entitlement = validate_entitlement_request(
+        {
+            "tenant_id": "factory",
+            "entitlement_id": "ent-a",
+            "owner_member_id": "member-a",
+            "provider": "p",
+            "account": "a",
+            "seat": "s",
+        }
+    )
+    ok(f"{label}: portfolio entitlement contract valid", errors == [])
+    row = store.upsert_portfolio_entitlement(entitlement)
+    ok(
+        f"{label}: portfolio entitlement/pool round-trip",
+        row["owner_member_id"] == "member-a" and len(row["pools"]) == 1,
+    )
+    migrated = store.ensure_portfolio_seat("legacy", "a", "legacy-seat")
+    again = store.ensure_portfolio_seat("legacy", "a", "legacy-seat")
+    ok(
+        f"{label}: canonical seat migration idempotent",
+        migrated["entitlement_id"] == again["entitlement_id"] and len(store.portfolio_entitlements("default")) == 1,
+    )
+
 
 def main() -> None:
     db = ROOT / "build" / "validate-store-backends.db"
@@ -97,6 +124,12 @@ def main() -> None:
         "metewright_observations",
         "metewright_allocations",
         "metewright_allocation_consumption_reports",
+        "metewright_portfolio_members",
+        "metewright_portfolio_entitlements",
+        "metewright_portfolio_pools",
+        "metewright_portfolio_collectors",
+        "metewright_portfolio_policies",
+        "metewright_portfolio_events",
         "otherapp_observations",
         "otherapp_allocations",
         "otherapp_allocation_consumption_reports",
@@ -137,7 +170,17 @@ def main() -> None:
         pg = PgStore(dsn, table_prefix=prefix)
         try:
             # clean only our test-prefixed tables
-            for t in ("allocation_consumption_reports", "allocations", "observations"):
+            for t in (
+                "allocation_consumption_reports",
+                "allocations",
+                "observations",
+                "portfolio_collectors",
+                "portfolio_policies",
+                "portfolio_pools",
+                "portfolio_entitlements",
+                "portfolio_members",
+                "portfolio_events",
+            ):
                 pg._exec(f"DELETE FROM {pg._t(t)}")
             pg.connection.commit()
             exercise_store(pg, f"postgres ({prefix})")
