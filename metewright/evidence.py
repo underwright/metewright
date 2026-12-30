@@ -34,6 +34,27 @@ CAPACITY_SIGNAL_TYPES = {
 }
 CREDIT_SIGNAL_TYPE = "credit_balance"
 
+# Provenance authority for same-scope reconciliation. Freshness remains the
+# primary ordering; this rank breaks exact-timestamp ties so an authoritative
+# reading is the canonical latest row even when a lower-authority duplicate was
+# journaled later (gh-200, paper §4.3).
+PROVENANCE_PRECEDENCE = {
+    "official-api": 5,
+    "functional": 4,
+    "probe": 4,
+    "manual": 3,
+    "observed-failure": 2,
+    "inferred": 1,
+}
+
+
+def _latest_rank(row):
+    return (row.observed_at, row.provenance_precedence, row.index)
+
+
+def _replaces_latest(row, incumbent):
+    return _latest_rank(row) >= _latest_rank(incumbent)
+
 
 def _number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
@@ -156,6 +177,7 @@ class Row:
         "reset_at",
         "observer_node",
         "observer_harness",
+        "provenance_precedence",
     )
 
     def __init__(self, observation, index):
@@ -164,6 +186,7 @@ class Row:
         signal_type = signal["type"]
         self.observation = observation
         self.index = index
+        self.provenance_precedence = PROVENANCE_PRECEDENCE.get((observation.get("provenance") or {}).get("kind"), 0)
         self.type = signal_type
         self.is_capacity = signal_type in CAPACITY_SIGNAL_TYPES
         self.observed_at = _parse_iso_cached(observation["observed_at"])
@@ -193,9 +216,10 @@ class Row:
 class Scan:
     """Annotated digest of one seat's observations, in original row order.
 
-    `latest_by_key` reproduces the latest-per-capacity-key reduction exactly:
-    rows are reduced in original order and a strictly-later-or-equal observed_at
-    replaces the incumbent, so ties go to the later row in iteration order.
+    `latest_by_key` is the canonical latest-per-capacity-key reduction:
+    freshness is primary, exact-timestamp ties are broken by provenance
+    authority, and equal-authority ties go to the later journal row. That is
+    the same reconciliation order the strict observation contract documents.
 
     `quota_groups`, `topology`, and `reset_times` are the pure row-function
     reductions behind burn-rate grouping, observer topology, and cadence
@@ -226,7 +250,7 @@ class Scan:
         latest = {}
         for row in self.capacity_rows:
             incumbent = latest.get(row.cap_key)
-            if incumbent is None or row.observed_at >= incumbent.observed_at:
+            if incumbent is None or _replaces_latest(row, incumbent):
                 latest[row.cap_key] = row
         self.latest_by_key = latest
         groups = {}
@@ -270,7 +294,7 @@ class Scan:
         for row in new_rows:
             if row.is_capacity:
                 incumbent = latest.get(row.cap_key)
-                if incumbent is None or row.observed_at >= incumbent.observed_at:
+                if incumbent is None or _replaces_latest(row, incumbent):
                     latest[row.cap_key] = row
             if row.type in METERED_SIGNAL_TYPES:
                 if row.quota_numeric:

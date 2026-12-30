@@ -2280,7 +2280,8 @@
                     "schema_version",
                     "generated_at",
                     "fleet",
-                    "seats"
+                    "seats",
+                    "resource_pools"
                   ],
                   "properties": {
                     "schema_version": {
@@ -2295,7 +2296,8 @@
                       "required": [
                         "configured_seat_count",
                         "observed_seat_count",
-                        "observation_count"
+                        "observation_count",
+                        "resource_pool_count"
                       ],
                       "properties": {
                         "configured_seat_count": {
@@ -2309,6 +2311,11 @@
                         "observation_count": {
                           "type": "integer",
                           "minimum": 0
+                        },
+                        "resource_pool_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Number of canonical resource-pool derivations in resource_pools."
                         }
                       }
                     },
@@ -2571,6 +2578,265 @@
                               "null"
                             ],
                             "description": "Latest local_compute signal for node-bound local seats (gh-157): facts (free_vram_bytes, free_mem_bytes, gpu_util, cpu_load, ...), provenance, observed_at, stale_after, fresh. Null when the seat has no local_compute evidence."
+                          }
+                        }
+                      }
+                    },
+                    "resource_pools": {
+                      "type": "array",
+                      "description": "Canonical portfolio-resolved capacity pools (gh-200). Harness/host are observer dimensions, not separate pools; unresolved, ambiguous, or conflicting identity is strict_scope unknown and never guess-merged. Distinct pools are never summed or averaged.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "resource_key",
+                          "entitlement_key",
+                          "tenant_id",
+                          "pool_id",
+                          "scope",
+                          "strict_scope",
+                          "resolution",
+                          "identity",
+                          "entitlement_ids",
+                          "authorized_principals",
+                          "model_applicability",
+                          "permitted_execution_identities",
+                          "entitlements",
+                          "source_identities",
+                          "observers",
+                          "state",
+                          "evidence_state",
+                          "quota_state",
+                          "reset_at",
+                          "windows",
+                          "constraint",
+                          "concurrency",
+                          "strict_evidence",
+                          "degraded_sources",
+                          "observation_count",
+                          "capacity_accounting"
+                        ],
+                        "properties": {
+                          "resource_key": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Opaque stable canonical pool key when resolved; null for unknown-scope groups."
+                          },
+                          "entitlement_key": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Opaque stable canonical entitlement key for single-entitlement resolutions; null when unknown."
+                          },
+                          "tenant_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "pool_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "scope": {
+                            "type": "string",
+                            "description": "Resolved pool scope or unknown."
+                          },
+                          "strict_scope": {
+                            "enum": [
+                              "resolved",
+                              "unknown"
+                            ],
+                            "description": "Only resolved scope may support strict admission."
+                          },
+                          "resolution": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "status",
+                              "reason",
+                              "mapping"
+                            ],
+                            "properties": {
+                              "status": {
+                                "enum": [
+                                  "resolved",
+                                  "unresolved",
+                                  "ambiguous",
+                                  "conflict"
+                                ]
+                              },
+                              "reason": {
+                                "type": "string"
+                              },
+                              "mapping": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "identity": {
+                            "$ref": "#/components/schemas/Identity"
+                          },
+                          "entitlement_ids": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "authorized_principals": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "Owner member/service-principal ids associated with the pool evidence."
+                          },
+                          "model_applicability": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            },
+                            "description": "Model/harness mappings declared by contributing entitlements."
+                          },
+                          "permitted_execution_identities": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            },
+                            "description": "Execution identities declared by contributing entitlements."
+                          },
+                          "entitlements": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            }
+                          },
+                          "source_identities": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/Identity"
+                            },
+                            "description": "Legacy provider/account/seat bindings that contributed rows."
+                          },
+                          "observers": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "node",
+                                "harness"
+                              ],
+                              "properties": {
+                                "node": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "harness": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ]
+                          },
+                          "evidence_state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ],
+                            "description": "State the merged raw evidence derived before unknown-scope forcing."
+                          },
+                          "quota_state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ]
+                          },
+                          "reset_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "windows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            },
+                            "description": "Latest reading per overlapping window constraint on this one pool."
+                          },
+                          "constraint": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "concurrency": {
+                            "type": "object"
+                          },
+                          "strict_evidence": {
+                            "type": "object",
+                            "description": "Strict eligibility plus machine-readable reason; unknown-scope rows are always ineligible."
+                          },
+                          "degraded_sources": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "observation_count": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "capacity_accounting": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "counted_once",
+                              "same_scope_rule",
+                              "cross_pool_aggregation"
+                            ],
+                            "properties": {
+                              "counted_once": {
+                                "type": "boolean"
+                              },
+                              "same_scope_rule": {
+                                "const": "freshest_then_provenance_precedence"
+                              },
+                              "cross_pool_aggregation": {
+                                "const": "none"
+                              }
+                            }
                           }
                         }
                       }

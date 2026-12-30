@@ -47,6 +47,36 @@
           "type": "string",
           "minLength": 1
         },
+        "resource": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional canonical resource hint supplied by an emitter that has portfolio registry context. Harness/host remain observer dimensions; these opaque ids disambiguate the entitlement/pool being observed.",
+          "properties": {
+            "tenant_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$",
+              "description": "Opaque portfolio tenant id."
+            },
+            "entitlement_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$",
+              "description": "Opaque portfolio entitlement id."
+            },
+            "pool_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$",
+              "description": "Opaque resource pool id on the resolved entitlement."
+            },
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional pool scope selector such as account, organization, or a provider-specific scope label."
+            }
+          }
+        },
         "observer": {
           "type": ["object", "null"],
           "additionalProperties": false,

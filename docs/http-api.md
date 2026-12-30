@@ -28,6 +28,13 @@ The v1 surface is intentionally small and orchestrator-neutral:
   `weekly` × 52/12, `annual` / 12, `monthly` as-is; `one_time`/`free` excluded),
   and `next_billing_events` (upcoming `renews_at` sorted soonest-first, max 10).
   It is arithmetic over declared plan data, not observed evidence.
+  The response also carries canonical `resource_pools` (and
+  `fleet.resource_pool_count`): portfolio-resolved pool derivations with opaque
+  resource keys, resolution status/reason, contributing legacy identities and
+  observer harness/host dimensions, per-window constraints, strict scope, and
+  count-once accounting. Harness/host never create additional pools;
+  unresolved/ambiguous/conflicting mappings are `strict_scope: unknown` and
+  state `unknown`, never silently merged. See `docs/resource-identity.md`.
 - `POST /v1/agents/status` — Underwright-facing readiness for an explicit required list of
   `harness@node` agents mapped to `(provider, account, seat)`. Returns `metewright.agents-status.v1`
   with per-agent status, `launchable`, reasons, freshness/provenance, reset, and every quota window.

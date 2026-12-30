@@ -105,6 +105,7 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | `collector-framework.md` | probe contract, `agents.json` manifest, adding probes |
 | `source-trust.md` | per-probe decision classes, freshness/reconciliation, adapter degradation, Copilot authorization note |
 | `portfolio-registry.md` | tenant/member entitlement registry, scoped reads, consent/revocation, migration, validator |
+| `resource-identity.md` | canonical resource/pool resolution, observer-vs-pool identity, unknown-scope behavior, validator |
 | `quota-collection-research.md` | why the probe set looks the way it does |
 | `codex-provider.md`, `copilot-provider.md`, `muse-code-provider.md` | provider-specific probe notes |
 | `alerts.md` | seat-state transition alerts: classes, config, sinks, payload, retry |

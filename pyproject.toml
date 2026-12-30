@@ -48,6 +48,7 @@ source = [
   "metewright.security",
   "metewright.validation",
   "metewright.portfolio",
+  "metewright.resource_identity",
   "metewright.derive",
   "metewright.ingest",
   "metewright.service",

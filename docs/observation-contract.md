@@ -16,8 +16,12 @@ Every v1 observation must include:
 
 - `observation_id`: unique emitter-side identifier.
 - `idempotency_key`: stable key so safe retries do not duplicate effects.
-- `identity.provider/account/seat`: capacity identity; account may be null,
-  never a credential identifier.
+- `identity.provider/account/seat`: legacy capacity binding identity; account
+  may be null, never a credential identifier.
+- `identity.resource` (optional): opaque portfolio resource hints
+  (`tenant_id`, `entitlement_id`, `pool_id`, `scope`) used for canonical
+  shared-pool resolution. Harness/host are observer dimensions and never new
+  pools by themselves. See [`resource-identity.md`](resource-identity.md).
 - `identity.observer.node/harness`: machine/harness topology when applicable,
   explicitly null when unknown or not applicable.
 - `provenance.kind/source`: how the fact was obtained and which non-secret
@@ -192,6 +196,13 @@ The v1 derivation rules are intentionally simple and auditable:
    seat from allocation while fresh, and a fresher `available` attestation is
    the re-enable path. A newer or stronger observation can supersede
    it under the same deterministic rules.
+
+Canonical resource identity is resolved before strict pool interpretation:
+observations that resolve to one portfolio pool are derived together once,
+while unresolved, ambiguous, or conflicting mappings are unknown-scope rather
+than merged. The legacy per-seat derivation above remains for compatibility;
+`resource_pools` in fleet status is the canonical consumer surface. See
+[`resource-identity.md`](resource-identity.md).
 
 ## Concurrency capacity class (parallel-session ceilings)
 

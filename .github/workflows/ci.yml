@@ -85,6 +85,9 @@ jobs:
       - name: Run portfolio-registry validation harness
         run: python scripts/validate_portfolio_registry.py
 
+      - name: Run resource-identity validation harness
+        run: python scripts/validate_resource_identity.py
+
       - name: Run rate-limit capacity class validation
         run: python scripts/validate_rate_limit_class.py
       - name: Run seat-editing validation harness
