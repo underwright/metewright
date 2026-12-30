@@ -7,11 +7,17 @@ surface.
 
 ## Install
 
-Install a tagged release directly from GitHub:
+Install the released package from PyPI:
+
+```bash
+pipx install metewright
+metewright --version
+```
+
+Or a tagged release directly from GitHub:
 
 ```bash
 pipx install 'git+https://github.com/underwright/metewright.git@v0.1.0'
-metewright --version
 ```
 
 In Node-centric environments, `npx metewright` (npm package
@@ -36,7 +42,7 @@ or reinstall the desired tag:
 
 ```bash
 pipx uninstall metewright
-pipx install 'git+https://github.com/underwright/metewright.git@v0.1.0'
+pipx install 'metewright==0.1.0'   # or a git ref for a pre-release
 ```
 
 The SQLite observation journal is local operator data. Before upgrading, keep the existing

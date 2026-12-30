@@ -45,7 +45,7 @@ def main():
     docs_ok = all(
         phrase in quickstart
         for phrase in [
-            "pipx install 'git+https://github.com/underwright/metewright.git@v0.1.0'",
+            "pipx install metewright",
             "pipx upgrade metewright",
             "metewright init",
             "metewright serve",
