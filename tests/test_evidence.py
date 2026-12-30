@@ -222,3 +222,28 @@ def test_scan_extension_through_live_store_ingest(tmp_path):
     reference = snapshot_document(key, rows, now)
     extended = snapshot_document(key, rows, now, _scan=_SCAN_CACHE.scan_for(key, rows))
     assert json.dumps(reference, sort_keys=True) == json.dumps(extended, sort_keys=True)
+
+
+def test_scan_latest_same_timestamp_prefers_higher_provenance_authority():
+    ts = "2026-12-01T00:00:00Z"
+    official = make_obs(1, ts, signal_type="quota_usage", used=80)
+    official["observation_id"] = "official"
+    official["provenance"]["kind"] = "official-api"
+    probe = make_obs(2, ts, signal_type="quota_usage", used=20)
+    probe["observation_id"] = "probe-later-row"
+
+    scan = scan_observations([official, probe])
+    key = next(iter(scan.latest_by_key))
+    assert scan.latest_by_key[key].observation["observation_id"] == "official"
+
+    cache = ScanCache()
+    cache.scan_for(("p", None, "s"), [probe])
+    extended = cache.scan_for(("p", None, "s"), [probe, official])
+    assert extended.latest_by_key[key].observation["observation_id"] == "official"
+    assert_same_scan(extended, scan_observations([probe, official]))
+
+    authoritative_first = ScanCache()
+    authoritative_first.scan_for(("p", None, "s"), [official])
+    extended = authoritative_first.scan_for(("p", None, "s"), [official, probe])
+    assert extended.latest_by_key[key].observation["observation_id"] == "official"
+    assert_same_scan(extended, scan_observations([official, probe]))

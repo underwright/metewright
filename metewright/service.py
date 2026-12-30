@@ -13,6 +13,11 @@ from metewright.derive import (
 )
 from metewright.derive import utc_now as utc_now_dt
 from metewright.evidence import ScanCache
+from metewright.resource_identity import (
+    group_observations_by_resource,
+    resolve_seat_key,
+    summarize_resolutions,
+)
 from metewright.store import utc_now
 
 log = logging.getLogger(__name__)
@@ -172,6 +177,199 @@ def _seat_consumers(store, seat_config, key, now):
     return seat_consumers_document(store, seat_config, key, now)
 
 
+def _resource_source_identities(observations, seed_keys=None):
+    keys = set(seed_keys or [])
+    for observation in observations:
+        identity = observation.get("identity") or {}
+        if identity.get("provider") is not None and identity.get("seat") is not None:
+            keys.add((identity["provider"], identity.get("account"), identity["seat"]))
+    return [
+        {"provider": provider, "account": account, "seat": seat}
+        for provider, account, seat in sorted(keys, key=lambda key: (key[0], "" if key[1] is None else key[1], key[2]))
+    ]
+
+
+def _resource_observers(observations):
+    observers = set()
+    for observation in observations:
+        observer = (observation.get("identity") or {}).get("observer") or {}
+        node = observer.get("node")
+        harness = observer.get("harness")
+        if node or harness:
+            observers.add((node, harness))
+    return [
+        {"node": node, "harness": harness}
+        for node, harness in sorted(
+            observers, key=lambda item: ("" if item[0] is None else item[0], "" if item[1] is None else item[1])
+        )
+    ]
+
+
+def _append_resource_seed(entries, key, resolution):
+    group_key = ("resolved", resolution["resource_key"]) if resolution["status"] == "resolved" else ("unknown", *key)
+    entry = entries.setdefault(
+        group_key, {"group_key": group_key, "observations": [], "resolutions": [], "seed_keys": []}
+    )
+    entry["resolutions"].append(resolution)
+    if key not in entry.setdefault("seed_keys", []):
+        entry["seed_keys"].append(key)
+
+
+def resource_pool_documents(store, keys, observations_by_key, now, snapshots_by_key=None):
+    """Canonical pool derivations grouped by portfolio resource identity.
+
+    This is deliberately additive to legacy per-seat status rows. Resolved
+    groups derive exactly one snapshot per resource pool; unknown-scope groups
+    are forced to `unknown` so strict consumers never mistake unmapped or
+    conflicting evidence for exhausted (or available) capacity.
+    """
+    entitlements = store.portfolio_entitlements()
+    all_observations = []
+    for key in keys:
+        all_observations.extend(observations_by_key.get(key, []))
+    entries = {}
+    for entry in group_observations_by_resource(all_observations, entitlements):
+        entry["seed_keys"] = []
+        entries[tuple(entry["group_key"])] = entry
+    for key in keys:
+        if observations_by_key.get(key):
+            continue
+        _append_resource_seed(entries, key, resolve_seat_key(key[0], key[1], key[2], entitlements))
+    for entitlement in entitlements:
+        # Registered active resources exist even before their first observation
+        # (or after journal retention removes it). Seed their canonical binding
+        # so the pool is visible as resolved-but-unknown rather than vanishing
+        # merely because no legacy seat row references it.
+        if entitlement.get("status", "active") != "active":
+            continue
+        key = (entitlement.get("provider"), entitlement.get("account"), entitlement.get("seat"))
+        if observations_by_key.get(key):
+            continue
+        _append_resource_seed(entries, key, resolve_seat_key(key[0], key[1], key[2], entitlements))
+
+    documents = []
+    for entry in sorted(entries.values(), key=lambda item: str(item["group_key"])):
+        observations = entry["observations"]
+        resolution = summarize_resolutions(entry["resolutions"])
+        resolved = resolution["status"] == "resolved" and resolution.get("resource_key") is not None
+        if resolved:
+            canonical_identity = resolution["identity"]
+        elif observations:
+            first_identity = observations[0].get("identity") or {}
+            canonical_identity = {
+                "provider": first_identity.get("provider"),
+                "account": first_identity.get("account"),
+                "seat": first_identity.get("seat"),
+            }
+        elif entry.get("seed_keys"):
+            seed = entry["seed_keys"][0]
+            canonical_identity = {"provider": seed[0], "account": seed[1], "seat": seed[2]}
+        else:
+            canonical_identity = resolution.get("identity") or {"provider": None, "account": None, "seat": None}
+        identity_key = (
+            canonical_identity.get("provider"),
+            canonical_identity.get("account"),
+            canonical_identity.get("seat"),
+        )
+        raw_keys_for_snapshot = []
+        for observation in observations:
+            identity = observation.get("identity") or {}
+            if identity.get("provider") is not None and identity.get("seat") is not None:
+                raw_key = (identity["provider"], identity.get("account"), identity["seat"])
+                if raw_key not in raw_keys_for_snapshot:
+                    raw_keys_for_snapshot.append(raw_key)
+        seed_keys_for_snapshot = [key for key in entry.get("seed_keys", []) if key not in raw_keys_for_snapshot]
+        source_keys = raw_keys_for_snapshot + seed_keys_for_snapshot
+        snapshot = None
+        if snapshots_by_key is not None and len(source_keys) == 1:
+            only_key = source_keys[0]
+            if len(observations_by_key.get(only_key, [])) == len(observations):
+                # Common case: one legacy binding maps to one canonical pool.
+                # Reuse the already-derived per-seat snapshot instead of
+                # deriving the same immutable journal rows a second time.
+                snapshot = snapshots_by_key.get(only_key)
+        if snapshot is None:
+            snapshot = snapshot_document(identity_key, observations, now)
+        evidence_state = snapshot["state"]["value"]
+        strict_evidence = snapshot["strict_evidence"]
+        state_value = evidence_state
+        strict_scope = "resolved" if resolved else "unknown"
+        if not resolved:
+            state_value = "unknown"
+            strict_evidence = {
+                "strict_eligible": False,
+                "decision_class": "unknown-scope",
+                "reason": f"resource identity {resolution['status']}: {resolution['reason']}",
+            }
+        entitlement_rows = []
+        seen_entitlements = set()
+        for item in entry["resolutions"]:
+            entitlement = item.get("entitlement")
+            if not entitlement:
+                continue
+            entitlement_key = (entitlement.get("tenant_id"), entitlement.get("entitlement_id"))
+            if entitlement_key in seen_entitlements:
+                continue
+            seen_entitlements.add(entitlement_key)
+            entitlement_rows.append(entitlement)
+        raw_keys = []
+        for observation in observations:
+            identity = observation.get("identity") or {}
+            if identity.get("provider") is not None and identity.get("seat") is not None:
+                raw_key = (identity["provider"], identity.get("account"), identity["seat"])
+                if raw_key not in raw_keys:
+                    raw_keys.append(raw_key)
+        seed_keys = [key for key in entry.get("seed_keys", []) if key not in raw_keys]
+        documents.append(
+            {
+                "resource_key": resolution.get("resource_key") if resolved else None,
+                "entitlement_key": resolution.get("entitlement_key") if resolved else None,
+                "tenant_id": resolution.get("tenant_id") if resolved else None,
+                "pool_id": resolution.get("pool_id") if resolved else None,
+                "scope": resolution.get("resource_scope") if resolved else "unknown",
+                "strict_scope": strict_scope,
+                "resolution": {
+                    "status": resolution["status"],
+                    "reason": resolution["reason"],
+                    "mapping": resolution.get("mapping"),
+                },
+                "identity": canonical_identity,
+                "entitlement_ids": sorted(row["entitlement_id"] for row in entitlement_rows),
+                "authorized_principals": sorted(
+                    {row["owner_member_id"] for row in entitlement_rows if row.get("owner_member_id")}
+                ),
+                "model_applicability": [
+                    mapping for row in entitlement_rows for mapping in row.get("model_harness_mappings", [])
+                ],
+                "permitted_execution_identities": [
+                    execution for row in entitlement_rows for execution in row.get("permitted_execution_identities", [])
+                ],
+                "entitlements": sorted(
+                    entitlement_rows,
+                    key=lambda row: (row.get("tenant_id") or "", row.get("entitlement_id") or ""),
+                ),
+                "source_identities": _resource_source_identities(observations, seed_keys),
+                "observers": _resource_observers(observations),
+                "state": state_value,
+                "evidence_state": evidence_state,
+                "quota_state": snapshot["quota_state"],
+                "reset_at": snapshot["reset_at"]["value"] if resolved else None,
+                "windows": snapshot["windows"],
+                "constraint": snapshot["constraint"],
+                "concurrency": snapshot["concurrency"],
+                "strict_evidence": strict_evidence,
+                "degraded_sources": snapshot.get("degraded_sources", []),
+                "observation_count": len(observations),
+                "capacity_accounting": {
+                    "counted_once": resolved,
+                    "same_scope_rule": "freshest_then_provenance_precedence",
+                    "cross_pool_aggregation": "none",
+                },
+            }
+        )
+    return documents
+
+
 def status_document(store, config: dict) -> dict:
     started = time.monotonic()
     observed = store.seat_observations()
@@ -182,16 +380,20 @@ def status_document(store, config: dict) -> dict:
         key=lambda key: (key[0], "" if key[1] is None else key[1], key[2]),
     )
     seats = []
+    observations_by_key = {}
+    snapshots_by_key = {}
     now = utc_now_dt()
     for provider, account, seat in keys:
         key = (provider, account, seat)
         observed_info = observed.get(key, {"observation_count": 0, "latest_observed_at": None})
         observations = store.observations_for_identity(provider, account, seat)
+        observations_by_key[key] = observations
         scan = _SCAN_CACHE.scan_for(key, observations)
         seat_config = seat_configs.get(key, {})
         snapshot = snapshot_document(
             key, observations, now, seat_concurrency_fallback(store, seat_config, key, now), _scan=scan
         )
+        snapshots_by_key[key] = snapshot
         latest_observation = None
         if scan.capacity_rows:
             # max ties go to the first row in journal order, as before; the
@@ -238,6 +440,7 @@ def status_document(store, config: dict) -> dict:
         if consumers is not None:
             seat_entry["consumers"] = consumers
         seats.append(seat_entry)
+    resource_pools = resource_pool_documents(store, keys, observations_by_key, now, snapshots_by_key)
     document = {
         "schema_version": "metewright.status.v1",
         "generated_at": utc_now(),
@@ -248,8 +451,10 @@ def status_document(store, config: dict) -> dict:
             "observation_count": store.observation_count(),
             "store": {"db_bytes": store.db_bytes(), "rollup_count": store.rollup_count()},
             "cost": fleet_cost_document([seat for seat in seats if not seat.get("disabled")]),
+            "resource_pool_count": len(resource_pools),
         },
         "seats": seats,
+        "resource_pools": resource_pools,
     }
     log.debug(
         "status_document: %d seats (%d configured, %d observed) in %.0fms",
