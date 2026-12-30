@@ -3,7 +3,7 @@ name: release
 # Tag-driven PyPI release using trusted publishing (OIDC) — no stored tokens.
 # One-time PyPI-side step (web, account owner): on pypi.org → the metewright
 # project → Publishing → add a "pending publisher" for repo
-# alanatcovasant/metewright, workflow release.yml, environment "pypi".
+# underwright/metewright, workflow release.yml, environment "pypi".
 # If the project does not exist yet, a pending publisher can be registered
 # before the first upload under the same settings page.
 
