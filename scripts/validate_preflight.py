@@ -5,11 +5,12 @@ Uses an ephemeral loopback service and synthetic seats/observations only — no
 live provider credentials. Positive coverage proves one demand evaluates
 identically through HTTP and CLI, feasible capacity returns AVAILABLE with a
 decision id and evidence references, unknown evidence never outranks feasible
-capacity, overlapping windows name the blocking constraint, and coordinated
-reservations reduce headroom without double-counting consumption already
-reflected in the reading. Negative coverage proves strict stale evidence is
-UNKNOWN with a distinct CLI exit, disabled seats stay DISABLED with fresh
-quota evidence, out-of-scope units are 422/exit 4, and transport failure is
+capacity, overlapping windows name the blocking constraint and exit as
+constrained/waiting (2), and coordinated reservations reduce headroom without
+double-counting consumption already reflected in the reading. Negative coverage
+proves strict stale evidence is UNKNOWN with a distinct CLI exit, disabled
+seats stay DISABLED with fresh quota evidence, out-of-scope units are
+422/exit 4, and transport failure is
 exit 5.
 """
 
@@ -494,6 +495,12 @@ def main():
                 and "PT5H" in blocking
                 and ("resource_key" in json.dumps(first.get("resource", {})) or "pool" in blocking),
                 json.dumps({"status": code, "body": windows})[:1200],
+            )
+            cli_window = run_cli(base, db_path, config_path, window_demand_path, windows_candidates)
+            failures += not report(
+                "positive: constrained/waiting capacity exits with distinct code 2",
+                cli_window.returncode == 2,
+                f"rc={cli_window.returncode} stdout={cli_window.stdout[-200:]} stderr={cli_window.stderr[-200:]}",
             )
 
             stale_request = {
