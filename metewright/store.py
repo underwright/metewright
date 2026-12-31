@@ -356,6 +356,38 @@ class Store(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def import_catalog(self, document: dict) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def catalog_snapshot(self, snapshot_id: str) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def latest_catalog_snapshot(self) -> dict | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def catalog_snapshots(self) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def catalog_candidates(self, snapshot_id: str | None = None) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def catalog_candidate_exists(self, candidate_key: str) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    def append_catalog_override(self, document: dict) -> dict:
+        raise NotImplementedError
+
+    @abstractmethod
+    def catalog_overrides(self, tenant_id: str | None = None) -> list[dict]:
+        raise NotImplementedError
+
+    @abstractmethod
     def close(self) -> None:
         raise NotImplementedError
 
@@ -905,8 +937,181 @@ class PortfolioStoreMixin:
             ]
 
 
+class CatalogStoreMixin:
+    """Shared immutable model-catalog implementation for SQLite and PostgreSQL.
+
+    Public catalog imports are immutable snapshots. Tenant/org overrides are
+    append-versioned separately so a public refresh can never overwrite them and
+    a historical snapshot can be interpreted with the override state visible at
+    that snapshot's import time.
+    """
+
+    def _catalog_execute(self, sql: str, params=()):
+        return self._portfolio_execute(sql, params)
+
+    @staticmethod
+    def _catalog_document(row) -> dict:
+        return PortfolioStoreMixin._load_payload(row["payload"])
+
+    def import_catalog(self, document: dict) -> dict:
+        with self._store_lock:
+            existing = self.catalog_snapshot(document["snapshot_id"])
+            if existing is not None:
+                result = dict(existing)
+                result["imported"] = False
+                result["duplicate"] = True
+                return result
+            created_at = utc_now()
+            snapshot = {
+                "schema_version": "metewright.model-catalog-snapshot.v1",
+                "snapshot_id": document["snapshot_id"],
+                "created_at": created_at,
+                "source": document["source"],
+                "candidate_count": len(document["candidates"]),
+            }
+            payload = PortfolioStoreMixin._json_payload(snapshot)
+            try:
+                self._catalog_execute(
+                    f"""
+                    INSERT INTO {self._t("catalog_snapshots")}
+                    (snapshot_id, created_at, candidate_count, payload)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (snapshot["snapshot_id"], created_at, snapshot["candidate_count"], payload),
+                )
+                for candidate in document["candidates"]:
+                    stored = dict(candidate)
+                    stored["snapshot_id"] = snapshot["snapshot_id"]
+                    self._catalog_execute(
+                        f"""
+                        INSERT INTO {self._t("catalog_candidates")}
+                        (snapshot_id, candidate_key, provider, route, model_id, harness_id, lifecycle, payload)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            snapshot["snapshot_id"],
+                            candidate["candidate_key"],
+                            candidate["provider"],
+                            candidate["route"],
+                            candidate["model"]["id"],
+                            candidate["harness"]["id"],
+                            candidate.get("lifecycle", "current"),
+                            PortfolioStoreMixin._json_payload(stored),
+                        ),
+                    )
+                self.connection.commit()
+            except Exception as exc:
+                self.connection.rollback()
+                detail = str(exc).lower()
+                if "unique constraint" in detail or "duplicate key" in detail:
+                    existing = self.catalog_snapshot(document["snapshot_id"])
+                    if existing is not None:
+                        result = dict(existing)
+                        result["imported"] = False
+                        result["duplicate"] = True
+                        return result
+                raise
+            result = dict(snapshot)
+            result["imported"] = True
+            result["duplicate"] = False
+            return result
+
+    def catalog_snapshot(self, snapshot_id: str) -> dict | None:
+        with self._store_lock:
+            row = self._catalog_execute(
+                f"SELECT * FROM {self._t('catalog_snapshots')} WHERE snapshot_id = ?",
+                (snapshot_id,),
+            ).fetchone()
+            return self._catalog_document(row) if row else None
+
+    def latest_catalog_snapshot(self) -> dict | None:
+        with self._store_lock:
+            row = self._catalog_execute(
+                f"SELECT * FROM {self._t('catalog_snapshots')} ORDER BY sequence DESC LIMIT 1"
+            ).fetchone()
+            return self._catalog_document(row) if row else None
+
+    def catalog_snapshots(self) -> list[dict]:
+        with self._store_lock:
+            rows = self._catalog_execute(f"SELECT * FROM {self._t('catalog_snapshots')} ORDER BY sequence").fetchall()
+            return [self._catalog_document(row) for row in rows]
+
+    def catalog_candidates(self, snapshot_id: str | None = None) -> list[dict]:
+        with self._store_lock:
+            if snapshot_id is None:
+                latest = self.latest_catalog_snapshot()
+                if latest is None:
+                    return []
+                snapshot_id = latest["snapshot_id"]
+            rows = self._catalog_execute(
+                f"""
+                SELECT * FROM {self._t("catalog_candidates")}
+                WHERE snapshot_id = ?
+                ORDER BY provider, route, model_id, harness_id, candidate_key
+                """,
+                (snapshot_id,),
+            ).fetchall()
+            return [self._catalog_document(row) for row in rows]
+
+    def catalog_candidate_exists(self, candidate_key: str) -> bool:
+        with self._store_lock:
+            row = self._catalog_execute(
+                f"SELECT 1 FROM {self._t('catalog_candidates')} WHERE candidate_key = ? LIMIT 1",
+                (candidate_key,),
+            ).fetchone()
+            return row is not None
+
+    def append_catalog_override(self, document: dict) -> dict:
+        with self._store_lock:
+            stored = dict(document)
+            stored["created_at"] = utc_now()
+            payload = PortfolioStoreMixin._json_payload(stored)
+            try:
+                self._catalog_execute(
+                    f"""
+                    INSERT INTO {self._t("catalog_overrides")}
+                    (tenant_id, candidate_key, created_at, payload)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (stored["tenant_id"], stored["candidate_key"], stored["created_at"], payload),
+                )
+                row = self._catalog_execute(
+                    f"""
+                    SELECT * FROM {self._t("catalog_overrides")}
+                    WHERE tenant_id = ? AND candidate_key = ?
+                    ORDER BY sequence DESC LIMIT 1
+                    """,
+                    (stored["tenant_id"], stored["candidate_key"]),
+                ).fetchone()
+                self.connection.commit()
+            except Exception:
+                self.connection.rollback()
+                raise
+            result = self._catalog_document(row)
+            result["sequence"] = row["sequence"]
+            return result
+
+    def catalog_overrides(self, tenant_id: str | None = None) -> list[dict]:
+        with self._store_lock:
+            if tenant_id is None:
+                rows = self._catalog_execute(
+                    f"SELECT * FROM {self._t('catalog_overrides')} ORDER BY sequence"
+                ).fetchall()
+            else:
+                rows = self._catalog_execute(
+                    f"SELECT * FROM {self._t('catalog_overrides')} WHERE tenant_id = ? ORDER BY sequence",
+                    (tenant_id,),
+                ).fetchall()
+            results = []
+            for row in rows:
+                document = self._catalog_document(row)
+                document["sequence"] = row["sequence"]
+                results.append(document)
+            return results
+
+
 @_serialize_store_methods(skip=("journal", "observations_for_identity"))
-class SqliteStore(PortfolioStoreMixin, Store):
+class SqliteStore(CatalogStoreMixin, PortfolioStoreMixin, Store):
     """SQLite implementation of the Store ABC (local/default)."""
 
     def __init__(self, path: str | Path, *, table_prefix: str = "metewright_"):
@@ -1136,6 +1341,37 @@ class SqliteStore(PortfolioStoreMixin, Store):
             );
             CREATE INDEX IF NOT EXISTS {p}portfolio_events_tenant_idx
             ON {p}portfolio_events(tenant_id, at);
+            CREATE TABLE IF NOT EXISTS {p}catalog_snapshots (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                snapshot_id TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                candidate_count INTEGER NOT NULL,
+                payload TEXT NOT NULL CHECK (json_valid(payload))
+            );
+            CREATE TABLE IF NOT EXISTS {p}catalog_candidates (
+                snapshot_id TEXT NOT NULL REFERENCES {p}catalog_snapshots(snapshot_id),
+                candidate_key TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                route TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                harness_id TEXT NOT NULL,
+                lifecycle TEXT NOT NULL,
+                payload TEXT NOT NULL CHECK (json_valid(payload)),
+                PRIMARY KEY (snapshot_id, candidate_key)
+            );
+            CREATE INDEX IF NOT EXISTS {p}catalog_candidates_lookup_idx
+            ON {p}catalog_candidates(snapshot_id, provider, route, model_id, harness_id);
+            CREATE INDEX IF NOT EXISTS {p}catalog_candidates_key_idx
+            ON {p}catalog_candidates(candidate_key);
+            CREATE TABLE IF NOT EXISTS {p}catalog_overrides (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                candidate_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload TEXT NOT NULL CHECK (json_valid(payload))
+            );
+            CREATE INDEX IF NOT EXISTS {p}catalog_overrides_lookup_idx
+            ON {p}catalog_overrides(tenant_id, candidate_key, sequence);
             CREATE TABLE IF NOT EXISTS {p}observation_annotations (
                 observation_id TEXT NOT NULL,
                 note TEXT NOT NULL,
@@ -1877,7 +2113,7 @@ class SqliteStore(PortfolioStoreMixin, Store):
 
 
 @_serialize_store_methods(skip=("journal", "observations_for_identity"))
-class PgStore(PortfolioStoreMixin, Store):  # pragma: no cover - requires a live PostgreSQL instance
+class PgStore(CatalogStoreMixin, PortfolioStoreMixin, Store):  # pragma: no cover - requires a live PostgreSQL instance
     """PostgreSQL implementation of the Store ABC. Requires psycopg (v3).
 
     Uses a configurable table_prefix (default metewright_) so Metewright can
@@ -2097,6 +2333,40 @@ class PgStore(PortfolioStoreMixin, Store):  # pragma: no cover - requires a live
                 payload TEXT NOT NULL
             )""",
             f"CREATE INDEX IF NOT EXISTS {p}portfolio_events_tenant_idx ON {p}portfolio_events(tenant_id, at)",
+            f"""CREATE TABLE IF NOT EXISTS {p}catalog_snapshots (
+                sequence BIGSERIAL PRIMARY KEY,
+                snapshot_id TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                candidate_count INTEGER NOT NULL,
+                payload TEXT NOT NULL
+            )""",
+            f"""CREATE TABLE IF NOT EXISTS {p}catalog_candidates (
+                snapshot_id TEXT NOT NULL REFERENCES {p}catalog_snapshots(snapshot_id),
+                candidate_key TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                route TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                harness_id TEXT NOT NULL,
+                lifecycle TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (snapshot_id, candidate_key)
+            )""",
+            (
+                f"CREATE INDEX IF NOT EXISTS {p}catalog_candidates_lookup_idx "
+                f"ON {p}catalog_candidates(snapshot_id, provider, route, model_id, harness_id)"
+            ),
+            f"CREATE INDEX IF NOT EXISTS {p}catalog_candidates_key_idx ON {p}catalog_candidates(candidate_key)",
+            f"""CREATE TABLE IF NOT EXISTS {p}catalog_overrides (
+                sequence BIGSERIAL PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                candidate_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            )""",
+            (
+                f"CREATE INDEX IF NOT EXISTS {p}catalog_overrides_lookup_idx "
+                f"ON {p}catalog_overrides(tenant_id, candidate_key, sequence)"
+            ),
             f"""CREATE TABLE IF NOT EXISTS {p}observation_annotations (
                 observation_id TEXT NOT NULL,
                 note TEXT NOT NULL,

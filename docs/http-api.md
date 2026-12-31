@@ -161,6 +161,21 @@ The v1 surface is intentionally small and orchestrator-neutral:
 - `GET /v1/portfolio/events` — portfolio audit journal. It requires write-scope
   authorization because events can reveal private entitlement existence. See
   `docs/portfolio-registry.md`.
+- `POST /v1/catalog/import` — write-gated offline import of a pinned
+  `metewright.model-catalog-import.v1` snapshot (gh-203). Imports are immutable
+  and content-addressed; duplicate imports return 200, new snapshots 201.
+- `GET /v1/catalog/snapshots` — read-gated retained catalog snapshot inventory.
+- `GET /v1/catalog/candidates?snapshot=current|ID&provider=&harness=` —
+  read-gated overlaid candidate list. Responses carry per-field provenance,
+  pricing summaries where unknown means `status: unknown`/`value: null`, retired
+  rows with `offerable: false`, tenant/org overrides, and portfolio-evidence
+  accessibility (`accessible`/`not-accessible`/`unknown`). Public catalog facts
+  alone never imply access.
+- `POST /v1/catalog/overrides` — write-gated append-versioned tenant/org overlay.
+  Overrides are never overwritten by public refreshes; overridden rows preserve
+  `public_value`/`public_provenance` for audit.
+- `GET /v1/catalog/diff?from=N&to=M` — read-gated raw public-catalog diff/export
+  between retained snapshots. See `docs/model-catalog.md`.
 - `GET /v1/quotas` — current per-seat quota windows and derived state from
   journaled evidence (`metewright.quotas.v1`). Rows are the same
   display-oriented lines `metewright quotas` prints; the embedded `status`
@@ -387,7 +402,7 @@ The endpoints use the bearer-auth rules in `docs/security-privacy-baseline.md` w
 auth is configured. The credential may be presented three ways, in precedence order:
 `Authorization: Bearer <token>` header, a `?token=` or `?access_token=` query parameter, or the
 `metewright_token` cookie (set by the dashboard's "Use token" button; `SameSite=Lax`, one year).
-`POST /v1/observations`, `POST /v1/collect`, portfolio registry mutations/revocations, lease-requested picks, allocation release, and consumption reports require write
+`POST /v1/observations`, `POST /v1/collect`, portfolio registry/catalog mutations and revocations, lease-requested picks, allocation release, and consumption reports require write
 authorization; portfolio audit events also require write authorization even though they are read with GET. Reads, non-mutating `POST /v1/pick`, and read-only `POST /v1/preflight` require read or write authorization when
 `service.auth.read_env` is configured, and are unauthenticated otherwise. Availability responses are private and cacheable only inside
 the evidence freshness window; mutation, pick, and preflight responses are not cacheable.
@@ -401,4 +416,5 @@ python scripts/validate_series_api.py   # series/snapshots/history/seats (gh-110
 python scripts/validate_seat_crud.py    # seat registry CRUD + annotations (gh-111)
 python scripts/validate_portfolio_registry.py # portfolio registry/scoped reads (gh-195)
 python scripts/validate_preflight.py     # deterministic preflight contract (gh-201)
+python scripts/validate_model_catalog.py  # versioned model catalog/overlays (gh-203)
 ```

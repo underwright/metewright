@@ -1711,6 +1711,584 @@
             "$ref": "#/components/schemas/PortfolioEntitlement"
           }
         }
+      },
+      "CatalogProvenance": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "kind",
+          "source",
+          "source_url",
+          "fetched_at",
+          "effective_date"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "declared",
+              "observed",
+              "override"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_date": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogPublicProvenance": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "kind",
+          "source",
+          "source_url",
+          "fetched_at",
+          "effective_date"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "declared",
+              "observed"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_date": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogOverrideProvenance": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "kind",
+          "source",
+          "source_url",
+          "fetched_at",
+          "effective_date"
+        ],
+        "properties": {
+          "kind": {
+            "const": "override"
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_date": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogImportField": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "value",
+          "provenance"
+        ],
+        "properties": {
+          "value": {},
+          "provenance": {
+            "$ref": "#/components/schemas/CatalogPublicProvenance"
+          }
+        },
+        "description": "One public catalog fact. Unknown facts are omitted, never zero-filled."
+      },
+      "CatalogOverrideField": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "value",
+          "provenance"
+        ],
+        "properties": {
+          "value": {},
+          "provenance": {
+            "$ref": "#/components/schemas/CatalogOverrideProvenance"
+          }
+        },
+        "description": "One tenant/org override fact with mandatory override provenance."
+      },
+      "CatalogField": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "value",
+          "provenance"
+        ],
+        "properties": {
+          "value": {},
+          "provenance": {
+            "$ref": "#/components/schemas/CatalogProvenance"
+          },
+          "public_value": {},
+          "public_provenance": {
+            "$ref": "#/components/schemas/CatalogProvenance"
+          },
+          "overridden": {
+            "type": "boolean"
+          }
+        },
+        "description": "One catalog fact. Unknown facts are omitted, never zero-filled."
+      },
+      "ModelCatalogImport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "source",
+          "candidates"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-import.v1"
+          },
+          "source": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "adapter",
+              "source_url",
+              "fetched_at"
+            ],
+            "properties": {
+              "adapter": {
+                "type": "string"
+              },
+              "source_url": {
+                "type": "string"
+              },
+              "license": {
+                "type": "string"
+              },
+              "fetched_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "candidates": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": [
+                "provider",
+                "route",
+                "deployment",
+                "model",
+                "harness",
+                "entitlement",
+                "configuration",
+                "lifecycle",
+                "fields"
+              ],
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "route": {
+                  "type": "string"
+                },
+                "deployment": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "object"
+                },
+                "harness": {
+                  "type": "object"
+                },
+                "entitlement": {
+                  "type": "object"
+                },
+                "configuration": {
+                  "type": "object"
+                },
+                "lifecycle": {
+                  "enum": [
+                    "current",
+                    "retired"
+                  ]
+                },
+                "fields": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/CatalogImportField"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "CatalogSnapshot": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "snapshot_id",
+          "created_at",
+          "source",
+          "candidate_count"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-snapshot.v1"
+          },
+          "snapshot_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "object"
+          },
+          "candidate_count": {
+            "type": "integer"
+          },
+          "imported": {
+            "type": "boolean"
+          },
+          "duplicate": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CatalogSnapshotsResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "snapshots"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-snapshots.v1"
+          },
+          "snapshots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogSnapshot"
+            }
+          }
+        }
+      },
+      "CatalogCandidate": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "candidate_id",
+          "candidate_key",
+          "provider",
+          "route",
+          "deployment",
+          "model",
+          "harness",
+          "entitlement",
+          "configuration",
+          "lifecycle",
+          "fields",
+          "pricing",
+          "accessibility",
+          "offerable"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-candidate.v1"
+          },
+          "candidate_id": {
+            "type": "string"
+          },
+          "candidate_key": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "deployment": {
+            "type": "string"
+          },
+          "model": {
+            "type": "object"
+          },
+          "harness": {
+            "type": "object"
+          },
+          "entitlement": {
+            "type": "object"
+          },
+          "configuration": {
+            "type": "object"
+          },
+          "lifecycle": {
+            "enum": [
+              "current",
+              "retired"
+            ]
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CatalogField"
+            }
+          },
+          "pricing": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "status",
+                "value"
+              ],
+              "properties": {
+                "status": {
+                  "enum": [
+                    "known",
+                    "unknown"
+                  ]
+                },
+                "value": {},
+                "provenance": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CatalogProvenance"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "accessibility": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "status",
+              "reason"
+            ],
+            "properties": {
+              "status": {
+                "enum": [
+                  "accessible",
+                  "not-accessible",
+                  "unknown"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "entitlement_id": {
+                "type": "string"
+              }
+            }
+          },
+          "offerable": {
+            "type": "boolean",
+            "description": "false for retired catalog rows; retired rows remain queryable but are not current offers"
+          }
+        }
+      },
+      "CatalogCandidatesResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "snapshot_id",
+          "candidate_count",
+          "candidates"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-list.v1"
+          },
+          "snapshot_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshot_created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "candidate_count": {
+            "type": "integer"
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogCandidate"
+            }
+          }
+        }
+      },
+      "CatalogOverride": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "tenant_id",
+          "candidate_key",
+          "fields"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-override.v1"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "candidate_key": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CatalogOverrideField"
+            }
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogOverrideResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "tenant_id",
+          "candidate_key",
+          "fields",
+          "created_at",
+          "sequence"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-override.v1"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "candidate_key": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sequence": {
+            "type": "integer"
+          }
+        }
+      },
+      "CatalogDiffResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "from_snapshot",
+          "to_snapshot",
+          "added",
+          "removed",
+          "changed",
+          "summary"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-diff.v1"
+          },
+          "from_snapshot": {
+            "type": "string"
+          },
+          "to_snapshot": {
+            "type": "string"
+          },
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "summary": {
+            "type": "object"
+          }
+        }
       }
     },
     "parameters": {
@@ -5599,6 +6177,313 @@
           },
           "403": {
             "description": "write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalog/import": {
+      "post": {
+        "operationId": "importModelCatalog",
+        "summary": "Import a pinned offline model/provider/harness catalog snapshot (write-gated, gh-203)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelCatalogImport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Snapshot already imported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSnapshot"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Snapshot imported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid catalog import",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalog/snapshots": {
+      "get": {
+        "operationId": "listModelCatalogSnapshots",
+        "summary": "List retained immutable catalog snapshots (read-gated, gh-203)",
+        "responses": {
+          "200": {
+            "description": "Catalog snapshots",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSnapshotsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalog/candidates": {
+      "get": {
+        "operationId": "listModelCatalogCandidates",
+        "summary": "List catalog candidates with tenant/org override and portfolio entitlement accessibility overlays (read-gated, gh-203)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PortfolioTenantHeader"
+          },
+          {
+            "$ref": "#/components/parameters/PortfolioMemberHeader"
+          },
+          {
+            "name": "snapshot",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "current"
+            },
+            "description": "snapshot id, current, or latest"
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Overlaid catalog candidates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogCandidatesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "catalog snapshot not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalog/overrides": {
+      "post": {
+        "operationId": "appendModelCatalogOverride",
+        "summary": "Append a tenant/org catalog override; public refreshes never overwrite it (write-gated, gh-203)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PortfolioTenantHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogOverride"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Override appended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogOverrideResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "catalog candidate not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid catalog override",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalog/diff": {
+      "get": {
+        "operationId": "diffModelCatalogSnapshots",
+        "summary": "Export the raw public-catalog diff between two retained snapshots (read-gated, gh-203)",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw catalog diff",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogDiffResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "missing from/to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "catalog snapshot not found",
             "content": {
               "application/json": {
                 "schema": {

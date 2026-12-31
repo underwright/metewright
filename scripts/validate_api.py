@@ -110,6 +110,11 @@ def openapi_contract_errors():
         "/v1/entitlements",
         "/v1/entitlements/{entitlement_id}",
         "/v1/entitlements/{entitlement_id}/revoke",
+        "/v1/catalog/import",
+        "/v1/catalog/snapshots",
+        "/v1/catalog/candidates",
+        "/v1/catalog/overrides",
+        "/v1/catalog/diff",
     }
     actual = set(document.get("paths", {}))
     if not expected <= actual:
@@ -135,6 +140,11 @@ def openapi_contract_errors():
         "/v1/entitlements": "get",
         "/v1/entitlements/{entitlement_id}": "get",
         "/v1/entitlements/{entitlement_id}/revoke": "post",
+        "/v1/catalog/import": "post",
+        "/v1/catalog/snapshots": "get",
+        "/v1/catalog/candidates": "get",
+        "/v1/catalog/overrides": "post",
+        "/v1/catalog/diff": "get",
     }
     for path_name, method in methods.items():
         if method not in document.get("paths", {}).get(path_name, {}):

@@ -1255,3 +1255,124 @@ def portfolio_events_response(store, tenant_id=None):
         "schema_version": "metewright.portfolio-events.v1",
         "events": store.portfolio_events(tenant_id),
     }
+
+
+# gh-203: model/provider/harness catalog helpers. HTTP transport/auth stays in
+# server.py; validation and overlay semantics live in metewright.model_catalog.
+def import_catalog_document(store, document):
+    from metewright.model_catalog import validate_catalog_import
+
+    errors, normalized = validate_catalog_import(document)
+    if errors:
+        return None, 422, {"error": "invalid_model_catalog_import", "details": errors}
+    row = store.import_catalog(normalized)
+    return row, 200 if row.get("duplicate") else 201, None
+
+
+def catalog_snapshots_response(store):
+    return {
+        "schema_version": "metewright.model-catalog-snapshots.v1",
+        "snapshots": store.catalog_snapshots(),
+    }
+
+
+def _catalog_snapshot_for_request(store, snapshot_value):
+    if snapshot_value in {None, "", "current", "latest"}:
+        return store.latest_catalog_snapshot(), None
+    snapshot = store.catalog_snapshot(snapshot_value)
+    if snapshot is None:
+        return None, {"error": "catalog_snapshot_not_found"}
+    return snapshot, None
+
+
+def catalog_candidates_response(
+    store, tenant_id, snapshot_value=None, provider=None, harness=None, member_id="default"
+):
+    from metewright.model_catalog import catalog_list_document, overlay_candidates
+    from metewright.portfolio import visible_entitlements
+
+    snapshot, error = _catalog_snapshot_for_request(store, snapshot_value)
+    if error is not None:
+        return None, 404, error
+    if snapshot is None:
+        return catalog_list_document(None, []), 200, None
+    rows = store.catalog_candidates(snapshot["snapshot_id"])
+    if provider is not None:
+        rows = [row for row in rows if row.get("provider") == provider]
+    if harness is not None:
+        rows = [row for row in rows if (row.get("harness") or {}).get("id") == harness]
+
+    members = store.portfolio_members(tenant_id)
+    visible = visible_entitlements(store.portfolio_entitlements(tenant_id), members, tenant_id, member_id)
+
+    def entitlement_for_key(entitlement_provider, account, seat):
+        if not entitlement_provider:
+            return None
+        matches = [
+            row
+            for row in visible
+            if row.get("provider") == entitlement_provider
+            and row.get("account") == account
+            and (seat is None or row.get("seat") == seat)
+        ]
+        if not matches:
+            return None
+        # Prefer active evidence when several account-level rows match, but keep
+        # revoked evidence visible as explicit not-accessible rather than hiding
+        # it as unknown. Exact seat rows are unique in the portfolio registry.
+        ordered = sorted(
+            matches,
+            key=lambda row: (row.get("status") != "active", row.get("entitlement_id") or ""),
+        )
+        return ordered[0]
+
+    # A named snapshot is a reproducible point-in-time read: only overrides
+    # visible when that snapshot was imported apply. The implicit/current view is
+    # operational, so newer tenant/org corrections overlay it immediately rather
+    # than waiting for the next public catalog refresh.
+    historical_snapshot = snapshot_value not in {None, "", "current", "latest"}
+    overlaid = overlay_candidates(
+        rows,
+        entitlement_for_key,
+        store.catalog_overrides(tenant_id),
+        tenant_id,
+        snapshot.get("created_at") if historical_snapshot else None,
+    )
+    return catalog_list_document(snapshot, overlaid), 200, None
+
+
+def append_catalog_override_document(store, document, tenant_id=None):
+    from metewright.model_catalog import validate_override_request
+
+    errors, normalized = validate_override_request(document)
+    if errors:
+        return None, 422, {"error": "invalid_model_catalog_override", "details": errors}
+    if tenant_id is not None and normalized["tenant_id"] != tenant_id:
+        return (
+            None,
+            403,
+            {"error": "catalog_tenant_forbidden", "detail": "override tenant_id must match the caller tenant"},
+        )
+    known = store.catalog_candidate_exists(normalized["candidate_key"])
+    if not known:
+        return None, 404, {"error": "catalog_candidate_not_found"}
+    row = store.append_catalog_override(normalized)
+    return row, 201, None
+
+
+def catalog_diff_response(store, from_snapshot, to_snapshot):
+    from metewright.model_catalog import diff_snapshots
+
+    if not from_snapshot or not to_snapshot:
+        return None, 400, {"error": "invalid_catalog_diff", "detail": "from and to snapshots are required"}
+    before = store.catalog_snapshot(from_snapshot)
+    after = store.catalog_snapshot(to_snapshot)
+    if before is None or after is None:
+        return None, 404, {"error": "catalog_snapshot_not_found"}
+    document = diff_snapshots(
+        store.catalog_candidates(from_snapshot),
+        store.catalog_candidates(to_snapshot),
+        from_snapshot,
+        to_snapshot,
+    )
+    return document, 200, None

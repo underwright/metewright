@@ -19,6 +19,7 @@ This directory memorializes Metewright's guiding principles and significant tech
 | [0004](0004-portfolio-registry-identity-and-consent.md) | Proposed | Portfolio registry identity, consent, and migration boundary |
 | [0005](0005-canonical-resource-identity-and-pool-resolution.md) | Proposed | Canonical resource identity and shared-pool resolution |
 | [0006](0006-deterministic-preflight-contract.md) | Proposed | Deterministic typed-demand preflight contract |
+| [0007](0007-model-catalog-snapshots-and-access-overlays.md) | Proposed | Model catalog snapshots and access overlays |
 
 ## Enforcement
 
