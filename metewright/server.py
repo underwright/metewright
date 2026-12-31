@@ -42,6 +42,7 @@ from metewright.decisions import record_decision
 from metewright.derive import format_time, parse_time, utc_now
 from metewright.metrics import compute_metrics, replay_from_journal
 from metewright.portfolio import caller_principal
+from metewright.preflight import preflight_document, validate_preflight_request
 from metewright.security import (
     configured_token,
     read_authorized,
@@ -454,6 +455,7 @@ def make_handler(store, config, config_path=None):
                     "/v1/observations",
                     "/v1/observations/annotate",
                     "/v1/pick",
+                    "/v1/preflight",
                     "/v1/agents/status",
                     "/v1/collect",
                 }
@@ -536,6 +538,23 @@ def make_handler(store, config, config_path=None):
                     return
                 self._send_json(200, result, "no-store")
                 return
+            if parsed.path == "/v1/preflight":
+                if not self._read_allowed():
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                document = self._read_json_body()
+                if document is None:
+                    return
+                errors = validate_preflight_request(document)
+                if errors:
+                    self._send_json(422, {"error": "invalid_preflight_request", "details": errors})
+                    return
+                preflight_now = utc_now()
+                preflight = preflight_document(store, config, document, preflight_now)
+                record_decision(store, parsed.path, preflight, preflight_now)
+                self._send_json(200, preflight, "no-store")
+                return
+
             if parsed.path == "/v1/pick":
                 document = self._read_json_body()
                 if document is None:

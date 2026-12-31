@@ -29,6 +29,13 @@ is a field-for-field projection (`requirements`, `effort` →
 `estimated_cost`, `locality.allowed_nodes` + `policy` → `constraints`,
 `reservation` → `lease`).
 
+`requirements.capacity` is an additive v1 extension for deterministic
+preflight: one upper bound per applicable capacity class (`subscription`,
+`rate`, `budget`, `concurrency.sessions`, and `local_compute`). `effort`
+remains the shorthand for one subscription or budget bound; when both forms
+are present they must agree. The exact evaluation semantics, outcomes, and CLI
+exit codes are in [`preflight.md`](preflight.md).
+
 - `labels.workload` / `labels.stage` are opaque. Metewright never
   interprets them; they exist so consumers can slice reconciliation.
 - `join_keys` (`work_id`, `attempt_id`, `artifact_id`, `evaluation_id`) are

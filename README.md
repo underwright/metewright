@@ -287,6 +287,7 @@ GET  /v1/availability?provider=claude&seat=primary
 POST /v1/observations
 GET  /v1/forecast?horizon=24h
 POST /v1/pick            # advisory pre-flight seat ranking
+POST /v1/preflight       # deterministic typed-demand feasibility
 ```
 
 Responses distinguish facts from inference, represent unknowns explicitly, and

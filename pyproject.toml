@@ -49,6 +49,7 @@ source = [
   "metewright.validation",
   "metewright.portfolio",
   "metewright.resource_identity",
+  "metewright.preflight",
   "metewright.derive",
   "metewright.ingest",
   "metewright.service",
