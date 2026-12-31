@@ -188,6 +188,11 @@ def openapi_contract_errors():
     preflight_request = document.get("components", {}).get("schemas", {}).get("PreflightRequest", {})
     if "metewright.demand.v1" not in json.dumps(preflight_request):
         errors.append("PreflightRequest missing typed demand contract reference")
+    candidate_identity = document.get("components", {}).get("schemas", {}).get("CandidateIdentity", {})
+    if "account" in candidate_identity.get("required", []):
+        errors.append("CandidateIdentity must keep account optional for legacy seat bindings")
+    if "#/components/schemas/CandidateIdentity" not in json.dumps(preflight_request):
+        errors.append("PreflightRequest candidates must use CandidateIdentity")
     return errors
 
 
