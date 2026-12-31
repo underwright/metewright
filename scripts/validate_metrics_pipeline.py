@@ -315,11 +315,25 @@ def main():
                     "positive: fixture + forecast observations ingest", code in (200, 201), str(code)
                 )
 
+                preflight_request = {
+                    "schema_version": "metewright.preflight-request.v1",
+                    "mode": "strict",
+                    "demand": {
+                        "schema_version": "metewright.demand.v1",
+                        "demand_id": "metrics-pipeline",
+                        "idempotency_key": "metrics-pipeline-1",
+                        "consumer": "metrics-pipeline",
+                        "issued_at": iso(now),
+                        "requirements": {"effort": {"unit": "requests", "amount": 1}},
+                    },
+                    "candidates": [{"provider": "claude", "account": "work", "seat": "primary"}],
+                }
                 served = [
                     request_json(base + "/v1/status"),
                     request_json(base + "/v1/availability?provider=claude&seat=primary&account=work"),
                     request_json(base + "/v1/forecast"),
                     request_json(base + "/v1/pick", "POST", {}),
+                    request_json(base + "/v1/preflight", "POST", preflight_request),
                 ]
                 failures += not report(
                     "positive: decision endpoints all return 200",
@@ -350,7 +364,7 @@ def main():
                 metrics = metrics_doc["metrics"]
                 failures += not report(
                     "positive: metrics --db reads live decision events and evaluates journaled forecast",
-                    facts["decision_event_count"] == 4
+                    facts["decision_event_count"] == 5
                     and metrics["decision_freshness"]["status"] == "measured"
                     and metrics["decision_freshness"]["value"] == 1.0
                     and metrics["forecast_accuracy"]["status"] == "measured"
@@ -369,7 +383,7 @@ def main():
                     "positive: GET /v1/metrics serves the same live document",
                     code == 200
                     and body.get("schema_version") == "metewright.metrics.v1"
-                    and body["facts"]["decision_event_count"] >= 4
+                    and body["facts"]["decision_event_count"] >= 5
                     and body["metrics"]["decision_freshness"]["status"] == "measured",
                     f"code={code}",
                 )

@@ -64,6 +64,217 @@
           }
         }
       },
+      "PreflightRequest": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "demand"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": "metewright.preflight-request.v1"
+            },
+            "mode": {
+              "enum": [
+                "strict",
+                "advisory"
+              ],
+              "default": "strict"
+            },
+            "demand": {
+              "type": "object",
+              "description": "metewright.demand.v1 document; authoritative schema is schemas/demand.schema.json. requirements.effort is the v1 shorthand and requirements.capacity carries one upper bound per capacity class.",
+              "required": [
+                "schema_version",
+                "demand_id",
+                "idempotency_key",
+                "consumer",
+                "issued_at",
+                "requirements"
+              ],
+              "properties": {
+                "schema_version": {
+                  "const": "metewright.demand.v1"
+                },
+                "requirements": {
+                  "type": "object"
+                }
+              }
+            },
+            "candidates": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/components/schemas/Identity"
+              },
+              "description": "Authorized candidate subset. Omitted means every registered/configured seat."
+            },
+            "constraints": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "providers": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "policy": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "safety_margins": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "unit",
+                      "amount"
+                    ],
+                    "properties": {
+                      "unit": {
+                        "enum": [
+                          "requests",
+                          "credits",
+                          "tokens",
+                          "usd"
+                        ]
+                      },
+                      "amount": {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+      "PreflightResponse": {
+          "type": "object",
+          "required": [
+            "schema_version",
+            "generated_at",
+            "decision_id",
+            "policy_version",
+            "mode",
+            "advisory",
+            "outcome",
+            "demand",
+            "candidates",
+            "summary"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": "metewright.preflight.v1"
+            },
+            "generated_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "decision_id": {
+              "type": "string",
+              "pattern": "^preflight-"
+            },
+            "policy_version": {
+              "const": "preflight-policy-v1"
+            },
+            "mode": {
+              "enum": [
+                "strict",
+                "advisory"
+              ]
+            },
+            "advisory": {
+              "type": "boolean"
+            },
+            "outcome": {
+              "enum": [
+                "AVAILABLE",
+                "CONSTRAINED",
+                "WAIT_CAPACITY",
+                "UNKNOWN",
+                "DISABLED",
+                "INELIGIBLE"
+              ]
+            },
+            "demand": {
+              "type": "object"
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "identity",
+                  "outcome",
+                  "dispatch_allowed",
+                  "reason_codes",
+                  "constraints",
+                  "evidence_refs",
+                  "resource"
+                ],
+                "properties": {
+                  "identity": {
+                    "$ref": "#/components/schemas/Identity"
+                  },
+                  "outcome": {
+                    "enum": [
+                      "AVAILABLE",
+                      "CONSTRAINED",
+                      "WAIT_CAPACITY",
+                      "UNKNOWN",
+                      "DISABLED",
+                      "INELIGIBLE"
+                    ]
+                  },
+                  "dispatch_allowed": {
+                    "type": "boolean"
+                  },
+                  "rank": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Present only for AVAILABLE candidates; unknowns are ranked separately and never above feasible capacity."
+                  },
+                  "reason_codes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "constraints": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  },
+                  "evidence_refs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  },
+                  "resource": {
+                    "type": "object"
+                  },
+                  "freshness": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "summary": {
+              "type": "object"
+            }
+          }
+        },
       "PickRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -2080,6 +2291,55 @@
         }
       }
     },
+    "/v1/preflight": {
+        "post": {
+          "operationId": "preflightDemand",
+          "summary": "Deterministic typed-demand preflight feasibility decision",
+          "description": "Evaluates canonical resource pools, provenance/freshness, subscription/rate/budget/concurrency/local-compute constraints, active coordinated reservations, and safety margins. Read-only: it never issues a lease or allocation.",
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreflightRequest"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Reasoned preflight decision",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/PreflightResponse"
+                  }
+                }
+              }
+            },
+            "401": {
+              "description": "Unauthorized",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "422": {
+              "description": "Invalid preflight request or demand",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
     "/v1/pick": {
       "post": {
         "operationId": "pickSeat",
