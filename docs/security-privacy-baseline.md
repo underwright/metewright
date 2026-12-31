@@ -94,7 +94,7 @@ HTTP API authorization:
 
 - the dashboard shell at `/`/`/dashboard` is a static, data-free document; it is the
   one unauthenticated UI exception when read auth is configured and must never embed fleet data in that mode;
-- read endpoints, allocation lookup, and non-mutating advisory picks require
+- read endpoints, allocation lookup, non-mutating advisory picks, and read-only preflight require
   `Authorization: Bearer <read-or-write-credential>` only when `read_env` is configured;
 - `POST /v1/observations`, `POST /v1/collect`, portfolio registry/catalog mutations and revocations, lease-requested picks, allocation release, and consumption reports require
   `Authorization: Bearer <write-credential>` when auth is configured because they mutate capacity or registry state;
@@ -171,7 +171,7 @@ remain an explicit operator action outside the append-only journal.
 - authorized local write success;
 - read-only credential write denial;
 - unauthenticated write rejection when auth is configured;
-- read-only denial for lease issuance, while non-mutating advisory pick remains readable;
+- read-only denial for lease issuance, while non-mutating advisory pick/preflight remains readable;
 - non-loopback bind refusal under secure defaults;
 - remote startup refusal when TLS/auth declarations or credentials are absent;
 - persistence of redacted observations without synthetic token, cookie, key, JWT, password, URL-credential,

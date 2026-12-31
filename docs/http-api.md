@@ -75,6 +75,13 @@ The v1 surface is intentionally small and orchestrator-neutral:
   A seat at an RPM/TPM ceiling derives `constrained` and takes an additional score penalty, so it ranks
   below an otherwise-equal seat with rate headroom. Stale/absent rate evidence is score-neutral — never
   counted as headroom.
+- `POST /v1/preflight` — deterministic typed-demand feasibility (`metewright.preflight.v1`).
+  The request embeds a `metewright.demand.v1` document and mode (`strict` default or `advisory`).
+  The response returns `AVAILABLE`/`CONSTRAINED`/`WAIT_CAPACITY`/`UNKNOWN`/`DISABLED`/`INELIGIBLE`
+  with deterministic `decision_id`, `preflight-policy-v1`, machine-readable reason codes, canonical
+  resource refs, evidence refs, and per-window headroom arithmetic. It is read-only and never issues
+  a lease. CLI exit codes and examples are in [`preflight.md`](preflight.md); validate with
+  `python scripts/validate_preflight.py`.
 - `GET /v1/allocations/{allocation_id}` — query lease facts and consumption attribution by allocation ID.
 - `POST /v1/allocations/{allocation_id}/release` — idempotently release an active lease.
 - `POST /v1/allocations/{allocation_id}/consumption` — append actual incremental consumption, including zero.
@@ -396,9 +403,9 @@ auth is configured. The credential may be presented three ways, in precedence or
 `Authorization: Bearer <token>` header, a `?token=` or `?access_token=` query parameter, or the
 `metewright_token` cookie (set by the dashboard's "Use token" button; `SameSite=Lax`, one year).
 `POST /v1/observations`, `POST /v1/collect`, portfolio registry/catalog mutations and revocations, lease-requested picks, allocation release, and consumption reports require write
-authorization; portfolio audit events also require write authorization even though they are read with GET. Reads and non-mutating `POST /v1/pick` require read or write authorization when
+authorization; portfolio audit events also require write authorization even though they are read with GET. Reads, non-mutating `POST /v1/pick`, and read-only `POST /v1/preflight` require read or write authorization when
 `service.auth.read_env` is configured, and are unauthenticated otherwise. Availability responses are private and cacheable only inside
-the evidence freshness window; mutation and pick responses are not cacheable.
+the evidence freshness window; mutation, pick, and preflight responses are not cacheable.
 
 Validate the executable contract and fixture behavior with:
 
@@ -408,5 +415,6 @@ python scripts/validate_credit_expiry.py # credit expiry/evaporation (gh-154)
 python scripts/validate_series_api.py   # series/snapshots/history/seats (gh-110)
 python scripts/validate_seat_crud.py    # seat registry CRUD + annotations (gh-111)
 python scripts/validate_portfolio_registry.py # portfolio registry/scoped reads (gh-195)
-python scripts/validate_model_catalog.py     # versioned model catalog/overlays (gh-203)
+python scripts/validate_preflight.py     # deterministic preflight contract (gh-201)
+python scripts/validate_model_catalog.py  # versioned model catalog/overlays (gh-203)
 ```

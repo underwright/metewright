@@ -50,6 +50,7 @@ source = [
   "metewright.portfolio",
   "metewright.model_catalog",
   "metewright.resource_identity",
+  "metewright.preflight",
   "metewright.derive",
   "metewright.ingest",
   "metewright.service",

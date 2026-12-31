@@ -70,6 +70,56 @@
           "items": { "type": "string", "minLength": 1, "maxLength": 64 },
           "uniqueItems": true
         },
+        "capacity": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional upper bounds by capacity class. requirements.effort remains the v1 shorthand for one subscription or budget bound.",
+          "properties": {
+            "subscription": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["unit", "amount"],
+              "properties": {
+                "unit": { "enum": ["requests", "credits", "tokens"] },
+                "amount": { "type": "number", "minimum": 0 }
+              }
+            },
+            "rate": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["unit", "amount"],
+              "properties": {
+                "unit": { "enum": ["requests", "tokens"] },
+                "amount": { "type": "number", "minimum": 0 }
+              }
+            },
+            "budget": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["unit", "amount"],
+              "properties": {
+                "unit": { "enum": ["usd"] },
+                "amount": { "type": "number", "minimum": 0 }
+              }
+            },
+            "concurrency": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sessions"],
+              "properties": {
+                "sessions": { "type": "integer", "minimum": 1, "maximum": 1024 }
+              }
+            },
+            "local_compute": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "min_vram_bytes": { "type": "integer", "minimum": 1 },
+                "min_mem_bytes": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        },
         "effort": {
           "type": "object",
           "additionalProperties": false,

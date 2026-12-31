@@ -43,6 +43,7 @@ availability.
 | Manual attestation (seat state or credit balance) | `metewright attest` | `POST /v1/observations` | `report_quota_observation(...)` |
 | Annotate an observation | — | `POST /v1/observations/annotate` | `annotate_observation(...)` |
 | Advisory pre-flight seat pick | `metewright pick [--providers a,b] [--workload design|build|validate|review] [--model-tier T] [--json]`; `--command` prints the picked seat's `partyline.command + unrestricted_args` launch string | `POST /v1/pick` | `pick_capacity(...)` |
+| Deterministic typed-demand preflight | `metewright preflight --demand demand.json [--mode strict|advisory] [--json]` | `POST /v1/preflight` | — |
 | Allocation leases | — | `GET /v1/allocations/{id}`, `POST .../release`, `POST .../consumption` | — |
 | Report orchestrator fit/outcome (foreign provenance; ranking only) | — | `POST /v1/allocations/{id}/fit`; surfaced in `/v1/pick` `inference.reported_fit` and `GET /v1/seats/{p}/{s}` `reported_fit` | — |
 | Launch readiness (`harness@node` list) | `metewright agents-status` | `POST /v1/agents/status` | `agents_status(required)` |
@@ -113,6 +114,7 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | `alerts.md` | seat-state transition alerts: classes, config, sinks, payload, retry |
 | `local-compute.md` | `local_compute` signal, node-bound local-model seats, `min_vram_bytes` pick |
 | `allocation-leases.md` | pick/lease lifecycle + consumption attribution |
+| `preflight.md` | deterministic typed-demand preflight, outcomes, reason codes, CLI exits |
 | `consumer-integration.md` | orchestrator-neutral consumer contract (pick → lease → consumption/fit → release); reference client `examples/consumers/` |
 | `consumer-conformance.md` | conformance kit (`python -m metewright.conformance`): ten contract clauses, adapter seam, report format; validator `scripts/validate/consumer_conformance.py` |
 | `validation-metrics.md` | derivation/prediction validation methodology |

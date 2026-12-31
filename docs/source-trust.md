@@ -46,7 +46,10 @@ carry a compact `source_trust` label, and `snapshot.strict_evidence` reports
 whether the evidence selected for the advisory state could be used by strict
 admission. Probe and functional-canary provenance can carry strict authority;
 manual, inferred, foreign, unregistered, stale, or conflicting sources are
-never upgraded to strict authority.
+never upgraded to strict authority. Strict preflight additionally requires the
+matrix `scopes` list to cover the capacity class of the signal being used:
+`subscription-quota`, `rate-limit`, budget, concurrency, and local-compute
+evidence are distinct support scopes.
 
 ## Freshness and reconciliation policy
 

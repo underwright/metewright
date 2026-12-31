@@ -7,6 +7,8 @@ import signal
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from importlib.metadata import version
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from metewright.derive import capacity_reading, format_time, utc_now
 from metewright.ingest import ingest_validated
 from metewright.mcp import serve_mcp
 from metewright.metrics import compute_metrics, replay_from_journal
+from metewright.preflight import preflight_document, validate_preflight_request
 from metewright.probes import PROBES, base_observation
 from metewright.registry import AGENT_BY_PROBE, CLI_FLAG_DESTS, CLI_FLAGS
 from metewright.security import sanitize_observation, service_config, service_security_error
@@ -415,6 +418,19 @@ def build_parser():
     catalog_diff.add_argument("--from", dest="from_snapshot", required=True)
     catalog_diff.add_argument("--to", dest="to_snapshot", required=True)
     catalog_diff.add_argument("--json", action="store_true", help="emit the full diff document as JSON")
+    preflight_parser = subparsers.add_parser(
+        "preflight", help="deterministically evaluate a typed demand before dispatch"
+    )
+    add_common_arguments(preflight_parser)
+    preflight_parser.add_argument("--demand", required=True, help="path to a metewright.demand.v1 JSON document")
+    preflight_parser.add_argument(
+        "--candidates", help="optional path to a JSON array of candidate identities {provider,account,seat}"
+    )
+    preflight_parser.add_argument("--mode", choices=["strict", "advisory"], default="strict")
+    preflight_parser.add_argument("--policy", help="optional path to a JSON preflight policy object")
+    preflight_parser.add_argument("--base-url", help="evaluate through a running service instead of the local store")
+    preflight_parser.add_argument("--token", help="bearer token for --base-url (default: MW_READ_TOKEN)")
+    preflight_parser.add_argument("--json", action="store_true", help="emit the full preflight decision as JSON")
 
     ship_parser = subparsers.add_parser(
         "ship", help="ship journaled observations to a central aggregation endpoint (outbox-style)"
@@ -1277,6 +1293,86 @@ def run(argv=None) -> int:
                     )
                 return 0
             raise AssertionError(f"unhandled catalog command {args.catalog_command}")
+        if args.command == "preflight":
+            try:
+                demand = json.loads(Path(args.demand).expanduser().read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"FAIL preflight: cannot read demand JSON: {exc}", file=sys.stderr)
+                return 4
+            candidates = None
+            if args.candidates:
+                try:
+                    candidates = json.loads(Path(args.candidates).expanduser().read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    print(f"FAIL preflight: cannot read candidates JSON: {exc}", file=sys.stderr)
+                    return 4
+            request = {
+                "schema_version": "metewright.preflight-request.v1",
+                "mode": args.mode,
+                "demand": demand,
+            }
+            if candidates is not None:
+                request["candidates"] = candidates
+            if args.policy:
+                try:
+                    request["policy"] = json.loads(Path(args.policy).expanduser().read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    print(f"FAIL preflight: cannot read policy JSON: {exc}", file=sys.stderr)
+                    return 4
+            errors = validate_preflight_request(request)
+            if errors:
+                print_json({"error": "invalid_preflight_request", "details": errors})
+                return 4
+            if args.base_url:
+                token = args.token or os.environ.get("MW_READ_TOKEN")
+                headers = {"Content-Type": "application/json"}
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+                http_request = urllib.request.Request(
+                    args.base_url.rstrip("/") + "/v1/preflight",
+                    data=json.dumps(request).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(http_request, timeout=10) as response:
+                        document = json.loads(response.read().decode("utf-8"))
+                except urllib.error.HTTPError as exc:
+                    try:
+                        body = json.loads(exc.read().decode("utf-8"))
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        body = {"error": f"http_{exc.code}"}
+                    if exc.code == 422:
+                        print_json(body)
+                        return 4
+                    print(f"FAIL preflight: service returned HTTP {exc.code}: {body}", file=sys.stderr)
+                    return 5
+                except (urllib.error.URLError, OSError, TimeoutError, json.JSONDecodeError) as exc:
+                    print(f"FAIL preflight: service request failed: {exc}", file=sys.stderr)
+                    return 5
+            else:
+                document = preflight_document(store, config, request, utc_now())
+            if args.json:
+                print_json(document)
+            else:
+                print(
+                    f"{document['outcome']} {document['decision_id']} "
+                    f"({document['summary']['available_count']}/{document['summary']['candidate_count']} available)"
+                )
+                for candidate in document["candidates"]:
+                    ident = candidate["identity"]
+                    rank = f"#{candidate['rank']} " if candidate.get("rank") else ""
+                    print(
+                        f"{rank}{ident['provider']}/{ident.get('account') or 'default'}/{ident['seat']}"
+                        f" {candidate['outcome']} reasons={','.join(candidate.get('reason_codes') or [])}"
+                    )
+            if document.get("outcome") == "AVAILABLE":
+                return 0
+            if args.mode == "strict" and any(
+                candidate.get("outcome") == "UNKNOWN" for candidate in document.get("candidates", [])
+            ):
+                return 3
+            return 2
         if args.command == "ship":
             from metewright.ship import ship_observations
 

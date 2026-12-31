@@ -20,7 +20,7 @@ from metewright.derive import format_time
 
 log = logging.getLogger(__name__)
 
-DECISION_ENDPOINTS = frozenset({"/v1/status", "/v1/availability", "/v1/forecast", "/v1/pick"})
+DECISION_ENDPOINTS = frozenset({"/v1/status", "/v1/availability", "/v1/forecast", "/v1/pick", "/v1/preflight"})
 
 _FRESH = "fresh"
 _STALE = "stale"
@@ -76,6 +76,10 @@ def _verdict(path: str, document: dict) -> tuple[str, dict]:
             return None
 
         return _seat_freshness_verdict(seats, _forecast_verdict), {"seat_count": len(seats)}
+    if path == "/v1/preflight":
+        candidates = document.get("candidates") or []
+        verdict = _seat_freshness_verdict(candidates, lambda seat: _verdict_from_freshness_block(seat.get("freshness")))
+        return verdict, {"candidate_count": len(candidates), "outcome": document.get("outcome")}
     if path == "/v1/pick":
         candidates = document.get("candidates") or []
         verdict = _seat_freshness_verdict(
