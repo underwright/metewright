@@ -2102,7 +2102,14 @@
                 },
                 "value": {},
                 "provenance": {
-                  "$ref": "#/components/schemas/CatalogProvenance"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CatalogProvenance"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             }

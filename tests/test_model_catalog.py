@@ -138,6 +138,24 @@ def test_import_validation_normalizes_candidate_keys_and_schema_validates_fixtur
     Draft202012Validator(override_schema, format_checker=FormatChecker()).validate(override_document("catcand-fixture"))
 
 
+def test_openapi_catalog_candidates_schema_accepts_unknown_price_provenance_null():
+    store = SqliteStore(":memory:")
+    try:
+        store.import_catalog(normalized_import())
+        response, status, error = catalog_candidates_response(store, "default")
+        assert error is None and status == 200
+        beta = next(row for row in response["candidates"] if row["provider"] == "beta")
+        assert beta["pricing"]["input_usd_per_mtok"] == {"status": "unknown", "value": None, "provenance": None}
+        openapi = json.loads((ROOT / "schemas" / "http-api.openapi.json").read_text())
+        response_schema = {
+            "$ref": "#/components/schemas/CatalogCandidatesResponse",
+            "components": openapi["components"],
+        }
+        Draft202012Validator(response_schema, format_checker=FormatChecker()).validate(response)
+    finally:
+        store.close()
+
+
 def test_import_validation_rejects_missing_provenance_bad_identity_and_secrets():
     bad = import_document()
     del bad["candidates"][0]["fields"]["context_tokens"]["provenance"]["source_url"]
