@@ -143,7 +143,7 @@ def validate_preflight_request(document) -> list[str]:
         _bounds, bound_errors = demand_bounds(demand)
         errors.extend(bound_errors)
     candidates = document.get("candidates")
-    if candidates is not None:
+    if candidates is not None or "candidates" in document:
         if not isinstance(candidates, list) or not candidates:
             errors.append("candidates must be a non-empty array when supplied")
         else:
@@ -177,35 +177,33 @@ def validate_preflight_request(document) -> list[str]:
                         errors.append(f"{path} duplicates a candidate identity")
                     seen.add(key)
     constraints = document.get("constraints", {})
-    if constraints is not None:
-        if not isinstance(constraints, dict):
-            errors.append("constraints must be an object")
-        else:
-            extra = sorted(set(constraints) - {"providers"})
-            if extra:
-                errors.append("unknown constraints field(s): " + ",".join(extra))
-            providers = constraints.get("providers")
-            if providers is not None and (
-                not isinstance(providers, list)
-                or not providers
-                or any(not isinstance(item, str) or not item for item in providers)
-                or len(set(providers)) != len(providers)
-            ):
-                errors.append("constraints.providers must be a non-empty duplicate-free list of strings")
+    if not isinstance(constraints, dict):
+        errors.append("constraints must be an object")
+    else:
+        extra = sorted(set(constraints) - {"providers"})
+        if extra:
+            errors.append("unknown constraints field(s): " + ",".join(extra))
+        providers = constraints.get("providers")
+        if providers is not None and (
+            not isinstance(providers, list)
+            or not providers
+            or any(not isinstance(item, str) or not item for item in providers)
+            or len(set(providers)) != len(providers)
+        ):
+            errors.append("constraints.providers must be a non-empty duplicate-free list of strings")
     policy = document.get("policy", {})
-    if policy is not None:
-        if not isinstance(policy, dict):
-            errors.append("policy must be an object")
+    if not isinstance(policy, dict):
+        errors.append("policy must be an object")
+    else:
+        extra = sorted(set(policy) - {"safety_margins"})
+        if extra:
+            errors.append("unknown policy field(s): " + ",".join(extra))
+        margins = policy.get("safety_margins", [])
+        if not isinstance(margins, list):
+            errors.append("policy.safety_margins must be an array")
         else:
-            extra = sorted(set(policy) - {"safety_margins"})
-            if extra:
-                errors.append("unknown policy field(s): " + ",".join(extra))
-            margins = policy.get("safety_margins", [])
-            if not isinstance(margins, list):
-                errors.append("policy.safety_margins must be an array")
-            else:
-                for index, margin in enumerate(margins):
-                    _validate_bound(margin, f"policy.safety_margins[{index}]", DEMAND_UNITS, errors)
+            for index, margin in enumerate(margins):
+                _validate_bound(margin, f"policy.safety_margins[{index}]", DEMAND_UNITS, errors)
     return errors
 
 

@@ -409,6 +409,13 @@ def test_preflight_request_validation_rejects_malformed_envelope_and_policy_shap
     assert any("constraints must be an object" in error for error in errors)
     assert any("policy must be an object" in error for error in errors)
 
+    explicit_nulls = request(demand())
+    explicit_nulls.update({"candidates": None, "constraints": None, "policy": None})
+    errors = validate_preflight_request(explicit_nulls)
+    assert any("candidates must be a non-empty array" in error for error in errors)
+    assert any("constraints must be an object" in error for error in errors)
+    assert any("policy must be an object" in error for error in errors)
+
     bad = request(None, candidates=["x", {"provider": "", "account": 3, "seat": "", "extra": 1}])
     bad["constraints"] = {"providers": ["synthetic", "synthetic"], "unknown": True}
     bad["policy"] = {"safety_margins": "bad", "unknown": True}
