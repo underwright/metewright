@@ -377,6 +377,45 @@ def build_parser():
     )
     pick_parser.add_argument("--json", action="store_true", help="emit the full pick document as JSON")
 
+    catalog_parser = subparsers.add_parser(
+        "catalog", help="versioned model/provider/harness catalog: import, list, override, diff"
+    )
+    catalog_subparsers = catalog_parser.add_subparsers(dest="catalog_command", required=True)
+
+    catalog_import = catalog_subparsers.add_parser("import", help="import a pinned catalog snapshot JSON file")
+    add_common_arguments(catalog_import)
+    catalog_import.add_argument("file", help="catalog import JSON file, or '-' for stdin")
+    catalog_import.add_argument(
+        "--adapter",
+        choices=["normalized", "provider-docs", "litellm"],
+        default="normalized",
+        help="offline adapter for the pinned fixture shape (default: normalized)",
+    )
+    catalog_import.add_argument("--source-url", help="litellm adapter: pinned source URL")
+    catalog_import.add_argument("--fetched-at", help="litellm adapter: pinned snapshot fetch timestamp")
+    catalog_import.add_argument("--effective-date", help="litellm adapter: pricing effective date")
+    catalog_import.add_argument("--json", action="store_true", help="emit the import result as JSON")
+
+    catalog_list = catalog_subparsers.add_parser("list", help="list overlaid catalog candidates")
+    add_common_arguments(catalog_list)
+    catalog_list.add_argument("--snapshot", default="current", help="snapshot id or current/latest (default)")
+    catalog_list.add_argument("--provider")
+    catalog_list.add_argument("--harness")
+    catalog_list.add_argument("--tenant", default="default")
+    catalog_list.add_argument("--member", default="default")
+    catalog_list.add_argument("--json", action="store_true", help="emit the full catalog list document as JSON")
+
+    catalog_override = catalog_subparsers.add_parser("override", help="append a tenant/org catalog override JSON file")
+    add_common_arguments(catalog_override)
+    catalog_override.add_argument("file", help="catalog override JSON file, or '-' for stdin")
+    catalog_override.add_argument("--json", action="store_true", help="emit the override result as JSON")
+
+    catalog_diff = catalog_subparsers.add_parser("diff", help="export a raw diff between two catalog snapshots")
+    add_common_arguments(catalog_diff)
+    catalog_diff.add_argument("--from", dest="from_snapshot", required=True)
+    catalog_diff.add_argument("--to", dest="to_snapshot", required=True)
+    catalog_diff.add_argument("--json", action="store_true", help="emit the full diff document as JSON")
+
     ship_parser = subparsers.add_parser(
         "ship", help="ship journaled observations to a central aggregation endpoint (outbox-style)"
     )
@@ -1132,6 +1171,112 @@ def run(argv=None) -> int:
             if not document["candidates"]:
                 print(f"no eligible candidates{_pick_exclusion_summary(document)}")
             return 0
+        if args.command == "catalog":
+            from metewright.api import (
+                append_catalog_override_document,
+                catalog_candidates_response,
+                catalog_diff_response,
+                import_catalog_document,
+            )
+            from metewright.model_catalog import adapt_litellm_cost_map, adapt_provider_docs
+
+            def read_json_document(path):
+                text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+                return json.loads(text)
+
+            if args.catalog_command == "import":
+                try:
+                    payload = read_json_document(args.file)
+                except (OSError, json.JSONDecodeError) as exc:
+                    print(f"FAIL catalog import: {exc}", file=sys.stderr)
+                    return 2
+                if args.adapter == "provider-docs":
+                    payload = adapt_provider_docs(payload)
+                elif args.adapter == "litellm":
+                    missing = [
+                        name
+                        for name, value in (
+                            ("--source-url", args.source_url),
+                            ("--fetched-at", args.fetched_at),
+                            ("--effective-date", args.effective_date),
+                        )
+                        if not value
+                    ]
+                    if missing:
+                        print(f"FAIL catalog import: litellm adapter requires {', '.join(missing)}", file=sys.stderr)
+                        return 2
+                    payload = adapt_litellm_cost_map(
+                        payload,
+                        source_url=args.source_url,
+                        fetched_at=args.fetched_at,
+                        effective_date=args.effective_date,
+                    )
+                response, status_code, error = import_catalog_document(store, payload)
+                if error is not None:
+                    print_json(error)
+                    return 2
+                if args.json:
+                    print_json(response)
+                else:
+                    state = "duplicate" if response.get("duplicate") else "imported"
+                    print(f"{state} {response['snapshot_id']} candidates={response['candidate_count']}")
+                return 0 if status_code in {200, 201} else 2
+            if args.catalog_command == "list":
+                response, status_code, error = catalog_candidates_response(
+                    store,
+                    args.tenant,
+                    snapshot_value=args.snapshot,
+                    member_id=args.member,
+                    provider=args.provider,
+                    harness=args.harness,
+                )
+                if error is not None:
+                    print_json(error)
+                    return 2
+                if args.json:
+                    print_json(response)
+                else:
+                    print(f"catalog snapshot {response.get('snapshot_id') or '(none)'}")
+                    for row in response.get("candidates", []):
+                        price = (row.get("pricing") or {}).get("input_usd_per_mtok") or {}
+                        price_text = "unknown" if price.get("status") == "unknown" else str(price.get("value"))
+                        print(
+                            f"{row['provider']}/{row['route']}/{row['model']['id']} harness={row['harness']['id']} "
+                            f"access={row['accessibility']['status']} price_in={price_text} "
+                            f"lifecycle={row.get('lifecycle')} offerable={row.get('offerable')}"
+                        )
+                return 0
+            if args.catalog_command == "override":
+                try:
+                    payload = read_json_document(args.file)
+                except (OSError, json.JSONDecodeError) as exc:
+                    print(f"FAIL catalog override: {exc}", file=sys.stderr)
+                    return 2
+                response, status_code, error = append_catalog_override_document(store, payload)
+                if error is not None:
+                    print_json(error)
+                    return 2
+                if args.json:
+                    print_json(response)
+                else:
+                    print(f"override sequence={response.get('sequence')} candidate={response.get('candidate_key')}")
+                return 0 if status_code == 201 else 2
+            if args.catalog_command == "diff":
+                response, status_code, error = catalog_diff_response(store, args.from_snapshot, args.to_snapshot)
+                if error is not None:
+                    print_json(error)
+                    return 2
+                if args.json:
+                    print_json(response)
+                else:
+                    summary = response.get("summary", {})
+                    print(
+                        f"catalog diff {response['from_snapshot']} -> {response['to_snapshot']}: "
+                        f"added={summary.get('added', 0)} removed={summary.get('removed', 0)} "
+                        f"changed={summary.get('changed', 0)}"
+                    )
+                return 0
+            raise AssertionError(f"unhandled catalog command {args.catalog_command}")
         if args.command == "ship":
             from metewright.ship import ship_observations
 

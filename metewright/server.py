@@ -11,13 +11,18 @@ from opentelemetry.trace import Status, StatusCode
 from metewright.agents import agents_status_document, validate_required
 from metewright.api import (
     allocations_document,
+    append_catalog_override_document,
     availability_response,
     calibration_response,
+    catalog_candidates_response,
+    catalog_diff_response,
+    catalog_snapshots_response,
     disable_seat,
     entitlement_detail_response,
     entitlements_response,
     fit_observation,
     forecast_document,
+    import_catalog_document,
     parse_horizon,
     pick_document,
     portfolio_events_response,
@@ -205,6 +210,9 @@ def make_handler(store, config, config_path=None):
                     "/v1/entitlements",
                     "/v1/portfolio/members",
                     "/v1/portfolio/events",
+                    "/v1/catalog/snapshots",
+                    "/v1/catalog/candidates",
+                    "/v1/catalog/diff",
                 }
                 and not allocation_lookup
                 and not series_lookup
@@ -242,6 +250,34 @@ def make_handler(store, config, config_path=None):
                     return
                 tenant_filter = query.get("tenant", [None])[0]
                 self._send_json(200, portfolio_events_response(store, tenant_filter), "private, no-cache")
+                return
+            if parsed.path == "/v1/catalog/snapshots":
+                self._send_json(200, catalog_snapshots_response(store), "private, no-cache")
+                return
+            if parsed.path == "/v1/catalog/candidates":
+                response, status_code, error = catalog_candidates_response(
+                    store,
+                    tenant_id,
+                    snapshot_value=query.get("snapshot", [None])[0],
+                    member_id=member_id,
+                    provider=query.get("provider", [None])[0],
+                    harness=query.get("harness", [None])[0],
+                )
+                if error is not None:
+                    self._send_json(status_code, error)
+                    return
+                self._send_json(status_code, response, "private, no-cache")
+                return
+            if parsed.path == "/v1/catalog/diff":
+                response, status_code, error = catalog_diff_response(
+                    store,
+                    query.get("from", [None])[0],
+                    query.get("to", [None])[0],
+                )
+                if error is not None:
+                    self._send_json(status_code, error)
+                    return
+                self._send_json(status_code, response, "private, no-cache")
                 return
             if parsed.path == "/v1/calibration":
                 status_code, document = calibration_response(config)
@@ -456,6 +492,8 @@ def make_handler(store, config, config_path=None):
                     "/v1/pick",
                     "/v1/agents/status",
                     "/v1/collect",
+                    "/v1/catalog/import",
+                    "/v1/catalog/overrides",
                 }
                 and not allocation_post
                 and not entitlement_revoke
@@ -470,6 +508,33 @@ def make_handler(store, config, config_path=None):
                 response, status_code, error = revoke_entitlement_response(
                     store, tenant_id, entitlement_id, actor_member_id=member_id
                 )
+                if error is not None:
+                    self._send_json(status_code, error)
+                    return
+                self._send_json(status_code, response, "no-store")
+                return
+            if parsed.path == "/v1/catalog/overrides":
+                if not self._write_guard():
+                    return
+                document = self._read_json_body()
+                if document is None:
+                    return
+                caller_tenant_id, _ = caller_principal(self.headers)
+                response, status_code, error = append_catalog_override_document(
+                    store, document, tenant_id=caller_tenant_id
+                )
+                if error is not None:
+                    self._send_json(status_code, error)
+                    return
+                self._send_json(status_code, response, "no-store")
+                return
+            if parsed.path == "/v1/catalog/import":
+                if not self._write_guard():
+                    return
+                document = self._read_json_body()
+                if document is None:
+                    return
+                response, status_code, error = import_catalog_document(store, document)
                 if error is not None:
                     self._send_json(status_code, error)
                     return
@@ -659,7 +724,12 @@ def make_handler(store, config, config_path=None):
         @_traced_request
         def do_PUT(self):
             parsed = urlsplit(self.path)
-            if parsed.path not in {"/v1/seats", "/v1/config", "/v1/portfolio/members", "/v1/portfolio/entitlements"}:
+            if parsed.path not in {
+                "/v1/seats",
+                "/v1/config",
+                "/v1/portfolio/members",
+                "/v1/portfolio/entitlements",
+            }:
                 self._send_json(404, {"error": "not_found"})
                 return
             if not self._write_guard():

@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/underwright/metewright/main/schemas/model-catalog-override.schema.json",
+  "title": "Metewright Model Catalog Tenant Override",
+  "description": "Append-versioned tenant/org overlay for catalog facts. Overrides never mutate immutable public snapshots and every override field carries override provenance.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tenant_id",
+    "candidate_key",
+    "fields"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "metewright.model-catalog-override.v1"
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "candidate_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "fields": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "value",
+          "provenance"
+        ],
+        "properties": {
+          "value": {},
+          "provenance": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "source",
+              "source_url",
+              "fetched_at",
+              "effective_date"
+            ],
+            "properties": {
+              "kind": {
+                "const": "override"
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_url": {
+                "type": "string",
+                "minLength": 1
+              },
+              "fetched_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "effective_date": {
+                "type": "string",
+                "minLength": 1,
+                "format": "date"
+              },
+              "region": {
+                "type": "string",
+                "minLength": 1
+              },
+              "route": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "reason": {
+      "type": "string"
+    }
+  }
+}

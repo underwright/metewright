@@ -121,10 +121,18 @@ def main():
             "; ".join(result.stderr for result in ingest_results if result.stderr),
         )
 
-        canonical_schema = (ROOT / "schemas" / "observation.schema.json").read_text(encoding="utf-8")
-        packaged_schema = (ROOT / "metewright" / "schemas" / "observation.schema.json").read_text(encoding="utf-8")
+        schema_names = [
+            "observation.schema.json",
+            "model-catalog-import.schema.json",
+            "model-catalog-override.schema.json",
+        ]
+        schemas_match = all(
+            (ROOT / "metewright" / "schemas" / name).read_text(encoding="utf-8")
+            == (ROOT / "schemas" / name).read_text(encoding="utf-8")
+            for name in schema_names
+        )
         failures += not report(
-            "positive: packaged observation schema matches canonical schema", packaged_schema == canonical_schema
+            "positive: packaged observation/model-catalog schemas match canonical schemas", schemas_match
         )
 
         duplicate = run_cli("ingest", "--db", str(db), str(tmp_path / "observation-0.json"))

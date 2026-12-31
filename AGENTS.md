@@ -36,6 +36,7 @@ availability.
 | Point-in-time fleet snapshots | — | `GET /v1/snapshots?at=` | `fleet_snapshots(...)` |
 | Register/update a seat | edit config `seats[]` | `PUT /v1/seats`, `GET /v1/seats/{p}/{s}` | `register_seat(...)` |
 | Portfolio registry (members, entitlements, pools, consent) | — | `PUT /v1/portfolio/members`, `PUT /v1/portfolio/entitlements`, `GET /v1/entitlements`, revocation/audit routes | — |
+| Model/provider/harness catalog | `metewright catalog import/list/override/diff` | `POST /v1/catalog/import`, `GET /v1/catalog/candidates`, `POST /v1/catalog/overrides`, snapshot/diff routes | — |
 | Cost/billing metadata (declared) | `seats[].plan.billing` = `amount`/`currency`/`period`/`renews_at`/`seat_count` | `plan.billing` via `PUT /v1/seats`; rollup at `GET /v1/status` → `fleet.cost` (monthlyized + next billing events) | `register_seat(..., plan={...})` |
 | Disable/decommission a seat | — | `DELETE /v1/seats/{p}/{s}` (write) | `disable_seat(...)` |
 | Metered dollar-cap capacity (`cost_budget`) | `metewright attest-budget --spent --cap --currency --reset-at` | `POST /v1/observations`; drives derive, `GET /v1/quotas`, seat series, `POST /v1/pick` `estimated_cost` in `usd`, and `GET /v1/forecast` | `report_quota_observation(...)` |
@@ -106,6 +107,7 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | `source-trust.md` | per-probe decision classes, freshness/reconciliation, adapter degradation, Copilot authorization note |
 | `portfolio-registry.md` | tenant/member entitlement registry, scoped reads, consent/revocation, migration, validator |
 | `resource-identity.md` | canonical resource/pool resolution, observer-vs-pool identity, unknown-scope behavior, validator |
+| `model-catalog.md` | versioned catalog snapshots, field provenance, tenant overrides, entitlement accessibility overlay, validator |
 | `quota-collection-research.md` | why the probe set looks the way it does |
 | `codex-provider.md`, `copilot-provider.md`, `muse-code-provider.md` | provider-specific probe notes |
 | `alerts.md` | seat-state transition alerts: classes, config, sinks, payload, retry |

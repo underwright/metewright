@@ -85,6 +85,9 @@ jobs:
       - name: Run portfolio-registry validation harness
         run: python scripts/validate_portfolio_registry.py
 
+      - name: Run model-catalog validation harness
+        run: python scripts/validate_model_catalog.py
+
       - name: Run resource-identity validation harness
         run: python scripts/validate_resource_identity.py
 
