@@ -90,7 +90,7 @@ def config_document(with_fair_share=True):
     return {"schema_version": "metewright.config.v1", "seats": [shared, {**SPARE}, {**COLD}]}
 
 
-def quota_observation(identity, used, now, sequence):
+def quota_observation(identity, used, now, sequence, reset_at=None):
     return {
         "schema_version": "metewright.observation.v1",
         "observation_id": f"obs-fairness-{identity['seat']}-{sequence}",
@@ -103,7 +103,7 @@ def quota_observation(identity, used, now, sequence):
             "type": "quota_usage",
             "unit": "requests",
             "window": {"kind": "rolling", "duration": "PT5H"},
-            "facts": {"used": used, "limit": 100, "reset_at": iso(now + timedelta(hours=5))},
+            "facts": {"used": used, "limit": 100, "reset_at": iso(reset_at or now + timedelta(hours=5))},
         },
     }
 
@@ -162,8 +162,11 @@ def lease_pick(base, consumer):
 
 
 def http_cases(base, now):
+    window_reset = now + timedelta(hours=5)
     for identity, used in ((SHARED, 10), (SPARE, 80)):
-        code, body = request_json(base + "/v1/observations", "POST", quota_observation(identity, used, now, 1))
+        code, body = request_json(
+            base + "/v1/observations", "POST", quota_observation(identity, used, now, 1, reset_at=window_reset)
+        )
         if code != 201:
             raise RuntimeError(f"fixture ingest failed: {code} {body}")
 
@@ -183,7 +186,11 @@ def http_cases(base, now):
     )
     request_json(base + f"/v1/allocations/{a_id}/release", "POST", {})
     # Real usage moved: shared now 65/100, spare still 80/100 → shared still has the best raw fit.
-    request_json(base + "/v1/observations", "POST", quota_observation(SHARED, 65, now + timedelta(seconds=1), 2))
+    request_json(
+        base + "/v1/observations",
+        "POST",
+        quota_observation(SHARED, 65, now + timedelta(seconds=1), 2, reset_at=window_reset),
+    )
 
     code, b_pick = lease_pick(base, "team-b")
     b_lease = b_pick.get("lease", {})
