@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 import urllib.request
 from http.server import HTTPServer
 
@@ -49,16 +50,24 @@ def _get(port, path):
         return exc.code, json.loads(exc.read().decode())
 
 
+def _wait_for_log_match(caplog, predicate, timeout=1.0):
+    """Wait for log emission from the server thread after the client receives a response."""
+    deadline = time.monotonic() + timeout
+    while True:
+        messages = [r.getMessage() for r in caplog.records]
+        if any(predicate(message) for message in messages) or time.monotonic() >= deadline:
+            return messages
+        time.sleep(0.01)
+
+
 def test_request_logs_method_path_status_duration(tmp_path, caplog):
     holder = _serve_in_thread(tmp_path)
     try:
         with caplog.at_level(logging.INFO, logger="metewright.server"):
             status, _ = _get(holder["port"], "/v1/status")
         assert status == 200
-        records = [r for r in caplog.records if r.name == "metewright.server"]
-        assert any("GET /v1/status -> 200" in r.getMessage() and "ms" in r.getMessage() for r in records), [
-            r.getMessage() for r in records
-        ]
+        messages = _wait_for_log_match(caplog, lambda m: "GET /v1/status -> 200" in m and "ms" in m)
+        assert any("GET /v1/status -> 200" in m and "ms" in m for m in messages), messages
     finally:
         holder["server"].shutdown()
 
@@ -69,10 +78,12 @@ def test_request_span_completion_logged_at_debug(tmp_path, caplog):
         with caplog.at_level(logging.DEBUG, logger="metewright"):
             status, _ = _get(holder["port"], "/v1/status")
         assert status == 200
-        messages = [r.getMessage() for r in caplog.records]
-        assert any(m.startswith("span http.request ended") and "GET" in m and "/v1/status" in m for m in messages), (
-            messages
-        )
+
+        def predicate(message):
+            return message.startswith("span http.request ended") and "GET" in message and "/v1/status" in message
+
+        messages = _wait_for_log_match(caplog, predicate)
+        assert any(predicate(m) for m in messages), messages
     finally:
         holder["server"].shutdown()
 
