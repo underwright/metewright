@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from metewright.model_catalog import validate_catalog_import, validate_override_request  # noqa: E402
 from metewright.portfolio import validate_entitlement_request, validate_member_request  # noqa: E402
 from metewright.store import (  # noqa: E402
     IdempotencyConflictError,
@@ -86,6 +87,65 @@ def exercise_store(store, label: str) -> None:
         f"{label}: portfolio entitlement/pool round-trip",
         row["owner_member_id"] == "member-a" and len(row["pools"]) == 1,
     )
+    provenance = {
+        "kind": "declared",
+        "source": "store-backend-fixture",
+        "source_url": "https://example.invalid/store-backend-catalog",
+        "fetched_at": "2026-12-01T00:00:00Z",
+        "effective_date": "2026-12-01",
+    }
+    catalog_errors, catalog = validate_catalog_import(
+        {
+            "schema_version": "metewright.model-catalog-import.v1",
+            "source": {
+                "adapter": "provider-docs",
+                "source_url": "https://example.invalid/store-backend-catalog",
+                "fetched_at": "2026-12-01T00:00:00Z",
+            },
+            "candidates": [
+                {
+                    "provider": "p",
+                    "route": "subscription",
+                    "deployment": "fixture",
+                    "model": {"id": "model-a", "version": "1"},
+                    "harness": {"id": "harness-a", "version": "1"},
+                    "entitlement": {"provider": "p", "account": "a", "seat": "s"},
+                    "configuration": {},
+                    "lifecycle": "current",
+                    "fields": {"context_tokens": {"value": 128000, "provenance": provenance}},
+                }
+            ],
+        }
+    )
+    ok(f"{label}: catalog import contract valid", catalog_errors == [])
+    snapshot = store.import_catalog(catalog)
+    duplicate_snapshot = store.import_catalog(catalog)
+    ok(
+        f"{label}: catalog snapshot immutable/idempotent",
+        snapshot["imported"] is True
+        and duplicate_snapshot["duplicate"] is True
+        and len(store.catalog_candidates()) == 1,
+    )
+    override_errors, override = validate_override_request(
+        {
+            "schema_version": "metewright.model-catalog-override.v1",
+            "tenant_id": "factory",
+            "candidate_key": catalog["candidates"][0]["candidate_key"],
+            "fields": {
+                "price_input_usd_per_mtok": {
+                    "value": 1.25,
+                    "provenance": {**provenance, "kind": "override"},
+                }
+            },
+        }
+    )
+    ok(f"{label}: catalog override contract valid", override_errors == [])
+    stored_override = store.append_catalog_override(override)
+    ok(
+        f"{label}: catalog override append-versioned",
+        stored_override["sequence"] >= 1 and len(store.catalog_overrides("factory")) >= 1,
+    )
+
     migrated = store.ensure_portfolio_seat("legacy", "a", "legacy-seat")
     again = store.ensure_portfolio_seat("legacy", "a", "legacy-seat")
     ok(
@@ -130,6 +190,9 @@ def main() -> None:
         "metewright_portfolio_collectors",
         "metewright_portfolio_policies",
         "metewright_portfolio_events",
+        "metewright_catalog_snapshots",
+        "metewright_catalog_candidates",
+        "metewright_catalog_overrides",
         "otherapp_observations",
         "otherapp_allocations",
         "otherapp_allocation_consumption_reports",
@@ -180,6 +243,9 @@ def main() -> None:
                 "portfolio_entitlements",
                 "portfolio_members",
                 "portfolio_events",
+                "catalog_overrides",
+                "catalog_candidates",
+                "catalog_snapshots",
             ):
                 pg._exec(f"DELETE FROM {pg._t(t)}")
             pg.connection.commit()

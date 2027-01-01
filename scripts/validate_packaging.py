@@ -77,13 +77,15 @@ def main():
                 names = set(wheel.namelist())
             contents_ok = (
                 any(name.endswith("metewright/schemas/observation.schema.json") for name in names)
+                and any(name.endswith("metewright/schemas/model-catalog-import.schema.json") for name in names)
+                and any(name.endswith("metewright/schemas/model-catalog-override.schema.json") for name in names)
                 and any(name.endswith("metewright/cli.py") for name in names)
                 and any(name.endswith("metewright/dashboard.html") for name in names)
             )
         else:
             contents_ok = False
         failures += not report(
-            "positive: wheel includes CLI, observation schema, and dashboard package data", contents_ok
+            "positive: wheel includes CLI, observation/model-catalog schemas, and dashboard package data", contents_ok
         )
 
         venv = tmp_path / "venv"

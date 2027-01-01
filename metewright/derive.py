@@ -5,7 +5,7 @@ from functools import lru_cache
 # metewright.evidence (gh-172) so the scan layer can use them without a
 # circular import; existing importers from derive keep working.
 from metewright.evidence import CAPACITY_SIGNAL_TYPES as CAPACITY_SIGNAL_TYPES
-from metewright.evidence import CREDIT_SIGNAL_TYPE, capacity_signal_key, scan_observations
+from metewright.evidence import CREDIT_SIGNAL_TYPE, PROVENANCE_PRECEDENCE, capacity_signal_key, scan_observations
 from metewright.evidence import METERED_SIGNAL_TYPES as METERED_SIGNAL_TYPES
 from metewright.evidence import capacity_reading as capacity_reading
 from metewright.predict import analyze_burn_rate
@@ -22,14 +22,6 @@ FAILURE_STATES = {
     "unknown": "unknown",
 }
 CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
-PROVENANCE_PRECEDENCE = {
-    "official-api": 5,
-    "functional": 4,
-    "probe": 4,
-    "manual": 3,
-    "observed-failure": 2,
-    "inferred": 1,
-}
 # Use-it-or-lose-it credits (gh-154, vision class 2): a `credit_balance`
 # signal carries `facts.remaining` and `facts.expires_at`. Expiry is
 # independent of quota resets — `expires_at` is when capacity DISAPPEARS,
@@ -842,9 +834,9 @@ def quota_windows_document(observations, now: datetime, _scan=None):
 def latest_rows(scan):
     """Latest row per capacity key in the canonical sorted order.
 
-    The reduction itself happens once inside the scan with the historical
-    tie semantics (a later-or-equal observed_at replaces the incumbent, so
-    ties go to the later row in original iteration order).
+    The reduction itself happens once inside the scan with canonical
+    reconciliation semantics: freshness first, provenance authority at exact
+    timestamp ties, then journal order for equal-authority duplicates.
     """
     return sorted(
         scan.latest_by_key.values(),

@@ -51,6 +51,12 @@ from their harness-local locations, use them in memory for the specific read-onl
 and never persist or transmit them as evidence. Probe refresh tokens are not used; expired credentials
 produce an `auth_expired` failure observation.
 
+Model catalog imports and tenant/org overlays follow the same boundary. They may store non-secret
+account labels, source URLs, pricing/capability metadata, and provenance, but credential-like keys are
+rejected recursively; pinned import fixtures must not contain provider authorization material.
+Tenant/org catalog override writes must match the caller tenant principal, preventing a write-authorized
+caller in one tenant from silently replacing another tenant's overlay.
+
 Service bearer credentials are different from provider credentials. They authorize access to the
 Metewright API only and are supplied through environment variables, never config files:
 
@@ -88,9 +94,9 @@ HTTP API authorization:
 
 - the dashboard shell at `/`/`/dashboard` is a static, data-free document; it is the
   one unauthenticated UI exception when read auth is configured and must never embed fleet data in that mode;
-- read endpoints, allocation lookup, and non-mutating advisory picks require
+- read endpoints, allocation lookup, non-mutating advisory picks, and read-only preflight require
   `Authorization: Bearer <read-or-write-credential>` only when `read_env` is configured;
-- `POST /v1/observations`, `POST /v1/collect`, portfolio registry mutations/revocations, lease-requested picks, allocation release, and consumption reports require
+- `POST /v1/observations`, `POST /v1/collect`, portfolio registry/catalog mutations and revocations, lease-requested picks, allocation release, and consumption reports require
   `Authorization: Bearer <write-credential>` when auth is configured because they mutate capacity or registry state;
   `GET /v1/portfolio/events` also requires write authorization because audit events can reveal private entitlement existence;
 - missing or malformed write auth returns `401`; a valid read-only credential used for a write returns `403`.
@@ -165,7 +171,7 @@ remain an explicit operator action outside the append-only journal.
 - authorized local write success;
 - read-only credential write denial;
 - unauthenticated write rejection when auth is configured;
-- read-only denial for lease issuance, while non-mutating advisory pick remains readable;
+- read-only denial for lease issuance, while non-mutating advisory pick/preflight remains readable;
 - non-loopback bind refusal under secure defaults;
 - remote startup refusal when TLS/auth declarations or credentials are absent;
 - persistence of redacted observations without synthetic token, cookie, key, JWT, password, URL-credential,

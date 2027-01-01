@@ -64,6 +64,242 @@
           }
         }
       },
+      "CandidateIdentity": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider",
+          "seat"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "minLength": 1
+          },
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "seat": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "PreflightRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "demand"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.preflight-request.v1"
+          },
+          "mode": {
+            "enum": [
+              "strict",
+              "advisory"
+            ],
+            "default": "strict"
+          },
+          "demand": {
+            "type": "object",
+            "description": "metewright.demand.v1 document; authoritative schema is schemas/demand.schema.json. requirements.effort is the v1 shorthand and requirements.capacity carries one upper bound per capacity class.",
+            "required": [
+              "schema_version",
+              "demand_id",
+              "idempotency_key",
+              "consumer",
+              "issued_at",
+              "requirements"
+            ],
+            "properties": {
+              "schema_version": {
+                "const": "metewright.demand.v1"
+              },
+              "requirements": {
+                "type": "object"
+              }
+            }
+          },
+          "candidates": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/CandidateIdentity"
+            },
+            "description": "Authorized candidate subset. Omitted means every registered/configured seat; account is optional within each candidate identity."
+          },
+          "constraints": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "providers": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "policy": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "safety_margins": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "unit",
+                    "amount"
+                  ],
+                  "properties": {
+                    "unit": {
+                      "enum": [
+                        "requests",
+                        "credits",
+                        "tokens",
+                        "usd"
+                      ]
+                    },
+                    "amount": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "PreflightResponse": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "generated_at",
+          "decision_id",
+          "policy_version",
+          "mode",
+          "advisory",
+          "outcome",
+          "demand",
+          "candidates",
+          "summary"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.preflight.v1"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decision_id": {
+            "type": "string",
+            "pattern": "^preflight-"
+          },
+          "policy_version": {
+            "const": "preflight-policy-v1"
+          },
+          "mode": {
+            "enum": [
+              "strict",
+              "advisory"
+            ]
+          },
+          "advisory": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "enum": [
+              "AVAILABLE",
+              "CONSTRAINED",
+              "WAIT_CAPACITY",
+              "UNKNOWN",
+              "DISABLED",
+              "INELIGIBLE"
+            ]
+          },
+          "demand": {
+            "type": "object"
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "identity",
+                "outcome",
+                "dispatch_allowed",
+                "reason_codes",
+                "constraints",
+                "evidence_refs",
+                "resource"
+              ],
+              "properties": {
+                "identity": {
+                  "$ref": "#/components/schemas/Identity"
+                },
+                "outcome": {
+                  "enum": [
+                    "AVAILABLE",
+                    "CONSTRAINED",
+                    "WAIT_CAPACITY",
+                    "UNKNOWN",
+                    "DISABLED",
+                    "INELIGIBLE"
+                  ]
+                },
+                "dispatch_allowed": {
+                  "type": "boolean"
+                },
+                "rank": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Present only for AVAILABLE candidates; non-available candidates are unranked and unknowns never sort above feasible capacity."
+                },
+                "reason_codes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "constraints": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "evidence_refs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "resource": {
+                  "type": "object"
+                },
+                "freshness": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "summary": {
+            "type": "object"
+          }
+        }
+      },
       "PickRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -1475,6 +1711,584 @@
             "$ref": "#/components/schemas/PortfolioEntitlement"
           }
         }
+      },
+      "CatalogProvenance": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "kind",
+          "source",
+          "source_url",
+          "fetched_at",
+          "effective_date"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "declared",
+              "observed",
+              "override"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_date": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogPublicProvenance": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "kind",
+          "source",
+          "source_url",
+          "fetched_at",
+          "effective_date"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "declared",
+              "observed"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_date": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogOverrideProvenance": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "kind",
+          "source",
+          "source_url",
+          "fetched_at",
+          "effective_date"
+        ],
+        "properties": {
+          "kind": {
+            "const": "override"
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_date": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogImportField": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "value",
+          "provenance"
+        ],
+        "properties": {
+          "value": {},
+          "provenance": {
+            "$ref": "#/components/schemas/CatalogPublicProvenance"
+          }
+        },
+        "description": "One public catalog fact. Unknown facts are omitted, never zero-filled."
+      },
+      "CatalogOverrideField": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "value",
+          "provenance"
+        ],
+        "properties": {
+          "value": {},
+          "provenance": {
+            "$ref": "#/components/schemas/CatalogOverrideProvenance"
+          }
+        },
+        "description": "One tenant/org override fact with mandatory override provenance."
+      },
+      "CatalogField": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "value",
+          "provenance"
+        ],
+        "properties": {
+          "value": {},
+          "provenance": {
+            "$ref": "#/components/schemas/CatalogProvenance"
+          },
+          "public_value": {},
+          "public_provenance": {
+            "$ref": "#/components/schemas/CatalogProvenance"
+          },
+          "overridden": {
+            "type": "boolean"
+          }
+        },
+        "description": "One catalog fact. Unknown facts are omitted, never zero-filled."
+      },
+      "ModelCatalogImport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "source",
+          "candidates"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-import.v1"
+          },
+          "source": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "adapter",
+              "source_url",
+              "fetched_at"
+            ],
+            "properties": {
+              "adapter": {
+                "type": "string"
+              },
+              "source_url": {
+                "type": "string"
+              },
+              "license": {
+                "type": "string"
+              },
+              "fetched_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "candidates": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": [
+                "provider",
+                "route",
+                "deployment",
+                "model",
+                "harness",
+                "entitlement",
+                "configuration",
+                "lifecycle",
+                "fields"
+              ],
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "route": {
+                  "type": "string"
+                },
+                "deployment": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "object"
+                },
+                "harness": {
+                  "type": "object"
+                },
+                "entitlement": {
+                  "type": "object"
+                },
+                "configuration": {
+                  "type": "object"
+                },
+                "lifecycle": {
+                  "enum": [
+                    "current",
+                    "retired"
+                  ]
+                },
+                "fields": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/CatalogImportField"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "CatalogSnapshot": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "snapshot_id",
+          "created_at",
+          "source",
+          "candidate_count"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-snapshot.v1"
+          },
+          "snapshot_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "object"
+          },
+          "candidate_count": {
+            "type": "integer"
+          },
+          "imported": {
+            "type": "boolean"
+          },
+          "duplicate": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CatalogSnapshotsResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "snapshots"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-snapshots.v1"
+          },
+          "snapshots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogSnapshot"
+            }
+          }
+        }
+      },
+      "CatalogCandidate": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "candidate_id",
+          "candidate_key",
+          "provider",
+          "route",
+          "deployment",
+          "model",
+          "harness",
+          "entitlement",
+          "configuration",
+          "lifecycle",
+          "fields",
+          "pricing",
+          "accessibility",
+          "offerable"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-candidate.v1"
+          },
+          "candidate_id": {
+            "type": "string"
+          },
+          "candidate_key": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "deployment": {
+            "type": "string"
+          },
+          "model": {
+            "type": "object"
+          },
+          "harness": {
+            "type": "object"
+          },
+          "entitlement": {
+            "type": "object"
+          },
+          "configuration": {
+            "type": "object"
+          },
+          "lifecycle": {
+            "enum": [
+              "current",
+              "retired"
+            ]
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CatalogField"
+            }
+          },
+          "pricing": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "status",
+                "value"
+              ],
+              "properties": {
+                "status": {
+                  "enum": [
+                    "known",
+                    "unknown"
+                  ]
+                },
+                "value": {},
+                "provenance": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CatalogProvenance"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "accessibility": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "status",
+              "reason"
+            ],
+            "properties": {
+              "status": {
+                "enum": [
+                  "accessible",
+                  "not-accessible",
+                  "unknown"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "entitlement_id": {
+                "type": "string"
+              }
+            }
+          },
+          "offerable": {
+            "type": "boolean",
+            "description": "false for retired catalog rows; retired rows remain queryable but are not current offers"
+          }
+        }
+      },
+      "CatalogCandidatesResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "snapshot_id",
+          "candidate_count",
+          "candidates"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-list.v1"
+          },
+          "snapshot_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshot_created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "candidate_count": {
+            "type": "integer"
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogCandidate"
+            }
+          }
+        }
+      },
+      "CatalogOverride": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "tenant_id",
+          "candidate_key",
+          "fields"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-override.v1"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "candidate_key": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CatalogOverrideField"
+            }
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogOverrideResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "tenant_id",
+          "candidate_key",
+          "fields",
+          "created_at",
+          "sequence"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-override.v1"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "candidate_key": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sequence": {
+            "type": "integer"
+          }
+        }
+      },
+      "CatalogDiffResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "schema_version",
+          "from_snapshot",
+          "to_snapshot",
+          "added",
+          "removed",
+          "changed",
+          "summary"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "metewright.model-catalog-diff.v1"
+          },
+          "from_snapshot": {
+            "type": "string"
+          },
+          "to_snapshot": {
+            "type": "string"
+          },
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "summary": {
+            "type": "object"
+          }
+        }
       }
     },
     "parameters": {
@@ -2080,6 +2894,55 @@
         }
       }
     },
+    "/v1/preflight": {
+      "post": {
+        "operationId": "preflightDemand",
+        "summary": "Deterministic typed-demand preflight feasibility decision",
+        "description": "Evaluates canonical resource pools, provenance/freshness, subscription/rate/budget/concurrency/local-compute constraints, active coordinated reservations, and safety margins. Read-only: it never issues a lease or allocation.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreflightRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reasoned preflight decision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreflightResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid preflight request or demand",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/pick": {
       "post": {
         "operationId": "pickSeat",
@@ -2280,7 +3143,8 @@
                     "schema_version",
                     "generated_at",
                     "fleet",
-                    "seats"
+                    "seats",
+                    "resource_pools"
                   ],
                   "properties": {
                     "schema_version": {
@@ -2295,7 +3159,8 @@
                       "required": [
                         "configured_seat_count",
                         "observed_seat_count",
-                        "observation_count"
+                        "observation_count",
+                        "resource_pool_count"
                       ],
                       "properties": {
                         "configured_seat_count": {
@@ -2309,6 +3174,11 @@
                         "observation_count": {
                           "type": "integer",
                           "minimum": 0
+                        },
+                        "resource_pool_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Number of canonical resource-pool derivations in resource_pools."
                         }
                       }
                     },
@@ -2571,6 +3441,265 @@
                               "null"
                             ],
                             "description": "Latest local_compute signal for node-bound local seats (gh-157): facts (free_vram_bytes, free_mem_bytes, gpu_util, cpu_load, ...), provenance, observed_at, stale_after, fresh. Null when the seat has no local_compute evidence."
+                          }
+                        }
+                      }
+                    },
+                    "resource_pools": {
+                      "type": "array",
+                      "description": "Canonical portfolio-resolved capacity pools (gh-200). Harness/host are observer dimensions, not separate pools; unresolved, ambiguous, or conflicting identity is strict_scope unknown and never guess-merged. Distinct pools are never summed or averaged.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "resource_key",
+                          "entitlement_key",
+                          "tenant_id",
+                          "pool_id",
+                          "scope",
+                          "strict_scope",
+                          "resolution",
+                          "identity",
+                          "entitlement_ids",
+                          "authorized_principals",
+                          "model_applicability",
+                          "permitted_execution_identities",
+                          "entitlements",
+                          "source_identities",
+                          "observers",
+                          "state",
+                          "evidence_state",
+                          "quota_state",
+                          "reset_at",
+                          "windows",
+                          "constraint",
+                          "concurrency",
+                          "strict_evidence",
+                          "degraded_sources",
+                          "observation_count",
+                          "capacity_accounting"
+                        ],
+                        "properties": {
+                          "resource_key": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Opaque stable canonical pool key when resolved; null for unknown-scope groups."
+                          },
+                          "entitlement_key": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Opaque stable canonical entitlement key for single-entitlement resolutions; null when unknown."
+                          },
+                          "tenant_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "pool_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "scope": {
+                            "type": "string",
+                            "description": "Resolved pool scope or unknown."
+                          },
+                          "strict_scope": {
+                            "enum": [
+                              "resolved",
+                              "unknown"
+                            ],
+                            "description": "Only resolved scope may support strict admission."
+                          },
+                          "resolution": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "status",
+                              "reason",
+                              "mapping"
+                            ],
+                            "properties": {
+                              "status": {
+                                "enum": [
+                                  "resolved",
+                                  "unresolved",
+                                  "ambiguous",
+                                  "conflict"
+                                ]
+                              },
+                              "reason": {
+                                "type": "string"
+                              },
+                              "mapping": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "identity": {
+                            "$ref": "#/components/schemas/Identity"
+                          },
+                          "entitlement_ids": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "authorized_principals": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "Owner member/service-principal ids associated with the pool evidence."
+                          },
+                          "model_applicability": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            },
+                            "description": "Model/harness mappings declared by contributing entitlements."
+                          },
+                          "permitted_execution_identities": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            },
+                            "description": "Execution identities declared by contributing entitlements."
+                          },
+                          "entitlements": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            }
+                          },
+                          "source_identities": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/Identity"
+                            },
+                            "description": "Legacy provider/account/seat bindings that contributed rows."
+                          },
+                          "observers": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "node",
+                                "harness"
+                              ],
+                              "properties": {
+                                "node": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "harness": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ]
+                          },
+                          "evidence_state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ],
+                            "description": "State the merged raw evidence derived before unknown-scope forcing."
+                          },
+                          "quota_state": {
+                            "enum": [
+                              "available",
+                              "constrained",
+                              "exhausted",
+                              "expired",
+                              "disabled",
+                              "unknown"
+                            ]
+                          },
+                          "reset_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "windows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            },
+                            "description": "Latest reading per overlapping window constraint on this one pool."
+                          },
+                          "constraint": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "concurrency": {
+                            "type": "object"
+                          },
+                          "strict_evidence": {
+                            "type": "object",
+                            "description": "Strict eligibility plus machine-readable reason; unknown-scope rows are always ineligible."
+                          },
+                          "degraded_sources": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "observation_count": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "capacity_accounting": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "counted_once",
+                              "same_scope_rule",
+                              "cross_pool_aggregation"
+                            ],
+                            "properties": {
+                              "counted_once": {
+                                "type": "boolean"
+                              },
+                              "same_scope_rule": {
+                                "const": "freshest_then_provenance_precedence"
+                              },
+                              "cross_pool_aggregation": {
+                                "const": "none"
+                              }
+                            }
                           }
                         }
                       }
@@ -5048,6 +6177,313 @@
           },
           "403": {
             "description": "write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalog/import": {
+      "post": {
+        "operationId": "importModelCatalog",
+        "summary": "Import a pinned offline model/provider/harness catalog snapshot (write-gated, gh-203)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelCatalogImport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Snapshot already imported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSnapshot"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Snapshot imported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid catalog import",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalog/snapshots": {
+      "get": {
+        "operationId": "listModelCatalogSnapshots",
+        "summary": "List retained immutable catalog snapshots (read-gated, gh-203)",
+        "responses": {
+          "200": {
+            "description": "Catalog snapshots",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSnapshotsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalog/candidates": {
+      "get": {
+        "operationId": "listModelCatalogCandidates",
+        "summary": "List catalog candidates with tenant/org override and portfolio entitlement accessibility overlays (read-gated, gh-203)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PortfolioTenantHeader"
+          },
+          {
+            "$ref": "#/components/parameters/PortfolioMemberHeader"
+          },
+          {
+            "name": "snapshot",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "current"
+            },
+            "description": "snapshot id, current, or latest"
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Overlaid catalog candidates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogCandidatesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "catalog snapshot not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalog/overrides": {
+      "post": {
+        "operationId": "appendModelCatalogOverride",
+        "summary": "Append a tenant/org catalog override; public refreshes never overwrite it (write-gated, gh-203)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PortfolioTenantHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogOverride"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Override appended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogOverrideResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "write forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "catalog candidate not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid catalog override",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/catalog/diff": {
+      "get": {
+        "operationId": "diffModelCatalogSnapshots",
+        "summary": "Export the raw public-catalog diff between two retained snapshots (read-gated, gh-203)",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw catalog diff",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogDiffResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "missing from/to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "catalog snapshot not found",
             "content": {
               "application/json": {
                 "schema": {

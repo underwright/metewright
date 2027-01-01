@@ -324,6 +324,12 @@ def canonical_digest(document):
     # derivation semantics — strip it so the golden is portable across hosts.
     stripped = json.loads(json.dumps(document))
     stripped.get("fleet", {}).get("store", {}).pop("db_bytes", None)
+    # gh-200 deliberately adds the canonical resource-pool surface. It is
+    # additive to legacy seats and is pinned by validate_resource_identity.py;
+    # this golden remains a regression check that the pre-existing derivation
+    # contract did not move.
+    stripped.get("fleet", {}).pop("resource_pool_count", None)
+    stripped.pop("resource_pools", None)
     for seat in stripped.get("seats", []):
         seat.pop("strict_evidence", None)
         seat.pop("degraded_sources", None)

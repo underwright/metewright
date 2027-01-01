@@ -94,6 +94,7 @@ def openapi_contract_errors():
         "/v1/observations",
         "/v1/forecast",
         "/v1/pick",
+        "/v1/preflight",
         "/v1/status",
         "/v1/agents/status",
         "/v1/seats",
@@ -109,6 +110,11 @@ def openapi_contract_errors():
         "/v1/entitlements",
         "/v1/entitlements/{entitlement_id}",
         "/v1/entitlements/{entitlement_id}/revoke",
+        "/v1/catalog/import",
+        "/v1/catalog/snapshots",
+        "/v1/catalog/candidates",
+        "/v1/catalog/overrides",
+        "/v1/catalog/diff",
     }
     actual = set(document.get("paths", {}))
     if not expected <= actual:
@@ -118,6 +124,7 @@ def openapi_contract_errors():
         "/v1/observations": "post",
         "/v1/forecast": "get",
         "/v1/pick": "post",
+        "/v1/preflight": "post",
         "/v1/status": "get",
         "/v1/agents/status": "post",
         "/v1/seats": "get",
@@ -133,6 +140,11 @@ def openapi_contract_errors():
         "/v1/entitlements": "get",
         "/v1/entitlements/{entitlement_id}": "get",
         "/v1/entitlements/{entitlement_id}/revoke": "post",
+        "/v1/catalog/import": "post",
+        "/v1/catalog/snapshots": "get",
+        "/v1/catalog/candidates": "get",
+        "/v1/catalog/overrides": "post",
+        "/v1/catalog/diff": "get",
     }
     for path_name, method in methods.items():
         if method not in document.get("paths", {}).get(path_name, {}):
@@ -178,6 +190,19 @@ def openapi_contract_errors():
     for field in ["min_context_tokens", "model_tier", "features"]:
         if field not in requirement_properties:
             errors.append(f"PickRequest requirements missing {field}")
+    preflight = document.get("components", {}).get("schemas", {}).get("PreflightResponse", {})
+    preflight_text = json.dumps(preflight)
+    for marker in ["decision_id", "preflight-policy-v1", "WAIT_CAPACITY", "evidence_refs", "resource"]:
+        if marker not in preflight_text:
+            errors.append(f"PreflightResponse missing {marker}")
+    preflight_request = document.get("components", {}).get("schemas", {}).get("PreflightRequest", {})
+    if "metewright.demand.v1" not in json.dumps(preflight_request):
+        errors.append("PreflightRequest missing typed demand contract reference")
+    candidate_identity = document.get("components", {}).get("schemas", {}).get("CandidateIdentity", {})
+    if "account" in candidate_identity.get("required", []):
+        errors.append("CandidateIdentity must keep account optional for legacy seat bindings")
+    if "#/components/schemas/CandidateIdentity" not in json.dumps(preflight_request):
+        errors.append("PreflightRequest candidates must use CandidateIdentity")
     return errors
 
 

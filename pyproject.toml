@@ -48,6 +48,9 @@ source = [
   "metewright.security",
   "metewright.validation",
   "metewright.portfolio",
+  "metewright.model_catalog",
+  "metewright.resource_identity",
+  "metewright.preflight",
   "metewright.derive",
   "metewright.ingest",
   "metewright.service",
@@ -57,3 +60,7 @@ source = [
 fail_under = 85
 show_missing = true
 skip_covered = false
+exclude_lines = [
+  "pragma: no cover",
+  "@abstractmethod",
+]

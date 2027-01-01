@@ -36,12 +36,14 @@ availability.
 | Point-in-time fleet snapshots | — | `GET /v1/snapshots?at=` | `fleet_snapshots(...)` |
 | Register/update a seat | edit config `seats[]` | `PUT /v1/seats`, `GET /v1/seats/{p}/{s}` | `register_seat(...)` |
 | Portfolio registry (members, entitlements, pools, consent) | — | `PUT /v1/portfolio/members`, `PUT /v1/portfolio/entitlements`, `GET /v1/entitlements`, revocation/audit routes | — |
+| Model/provider/harness catalog | `metewright catalog import/list/override/diff` | `POST /v1/catalog/import`, `GET /v1/catalog/candidates`, `POST /v1/catalog/overrides`, snapshot/diff routes | — |
 | Cost/billing metadata (declared) | `seats[].plan.billing` = `amount`/`currency`/`period`/`renews_at`/`seat_count` | `plan.billing` via `PUT /v1/seats`; rollup at `GET /v1/status` → `fleet.cost` (monthlyized + next billing events) | `register_seat(..., plan={...})` |
 | Disable/decommission a seat | — | `DELETE /v1/seats/{p}/{s}` (write) | `disable_seat(...)` |
 | Metered dollar-cap capacity (`cost_budget`) | `metewright attest-budget --spent --cap --currency --reset-at` | `POST /v1/observations`; drives derive, `GET /v1/quotas`, seat series, `POST /v1/pick` `estimated_cost` in `usd`, and `GET /v1/forecast` | `report_quota_observation(...)` |
 | Manual attestation (seat state or credit balance) | `metewright attest` | `POST /v1/observations` | `report_quota_observation(...)` |
 | Annotate an observation | — | `POST /v1/observations/annotate` | `annotate_observation(...)` |
 | Advisory pre-flight seat pick | `metewright pick [--providers a,b] [--workload design|build|validate|review] [--model-tier T] [--json]`; `--command` prints the picked seat's `partyline.command + unrestricted_args` launch string | `POST /v1/pick` | `pick_capacity(...)` |
+| Deterministic typed-demand preflight | `metewright preflight --demand demand.json [--mode strict|advisory] [--json]` | `POST /v1/preflight` | — |
 | Allocation leases | — | `GET /v1/allocations/{id}`, `POST .../release`, `POST .../consumption` | — |
 | Report orchestrator fit/outcome (foreign provenance; ranking only) | — | `POST /v1/allocations/{id}/fit`; surfaced in `/v1/pick` `inference.reported_fit` and `GET /v1/seats/{p}/{s}` `reported_fit` | — |
 | Launch readiness (`harness@node` list) | `metewright agents-status` | `POST /v1/agents/status` | `agents_status(required)` |
@@ -105,11 +107,14 @@ auth split (read vs write bearer tokens via `service.auth.read_env` /
 | `collector-framework.md` | probe contract, `agents.json` manifest, adding probes |
 | `source-trust.md` | per-probe decision classes, freshness/reconciliation, adapter degradation, Copilot authorization note |
 | `portfolio-registry.md` | tenant/member entitlement registry, scoped reads, consent/revocation, migration, validator |
+| `resource-identity.md` | canonical resource/pool resolution, observer-vs-pool identity, unknown-scope behavior, validator |
+| `model-catalog.md` | versioned catalog snapshots, field provenance, tenant overrides, entitlement accessibility overlay, validator |
 | `quota-collection-research.md` | why the probe set looks the way it does |
 | `codex-provider.md`, `copilot-provider.md`, `muse-code-provider.md` | provider-specific probe notes |
 | `alerts.md` | seat-state transition alerts: classes, config, sinks, payload, retry |
 | `local-compute.md` | `local_compute` signal, node-bound local-model seats, `min_vram_bytes` pick |
 | `allocation-leases.md` | pick/lease lifecycle + consumption attribution |
+| `preflight.md` | deterministic typed-demand preflight, outcomes, reason codes, CLI exits |
 | `consumer-integration.md` | orchestrator-neutral consumer contract (pick → lease → consumption/fit → release); reference client `examples/consumers/` |
 | `consumer-conformance.md` | conformance kit (`python -m metewright.conformance`): ten contract clauses, adapter seam, report format; validator `scripts/validate/consumer_conformance.py` |
 | `validation-metrics.md` | derivation/prediction validation methodology |
