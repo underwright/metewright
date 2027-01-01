@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Post-publish validator for the metewright PyPI release (gh-151).
 
+manual-only for pre-merge CI: requires the PyPI release already to exist;
+`release.yml` invokes this validator after trusted publishing instead.
+
 Positive cases: the PyPI JSON API reports the released version matching
 pyproject.toml, and `pip download metewright` resolves the release.
 Negative case: an intentionally nonexistent pin still fails resolution —
@@ -9,6 +12,7 @@ proves the positive path is not vacuously passing.
 Requirements: network access to pypi.org + pip. No fixtures.
 Prints PASS/FAIL per check; exits non-zero on any failure.
 """
+
 import json
 import subprocess
 import sys
@@ -56,8 +60,11 @@ def main():
 
     # Positive: pip resolves + downloads the release
     dl = run([sys.executable, "-m", "pip", "download", "--no-deps", "-d", "/tmp/mw-pypi-check", "metewright"])
-    report("pip download metewright resolves", dl.returncode == 0,
-           (dl.stdout + dl.stderr).strip().splitlines()[-1] if (dl.stdout + dl.stderr).strip() else "")
+    report(
+        "pip download metewright resolves",
+        dl.returncode == 0,
+        (dl.stdout + dl.stderr).strip().splitlines()[-1] if (dl.stdout + dl.stderr).strip() else "",
+    )
 
     # Negative: an impossible pin must fail
     bad = run([sys.executable, "-m", "pip", "download", "--no-deps", "-d", "/tmp/mw-pypi-check", "metewright==0.0.0"])
