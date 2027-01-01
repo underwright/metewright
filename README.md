@@ -19,13 +19,19 @@ dashboard.
 
 ## Install and operate
 
-Metewright's supported operator distribution path is **pipx** using an explicit version tag:
+Metewright's supported operator distribution path is **pipx** from PyPI:
 
 ```bash
-pipx install 'git+https://github.com/underwright/metewright.git@v0.1.0'
+pipx install metewright          # or: pipx install 'metewright==0.1.0'
 metewright init
 metewright status
 metewright serve --host 127.0.0.1 --port 8780
+```
+
+A tagged GitHub ref works too when you need a pre-release or fork:
+
+```bash
+pipx install 'git+https://github.com/underwright/metewright.git@v0.1.0'
 ```
 
 Node-centric environments can also use the npm launcher shim — `npx metewright` (package

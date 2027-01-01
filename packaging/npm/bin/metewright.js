@@ -20,7 +20,7 @@ const path = require("path");
 
 const PKG = require("../package.json");
 const PKG_DIR = path.resolve(__dirname, "..");
-const INSTALL_SPEC = `git+https://github.com/underwright/metewright.git@v${PKG.version}`;
+const INSTALL_SPEC = `metewright==${PKG.version}`; // PyPI pin; gh-151
 const NAMES = process.platform === "win32" ? ["metewright.exe", "metewright.cmd", "metewright"] : ["metewright"];
 
 const passthrough = [];
